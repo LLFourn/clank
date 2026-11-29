@@ -2524,7 +2524,7 @@ fn a_parked_attendance_says_what_it_rests_on() {
             (
                 None,
                 format!("{IMPLEMENT_X} · AGE"),
-                format!("⌛ {IMPLEMENT_X} · AGE")
+                format!("⌛ AGE · {IMPLEMENT_X}")
             ),
             "running"
         );
@@ -2542,7 +2542,7 @@ fn a_parked_attendance_says_what_it_rests_on() {
         let parked = (
             Some(rests_on.to_string()),
             format!("{IMPLEMENT_X} · {rests_on} · AGE"),
-            format!("⌛ {IMPLEMENT_X} · {rests_on} · AGE"),
+            format!("⌛ AGE · {IMPLEMENT_X} · {rests_on}"),
         );
         assert_eq!(rows(&mut turns, &author, &g), parked);
         assert_eq!(
@@ -2562,7 +2562,7 @@ fn a_parked_attendance_says_what_it_rests_on() {
         let unsettled = (
             Some("may be running again".to_string()),
             format!("{IMPLEMENT_X} · may be running again · AGE"),
-            format!("⌛ {IMPLEMENT_X} · may be running again · AGE"),
+            format!("⌛ AGE · {IMPLEMENT_X} · may be running again"),
         );
         assert_eq!(rows(&mut turns, &author, &g), unsettled);
         let mut back = Turns::new(repo.path().to_path_buf());
