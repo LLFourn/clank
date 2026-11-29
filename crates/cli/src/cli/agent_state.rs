@@ -317,18 +317,19 @@ impl Attended {
         self.unqualified.is_none() && (self.declared || self.process_alive() == Some(true))
     }
 
-    /// One line for a detail page: what it attends, and its age against
-    /// its bound while it covers its work, else why it does not.
+    /// One line for a detail page: its age against its bound and what it
+    /// attends while it covers its work, else why it does not.
     pub(crate) fn line(&self, now: time::OffsetDateTime) -> String {
         match (&self.unqualified, self.covers()) {
             (Some(why), _) => format!("○ {} — {why}", self.subject()),
             (None, true) => {
-                let mut line = format!("⌛ {}", self.subject());
-                for more in self.rests_on.iter().cloned().chain(self.age(now)) {
-                    line.push_str(" · ");
-                    line.push_str(&more);
-                }
-                line
+                let fields: Vec<String> = self
+                    .age(now)
+                    .into_iter()
+                    .chain([self.subject().to_string()])
+                    .chain(self.rests_on.iter().cloned())
+                    .collect();
+                format!("⌛ {}", fields.join(" · "))
             }
             (None, false) => format!("○ {} — process ended", self.subject()),
         }
@@ -1572,6 +1573,27 @@ mod tests {
             Some("10s"),
             "without one: from `at`"
         );
+    }
+
+    #[test]
+    fn a_detail_line_leads_with_its_age() {
+        let now = time::OffsetDateTime::now_utc();
+        let since = (now - time::Duration::seconds(180))
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        let rec = Attended {
+            task: "t".into(),
+            expect: Some(Expectation { since, secs: 300 }),
+            desc: Some("doc writer".into()),
+            pid: None,
+            token: None,
+            at: "2026-08-20T14:51:09Z".into(),
+            declared: true,
+            check_in: None,
+            unqualified: None,
+            rests_on: Some("on b72qah60w".into()),
+        };
+        assert_eq!(rec.line(now), "⌛ 3m/5m · doc writer · on b72qah60w");
     }
 
     /// A declaration has no process of its own, so the row shows it on the

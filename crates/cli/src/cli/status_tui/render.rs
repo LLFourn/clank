@@ -1495,12 +1495,13 @@ fn fit_markers(
     }
     let segments = |level: usize| -> Vec<String> {
         let covered = covering.iter().map(|f| {
-            let mut parts = vec![one_line(f.subject, budget).trim().to_string()];
+            let mut parts = Vec::new();
             if level < 2
                 && let Some(age) = &f.age
             {
                 parts.push(age.clone());
             }
+            parts.push(one_line(f.subject, budget).trim().to_string());
             if level < 1
                 && let Some(pid) = f.pid
             {
@@ -1540,8 +1541,9 @@ const ATTENDING_INDENT: &str = "  ";
 
 /// Fit the attendance marker to `budget` display columns.
 ///
-/// Fields drop from the RIGHT — pid, then age — so a narrowing line
-/// only gets shorter. The SUBJECT never drops: it is the whole point
+/// The age leads, so it sits at one column on every row. Fields drop
+/// pid first, then age, so a narrowing line only gets shorter. The
+/// SUBJECT never drops: it is the whole point
 /// of the marker, and a marker that cannot name what it attends is
 /// not a smaller marker, it is the bug this exists to prevent
 /// (`⌛ 2m` said waiting, for two minutes, on nothing it would name).
@@ -1567,20 +1569,18 @@ fn fit_marker(fields: &crate::cli::agent_state::MarkerFields<'_>, budget: usize)
     if subject.is_empty() {
         return None;
     }
-    let mut parts: Vec<String> = vec![subject.to_string()];
-    if let Some(age) = &fields.age {
-        parts.push(age.clone());
-    }
-    if let Some(pid) = fields.pid {
-        parts.push(format!("pid {pid}"));
-    }
-    // Drop from the right while the whole thing overflows.
-    while parts.len() > 1 && head + display_width(&parts.join(" · ")) > budget {
-        parts.pop();
-    }
-    let joined = parts.join(" · ");
-    if head + display_width(&joined) <= budget {
-        return Some(format!("{GLYPH}{joined}"));
+    let age = fields.age.as_deref();
+    let pid = fields.pid.map(|pid| format!("pid {pid}"));
+    let fitting = [
+        vec![age, Some(subject), pid.as_deref()],
+        vec![age, Some(subject)],
+        vec![Some(subject)],
+    ]
+    .into_iter()
+    .map(|parts| parts.into_iter().flatten().collect::<Vec<_>>().join(" · "))
+    .find(|line| head + display_width(line) <= budget);
+    if let Some(line) = fitting {
+        return Some(format!("{GLYPH}{line}"));
     }
 
     // Subject alone still overflows: truncate it, but never past the
@@ -12709,14 +12709,14 @@ mod tests {
         };
         let fields = att.marker_fields(now).expect("a live wait is drawn");
         let marker = fit_marker(&fields, 80).unwrap();
-        assert!(marker.contains("cargo build · 3m/5m"), "{marker}");
+        assert!(marker.starts_with("⌛ 3m/5m · cargo build"), "{marker}");
     }
 
-    /// Fields drop from the RIGHT as the pane narrows — pid, then age
-    /// — so a narrowing line only ever gets shorter and the subject is
-    /// the last thing standing.
+    /// The age leads at every width that keeps it, and fields drop pid
+    /// first, then age, so a narrowing line only ever gets shorter and
+    /// the subject is the last thing standing.
     #[test]
-    fn the_marker_drops_pid_then_age_and_keeps_the_subject() {
+    fn the_marker_leads_with_its_age_and_drops_pid_then_age() {
         // Built directly: this exercises the FITTER, and routing it
         // through a record would make the test depend on whether a
         // fabricated pid happens to be alive.
@@ -12726,17 +12726,34 @@ mod tests {
             pid: Some(41293),
         };
 
-        let wide = fit_marker(&f, 60).expect("fits");
-        assert!(wide.contains("test run") && wide.contains("41293"));
-
-        // Enough for subject + age, not the pid.
-        let mid = fit_marker(&f, 18).expect("subject and age fit");
-        assert!(mid.contains("test run"), "subject survives: {mid}");
-        assert!(!mid.contains("41293"), "pid dropped first: {mid}");
+        assert_eq!(fit_marker(&f, 60).unwrap(), "⌛ 2m · test run · pid 41293");
+        assert_eq!(
+            fit_marker(&f, 18).unwrap(),
+            "⌛ 2m · test run",
+            "pid dropped first"
+        );
 
         // Enough for the subject alone.
         let narrow = fit_marker(&f, 11).expect("subject fits");
         assert_eq!(narrow, "⌛ test run", "age dropped next");
+
+        let untimed = crate::cli::agent_state::MarkerFields { age: None, ..f };
+        assert_eq!(fit_marker(&untimed, 60).unwrap(), "⌛ test run · pid 41293");
+        assert_eq!(fit_marker(&untimed, 11).unwrap(), "⌛ test run");
+    }
+
+    /// Each covering segment of a several-wait row leads with its own age.
+    #[test]
+    fn every_segment_of_a_crowded_row_leads_with_its_age() {
+        let f = |subject, age: &str| crate::cli::agent_state::MarkerFields {
+            subject,
+            age: Some(age.to_string()),
+            pid: None,
+        };
+        assert_eq!(
+            fit_markers(&[f("doc writer", "3m/5m"), f("test run", "40s")], &[], 80).unwrap(),
+            "⌛ 3m/5m · doc writer  ⌛ 40s · test run"
+        );
     }
 
     /// Below the floor there is no marker at all — not a bare
@@ -12865,7 +12882,7 @@ mod tests {
         };
 
         let m = fit_marker(&f("test\nrun"), 80).expect("first line survives");
-        assert_eq!(m, "⌛ test · 2m", "a newline cannot add a row: {m}");
+        assert_eq!(m, "⌛ 2m · test", "a newline cannot add a row: {m}");
 
         let m = fit_marker(&f("test\u{1b}[31m run"), 80).expect("stripped");
         assert!(
