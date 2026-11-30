@@ -1,6 +1,7 @@
 //! Enforcement gate (no-polls-but-github, I10): every production timed
 //! wait in the workspace is a [`Site`] in [`SITES`], with its class and
-//! why, and none but GitHub's is a poll unless I10 says so.
+//! why, and none but GitHub's and a failing producer's restart is a poll
+//! unless I10 says so.
 //!
 //! A site is (file, function, form, ordinal): the ordinal counts the
 //! function's timed waits in source order, every form together. Adding a
@@ -66,8 +67,9 @@ enum Class {
     /// Delays work an event already triggered; never wakes without one.
     Throttle,
     /// Wakes again while the observed state may be unchanged, with no
-    /// bound. Allowed only for GitHub, or as a residual I10 names, with
-    /// the queued plan that removes it.
+    /// bound. Allowed only for the polls I10 names, GitHub's and a
+    /// failing command source's restart backoff, or as a residual I10
+    /// names with the queued plan that removes it.
     Poll(Residual),
     /// Wraps a timed wait for its callers, whose calls are sites of
     /// their own and carry the class.
@@ -79,6 +81,10 @@ enum Class {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Residual {
     Github,
+    /// A command source's restart backoff after its producer failed
+    /// `FAILURES_BEFORE_SURFACING` times in a row: what it waits for is
+    /// outside clank, and nothing local says it is back.
+    Producer,
     /// A poll still owed a replacement, by the plan that owes it.
     // None is owed now; the variant stays for the next one.
     #[allow(dead_code)]
@@ -214,6 +220,7 @@ const SITES: &[Site] = &[
     site("cli/src/cli/wait.rs", "items_with_context", "sleep_until", 0, Scheduled, "the timers' due_at and repeat_every"),
     site("cli/src/cli/wait.rs", "items_with_context", "sleep", 1, Throttle, "debounces a filesystem wake"),
     site("cli/src/cli/wait.rs", "Beat::settle", "sleep", 0, Throttle, "debounces a filesystem wake"),
+    site("cli/src/cli/wait.rs", "run_command_source", "sleep", 0, Poll(Residual::Producer), "a failing producer's restart backoff, 30s doubling to 5m, without end"),
     site("cli/src/cli/wait.rs", "run_leased_command_source", "timeout_at", 0, OneShot, "reads a finished run's buffered output until its cutoff"),
     site("cli/src/cli/web/bridge_instance.rs", "Admin::request", "timeout", 0, OneShot, "bounds one admin request"),
     site("cli/src/cli/web/bridge_instance.rs", "OwnedHost::stop", "timeout", 0, OneShot, "the host's exit after shutdown, then it is killed"),
@@ -633,8 +640,8 @@ fn every_site_says_why() {
     }
 }
 
-/// I10 holds exactly when no poll but GitHub's is left, and while one
-/// is, the entry names each residual's plan.
+/// I10 holds exactly when no poll but the two it names is left, and while
+/// one is, the entry names each residual's plan.
 #[test]
 fn invariant_status_matches_the_inventory() {
     let registry =
@@ -663,7 +670,25 @@ fn invariant_status_matches_the_inventory() {
     }
     assert!(
         SITES.iter().any(|s| s.class == Poll(Residual::Github)),
-        "GitHub's poll is the one the rule allows, and it is gone from the list"
+        "GitHub's poll is one the rule allows, and it is gone from the list"
+    );
+    let producer: Vec<_> = SITES
+        .iter()
+        .filter(|s| s.class == Poll(Residual::Producer))
+        .map(|s| (s.file, s.function, s.form))
+        .collect();
+    assert_eq!(
+        producer,
+        [("cli/src/cli/wait.rs", "run_command_source", "sleep")],
+        "a failing producer's restart backoff is the other poll I10 names, and the only one"
+    );
+    assert!(
+        entry
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("a command source's restart after its producer failed"),
+        "I10 does not name the producer's restart backoff:\n{entry}"
     );
 }
 

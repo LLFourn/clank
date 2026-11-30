@@ -2897,7 +2897,7 @@ mod json_output_tests {
             glyph: None,
             source: "deploys".into(),
             kind: "clank.source-failure".into(),
-            content: Some("`sh -c ...` has stopped 3 times in a row".into()),
+            content: Some("`sh -c ...` has failed 3 times in a row".into()),
             body: None,
             failure: true,
             detail: None,
@@ -2954,7 +2954,7 @@ mod json_output_tests {
             .expect("a command event is not a github_event");
         assert_eq!(row["source"], "deploys");
         assert_eq!(row["event"], "clank.source-failure");
-        assert_eq!(row["content"], "`sh -c ...` has stopped 3 times in a row");
+        assert_eq!(row["content"], "`sh -c ...` has failed 3 times in a row");
         assert_eq!(row["failure"], true, "the flag survives the JSON");
         assert!(row.get("repo").is_none(), "no borrowed repo: {row}");
         assert!(row.get("title").is_none(), "no borrowed title: {row}");

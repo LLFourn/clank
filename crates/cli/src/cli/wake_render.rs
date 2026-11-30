@@ -1248,7 +1248,7 @@ mod tests {
                                    name: "deploys".into(),
                                    id: "x".into(),
                                    event: "e".into(),
-                                   content: "`sh -c ...` has stopped 3 times in a row".into(),
+                                   content: "`sh -c ...` has failed 3 times in a row".into(),
                                    at: None,
                                    failure,
                                    requires_reply: false,
