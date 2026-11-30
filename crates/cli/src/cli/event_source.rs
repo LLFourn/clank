@@ -47,9 +47,16 @@ pub(crate) enum Lifecycle {
     },
     /// A github watch polling, as of its last attempt.
     Polling(crate::cli::github::progress::PollRecord),
-    /// Waiting to start it again after it ended or failed to start. No
-    /// longer reported, since a restart answers a run's end at once; read
-    /// so an account an older monitor published still shows.
+    /// Failed `failures` times in a row, and waiting until `at` to be
+    /// started again.
+    Retrying {
+        failures: u32,
+        /// How its last run ended, as `its last run …` finishes.
+        last_run: String,
+        at: u64,
+    },
+    /// An older monitor's account of a restart delay. No longer
+    /// reported; read so such an account still shows.
     BackingOff {
         until: u64,
         failures: u32,

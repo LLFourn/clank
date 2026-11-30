@@ -9298,6 +9298,26 @@ mod tests {
             }),
         );
         assert!(source_state(&s, &backing).starts_with("exited 3 · restarting in 0s · 2 in a row"));
+        let retrying = |at| {
+            account(
+                &s,
+                ours.clone(),
+                Some(Lifecycle::Retrying {
+                    failures: 4,
+                    last_run: "did not start: it failed to spawn".into(),
+                    at,
+                }),
+            )
+        };
+        let shown = source_state(&s, &retrying(crate::cli::github::log::now_epoch() + 150));
+        assert_eq!(
+            shown,
+            "failing: 4 times in a row; its last run did not start: it failed to spawn; retrying in 2m"
+        );
+        assert!(
+            source_state(&s, &retrying(0)).ends_with("; retrying now"),
+            "a retry already due"
+        );
         let rejected = account(
             &s,
             "an earlier config".into(),

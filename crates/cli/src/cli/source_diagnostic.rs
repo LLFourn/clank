@@ -231,9 +231,11 @@ pub(crate) fn failure_text(
     secrets: &[String],
 ) -> String {
     let mut text = format!(
-        "`{}` has stopped {stops} times in a row and is not started again until it is \
-         restarted (`r` on its page in `clank tui`) or its definition changes. Its last run {}.",
+        "`{}` has failed {stops} times in a row. It keeps being restarted, waiting longer \
+         each time, up to {} between tries; `r` on its page in `clank tui` restarts it now. \
+         Its last run {}.",
         sanitize(&command.join(" "), secrets),
+        crate::age::short(crate::cli::command_source::RETRY_DELAY_CAP.as_secs() as i64),
         ended.describe(secrets)
     );
     if !tail.is_empty() {
@@ -494,6 +496,10 @@ mod tests {
         assert!(
             exit.contains("exit 3") && exit.contains("boom") && !exit.contains("abc123"),
             "{exit}"
+        );
+        assert!(
+            exit.contains("failed 3 times in a row") && exit.contains("up to 5m between tries"),
+            "it says the source is still retried: {exit}"
         );
         assert!(failure_text(&command, 3, &Ended::Signal(9), "", &[]).contains("signal 9"));
         let launch = failure_text(

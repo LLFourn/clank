@@ -1736,10 +1736,11 @@ impl RingTail {
 /// what makes that lossless is the backend's own state directory,
 /// plus a dedup index that never forgets an id it has ingested.
 ///
-/// Spawn failures degrade to a warning and a backoff, never the wait;
-/// a source that cannot run becomes an EVENT once the streak passes
+/// Spawn failures degrade to a warning and a restart, never the wait;
+/// a source that cannot run becomes an EVENT once the streak reaches
 /// `FAILURES_BEFORE_SURFACING`, because an agent waiting on a
-/// producer that will never start should find out.
+/// producer that will never start should find out, and from then on is
+/// restarted after [`crate::cli::command_source::retry_delay`].
 async fn run_command_source(
     src: clank_core::agent_config::CommandSource,
     tx: crate::cli::event_source::EmissionSink,
@@ -1753,13 +1754,15 @@ async fn run_command_source(
         events_dir,
         key,
         crate::cli::command_source::reap_previous_producer,
+        tokio::time::sleep,
         &crate::cli::source_group::OWNERS,
         stop,
     )
     .await
 }
 
-/// [`run_command_source`] with the retirement supplied.
+/// [`run_command_source`] with the retirement and the retry's wait
+/// supplied.
 ///
 /// The seam is the RETIREMENT and not the spawning, because the
 /// decision under test is what the caller does with its outcome: a
@@ -1767,12 +1770,18 @@ async fn run_command_source(
 /// observable as a child that did not start. Driving a real deferral
 /// would mean arranging a process this test cannot look at, which is
 /// not something to arrange on a developer's machine.
-pub(crate) async fn run_command_source_with(
+///
+/// `backoff` waits out a failing source's retry delay. A paused tokio
+/// clock would also jump the producer's own deadlines while a real
+/// child runs, so a test holds this wait instead.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_command_source_with<B: std::future::Future<Output = ()>>(
     src: clank_core::agent_config::CommandSource,
     tx: crate::cli::event_source::EmissionSink,
     events_dir: Option<std::path::PathBuf>,
     key: String,
     retire: impl Fn(&std::path::Path, &str) -> crate::cli::command_source::Retired,
+    backoff: impl Fn(Duration) -> B,
     owners: &'static crate::cli::source_group::Owners,
     mut stop: StopRequest,
 ) {
@@ -1842,6 +1851,7 @@ pub(crate) async fn run_command_source_with(
                     &mut presented,
                     events_dir,
                     &retire,
+                    &backoff,
                     std::sync::Arc::new(lease),
                     owners,
                     &mut stop,
@@ -2228,7 +2238,7 @@ async fn leave_unended(owned: crate::cli::source_group::Owned) {
 /// The LEASE HOLDER's runtime: it alone spawns the producer and
 /// writes the log.
 #[allow(clippy::too_many_arguments)]
-async fn run_leased_command_source(
+async fn run_leased_command_source<B: std::future::Future<Output = ()>>(
     src: &clank_core::agent_config::CommandSource,
     tx: &crate::cli::event_source::EmissionSink,
     store_dir: &std::path::Path,
@@ -2236,6 +2246,7 @@ async fn run_leased_command_source(
     presented: &mut std::collections::HashSet<(u64, String)>,
     events_dir: Option<std::path::PathBuf>,
     retire: impl Fn(&std::path::Path, &str) -> crate::cli::command_source::Retired,
+    backoff: impl Fn(Duration) -> B,
     lease: std::sync::Arc<crate::cli::github::log::IngestLease>,
     owners: &'static crate::cli::source_group::Owners,
     stop: &mut StopRequest,
@@ -2361,7 +2372,7 @@ async fn run_leased_command_source(
         }
     }
 
-    let mut failures: u32 = 0;
+    let mut streak = cs::Streak::default();
     let secrets = std::sync::Arc::new(crate::cli::source_diagnostic::host_secrets());
 
     source_group::retire_on_termination();
@@ -2619,13 +2630,8 @@ async fn run_leased_command_source(
         if owners.closing() {
             return;
         }
-        // A run long enough to count as healthy clears the streak, so
-        // a producer restarted nightly does not creep to the cap.
-        if started.elapsed() >= cs::HEALTHY_RUN {
-            failures = 0;
-        }
-        failures = failures.saturating_add(1);
-        if failures == cs::FAILURES_BEFORE_SURFACING {
+        let failed = streak.ended(started.elapsed());
+        if failed.report {
             let rendered = tail
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -2637,7 +2643,7 @@ async fn run_leased_command_source(
                 &mut seen,
                 &crate::cli::source_diagnostic::failure_text(
                     &src.command,
-                    failures,
+                    failed.failures,
                     &ended,
                     &rendered,
                     &secrets,
@@ -2651,24 +2657,34 @@ async fn run_leased_command_source(
                 return;
             }
         }
-        // Its end is the event a restart answers, so none waits on a clock;
-        // the budget is what keeps one that cannot run from spinning.
-        if failures >= cs::FAILURES_BEFORE_SURFACING {
-            let why = format!(
-                "stopped {failures} times in a row; its last run {}; not started again until \
-                 it is restarted or its definition changes",
-                ended.describe(&secrets)
+        // Up to the cap its end is the event a restart answers. Past it,
+        // what it waits for is outside clank and nothing local announces
+        // it, so the restart waits on a clock: I10's named exception.
+        if let Some(delay) = failed.retry_in {
+            let last_run = ended.describe(&secrets);
+            eprintln!(
+                "wait: command source `{}` failed {} times in a row; its last run {last_run}; \
+                 retrying in {}",
+                src.name,
+                failed.failures,
+                crate::age::short(delay.as_secs() as i64)
             );
-            eprintln!("wait: command source `{}` {why}", src.name);
-            tx.report(&key, crate::cli::event_source::Lifecycle::Stopped { why });
+            tx.report(
+                &key,
+                crate::cli::event_source::Lifecycle::Retrying {
+                    failures: failed.failures,
+                    last_run,
+                    at: crate::cli::github::log::now_epoch() + delay.as_secs(),
+                },
+            );
+            // The stop is answered at the loop's top, which also gives up
+            // an unsettled group; a retry goes through the same top, so it
+            // cannot launch beside a group not yet confirmed gone.
             tokio::select! {
                 _ = stop.requested() => {}
                 () = owners.closed() => return,
+                () = backoff(delay) => {}
             }
-            if let Some(owned) = unended.take() {
-                leave_unended(owned).await;
-            }
-            return;
         }
     }
 }
@@ -5680,8 +5696,8 @@ mod tests {
     }
 
     /// A hosted producer's host hears where it is: running, with the
-    /// pid of the command it started, then backing off with how that
-    /// run ended.
+    /// pid of the command it started, then, once it has failed too often,
+    /// waiting to retry, with how that run ended.
     #[tokio::test]
     async fn a_command_source_reports_its_lifecycle() {
         use crate::cli::event_source::Lifecycle;
@@ -5714,9 +5730,9 @@ mod tests {
             while let Some((who, at, instance, state)) = heard.recv().await {
                 assert_eq!(instance, 1);
                 assert_eq!((who, at.as_str()), (author.clone().into(), key.as_str()));
-                let stopped = matches!(state, Lifecycle::Stopped { .. });
+                let retrying = matches!(state, Lifecycle::Retrying { .. });
                 states.push(state);
-                if stopped {
+                if retrying {
                     break;
                 }
             }
@@ -5736,8 +5752,10 @@ mod tests {
                     Lifecycle::Running { .. },
                     Lifecycle::Running { .. },
                     Lifecycle::Running { pid: p, .. },
-                    Lifecycle::Stopped { why },
-                ] if *p == pid && why.contains("exit 3") && why.contains("3 times in a row")
+                    Lifecycle::Retrying { failures: 3, last_run, at },
+                ] if *p == pid
+                    && last_run == "exited with exit 3"
+                    && *at >= crate::cli::github::log::now_epoch() + 25
             ),
             "{states:?}"
         );
@@ -5959,6 +5977,7 @@ mod tests {
                         cs::Retired::Clear
                     }
                 },
+                tokio::time::sleep,
                 &crate::cli::source_group::OWNERS,
                 StopRequest::never(),
             ))
@@ -5993,12 +6012,59 @@ mod tests {
         let _ = task.await;
     }
 
+    type HeldWait = (Duration, tokio::sync::oneshot::Sender<()>);
+    type Backoff = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+    /// A failing source's retry waits, held by the test: each hands over
+    /// its delay and a release, and lasts until that is sent or dropped.
+    fn held_backoff() -> (
+        impl Fn(Duration) -> Backoff + Send + Sync + 'static,
+        tokio::sync::mpsc::UnboundedReceiver<HeldWait>,
+    ) {
+        let (asks, asked) = tokio::sync::mpsc::unbounded_channel::<HeldWait>();
+        let backoff = move |delay| {
+            let asks = asks.clone();
+            Box::pin(async move {
+                let (go, gone) = tokio::sync::oneshot::channel();
+                if asks.send((delay, go)).is_ok() {
+                    let _ = gone.await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }) as Backoff
+        };
+        (backoff, asked)
+    }
+
+    async fn next_backoff(asked: &mut tokio::sync::mpsc::UnboundedReceiver<HeldWait>) -> HeldWait {
+        tokio::time::timeout(Duration::from_secs(20), asked.recv())
+            .await
+            .expect("it never waited to retry")
+            .expect("the source ended")
+    }
+
+    fn failures_raised(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<(
+            AgentLabel,
+            crate::cli::event_source::Emission,
+        )>,
+    ) -> usize {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|emitted| {
+                format!("{emitted:?}").contains(crate::cli::command_source::FAILURE_KIND)
+            })
+            .count()
+    }
+
     /// A source whose runs keep failing is restarted on each run's end,
-    /// with no pause, until its budget: then its failure is raised once,
-    /// it is said to have stopped, and nothing more is started or woken
-    /// for, however long it is left.
+    /// with no pause, until its budget. Then its failure is raised once,
+    /// and each further restart waits longer, 30s doubling to 5m, with
+    /// no second report however long the streak runs, even once the
+    /// first is handled. A stop in the middle of a wait ends it at once,
+    /// with nothing more started.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_failing_source_is_restarted_on_its_ends_until_its_budget() {
+    async fn a_failing_source_is_retried_ever_more_slowly_and_reported_once() {
+        use crate::cli::command_source as cs;
         let owners = crate::cli::source_group::tests::owners();
         let root = tempfile::tempdir().unwrap();
         let events = root.path().join("events");
@@ -6018,6 +6084,104 @@ mod tests {
         let author = AgentLabel::parse("alpha").unwrap();
         let sink = crate::cli::event_source::EmissionSink::for_author(tx, author.clone())
             .reporting(reports, author, 1);
+        let (backoff, mut asked) = held_backoff();
+        let (stop, stopping) = StopRequest::channel();
+        let task = tokio::spawn(run_command_source_with(
+            src,
+            sink,
+            Some(events.clone()),
+            key.clone(),
+            cs::reap_previous_producer,
+            backoff,
+            owners,
+            stopping,
+        ));
+        let count = || std::fs::read_to_string(&runs).unwrap().lines().count();
+        let began = std::time::Instant::now();
+        let (mut delay, mut release) = next_backoff(&mut asked).await;
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "no pause between restarts before the budget: {:?}",
+            began.elapsed()
+        );
+        let budget = cs::FAILURES_BEFORE_SURFACING as usize;
+        assert_eq!(count(), budget);
+        assert_eq!(failures_raised(&mut rx), 1, "its failure is raised once");
+        let mut log = crate::cli::github::log::EventLog::open(&events, &key).unwrap();
+        let row = log
+            .read_rows()
+            .unwrap()
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|r| !r.acked)
+            .expect("the failure row");
+        log.append_checked_ack(row.seq, &row.ident).unwrap();
+
+        let mut delays = vec![delay];
+        for retry in 1..=5 {
+            release.send(()).unwrap();
+            (delay, release) = next_backoff(&mut asked).await;
+            delays.push(delay);
+            assert_eq!(count(), budget + retry, "one run per wait");
+        }
+        let secs = Duration::from_secs;
+        assert_eq!(
+            delays,
+            [
+                secs(30),
+                secs(60),
+                secs(120),
+                secs(240),
+                secs(300),
+                secs(300)
+            ]
+        );
+        assert_eq!(
+            failures_raised(&mut rx),
+            0,
+            "the streak's retries raise nothing more, its report handled or not"
+        );
+        let mut retrying = None;
+        while let Ok((_, _, _, state)) = heard.try_recv() {
+            assert!(
+                !matches!(state, crate::cli::event_source::Lifecycle::Stopped { .. }),
+                "a source that is retried is never said to have stopped: {state:?}"
+            );
+            if let crate::cli::event_source::Lifecycle::Retrying { failures, .. } = state {
+                retrying = Some(failures);
+            }
+        }
+        assert_eq!(retrying, Some(budget as u32 + 5));
+
+        drop(stop);
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("a stop during a backoff ends it")
+            .unwrap();
+        drop(release);
+        assert_eq!(count(), budget + 5, "nothing started after the stop");
+    }
+
+    /// The fs-war-room story: a producer whose binary is missing while it
+    /// is rebuilt fails to start, is reported, and runs, its events
+    /// ingested, once its path is back and the retry comes round.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_source_that_could_not_start_runs_once_its_path_is_back() {
+        use crate::cli::event_source::Lifecycle;
+        let owners = crate::cli::source_group::tests::owners();
+        let root = tempfile::tempdir().unwrap();
+        let events = root.path().join("events");
+        std::fs::create_dir_all(&events).unwrap();
+        let producer = root.path().join("rebuilt-producer");
+        let src = command_source("story", &[producer.to_str().unwrap()]);
+        let key = src.source_key();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (reports, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let author = AgentLabel::parse("alpha").unwrap();
+        let sink = crate::cli::event_source::EmissionSink::for_author(tx, author.clone())
+            .reporting(reports, author, 1);
+        let (backoff, mut asked) = held_backoff();
         let (stop, stopping) = StopRequest::channel();
         let task = tokio::spawn(run_command_source_with(
             src,
@@ -6025,43 +6189,187 @@ mod tests {
             Some(events),
             key,
             crate::cli::command_source::reap_previous_producer,
+            backoff,
             owners,
             stopping,
         ));
-        let began = std::time::Instant::now();
-        let stopped = tokio::time::timeout(Duration::from_secs(20), async {
+        let (delay, release) = next_backoff(&mut asked).await;
+        assert_eq!(delay, Duration::from_secs(30));
+        let failures: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|emitted| format!("{emitted:?}"))
+            .collect();
+        assert!(
+            matches!(failures.as_slice(), [one] if one.contains("did not start")),
+            "{failures:?}"
+        );
+        let mut said = None;
+        while let Ok((_, _, _, state)) = heard.try_recv() {
+            said = Some(state);
+        }
+        assert!(
+            matches!(
+                &said,
+                Some(Lifecycle::Retrying { failures: 3, last_run, .. })
+                    if last_run.starts_with("did not start")
+            ),
+            "{said:?}"
+        );
+
+        std::fs::write(
+            &producer,
+            "#!/bin/sh\nprintf '{\"id\":\"back\",\"content\":\"rebuilt\"}\\n'\nexec sleep 300\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &producer,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        release.send(()).unwrap();
+        let (_, (item, _)) = tokio::time::timeout(Duration::from_secs(20), rx.recv())
+            .await
+            .expect("the retried producer's event never arrived")
+            .expect("the channel closed");
+        assert!(
+            matches!(&item, WaitItem::CommandEvent { id, failure: false, .. } if id == "back"),
+            "{item:?}"
+        );
+        let mut running = false;
+        while let Ok((_, _, _, state)) = heard.try_recv() {
+            running = matches!(state, Lifecycle::Running { .. });
+        }
+        assert!(running, "it says it is running again");
+
+        drop(stop);
+        tokio::time::timeout(Duration::from_secs(20), task)
+            .await
+            .expect("a stop ends it")
+            .unwrap();
+    }
+
+    /// A retry goes through the same gate as every launch: while the
+    /// previous producer cannot be confirmed gone, the retry that comes
+    /// due starts nothing, and it starts once that is settled.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retry_waits_for_the_previous_group_to_be_confirmed_gone() {
+        use crate::cli::command_source as cs;
+        use crate::cli::event_source::Lifecycle;
+        let owners = crate::cli::source_group::tests::owners();
+        let root = tempfile::tempdir().unwrap();
+        let events = root.path().join("events");
+        std::fs::create_dir_all(&events).unwrap();
+        let runs = root.path().join("runs");
+        let src = command_source(
+            "broken",
+            &[
+                "sh",
+                "-c",
+                &format!("echo run >> '{}'; exit 3", runs.display()),
+            ],
+        );
+        let key = src.source_key();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (reports, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let author = AgentLabel::parse("alpha").unwrap();
+        let sink = crate::cli::event_source::EmissionSink::for_author(tx, author.clone())
+            .reporting(reports, author, 1);
+        let (backoff, mut asked) = held_backoff();
+        let defer = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (stop, stopping) = StopRequest::channel();
+        let task = {
+            let defer = defer.clone();
+            tokio::spawn(run_command_source_with(
+                src,
+                sink,
+                Some(events.clone()),
+                key.clone(),
+                move |_: &Path, _: &str| {
+                    if defer.load(std::sync::atomic::Ordering::Acquire) {
+                        cs::Retired::Deferred("cannot confirm it ended".into())
+                    } else {
+                        cs::Retired::Clear
+                    }
+                },
+                backoff,
+                owners,
+                stopping,
+            ))
+        };
+        let count = || std::fs::read_to_string(&runs).unwrap().lines().count();
+        let (_, release) = next_backoff(&mut asked).await;
+        let budget = cs::FAILURES_BEFORE_SURFACING as usize;
+        assert_eq!(count(), budget);
+        defer.store(true, std::sync::atomic::Ordering::Release);
+        release.send(()).unwrap();
+        let settling = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                if let (_, _, _, crate::cli::event_source::Lifecycle::Stopped { why }) =
-                    heard.recv().await.expect("reports")
+                if let (_, _, _, Lifecycle::Settling { why }) = heard.recv().await.expect("reports")
                 {
                     return why;
                 }
             }
         })
         .await
-        .expect("it stops");
-        assert!(
-            began.elapsed() < Duration::from_secs(5),
-            "no pause between restarts: {:?}",
-            began.elapsed()
-        );
-        assert!(stopped.contains("not started again"), "{stopped}");
-        let budget = crate::cli::command_source::FAILURES_BEFORE_SURFACING as usize;
-        let count = || std::fs::read_to_string(&runs).unwrap().lines().count();
-        assert_eq!(count(), budget);
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        assert_eq!(count(), budget, "nothing started after its budget");
-        assert!(heard.try_recv().is_err(), "nothing more reported");
-        let raised = std::iter::from_fn(|| rx.try_recv().ok())
-            .filter(|emitted| format!("{emitted:?}").contains("has stopped 3 times"))
-            .count();
-        assert_eq!(raised, 1, "its failure is raised once");
-        assert!(!task.is_finished(), "it waits for its stop, not a clock");
+        .expect("the due retry is held for the settling group");
+        assert!(settling.contains("cannot confirm it ended"), "{settling}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(count(), budget, "a retry started beside an unsettled group");
+
+        defer.store(false, std::sync::atomic::Ordering::Release);
+        std::fs::write(cs::producer_path(&events, &key), b"{}").unwrap();
+        let (_, release) = next_backoff(&mut asked).await;
+        assert_eq!(count(), budget + 1, "settled, the retry ran");
         drop(stop);
         tokio::time::timeout(Duration::from_secs(10), task)
             .await
             .expect("a stop ends it")
             .unwrap();
+        drop(release);
+    }
+
+    /// The registry closing in the middle of a backoff ends the source at
+    /// once, with nothing more started.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_closing_host_ends_a_backoff_at_once() {
+        let owners = crate::cli::source_group::tests::owners();
+        let root = tempfile::tempdir().unwrap();
+        let events = root.path().join("events");
+        std::fs::create_dir_all(&events).unwrap();
+        let runs = root.path().join("runs");
+        let src = command_source(
+            "broken",
+            &[
+                "sh",
+                "-c",
+                &format!("echo run >> '{}'; exit 3", runs.display()),
+            ],
+        );
+        let key = src.source_key();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (backoff, mut asked) = held_backoff();
+        let task = tokio::spawn(run_command_source_with(
+            src,
+            crate::cli::event_source::EmissionSink::from(tx),
+            Some(events),
+            key,
+            crate::cli::command_source::reap_previous_producer,
+            backoff,
+            owners,
+            crate::cli::wait::StopRequest::never(),
+        ));
+        let (_, release) = next_backoff(&mut asked).await;
+        tokio::task::spawn_blocking(move || owners.retire_all())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("a closing host kept waiting out its backoff")
+            .unwrap();
+        drop(release);
+        assert_eq!(
+            std::fs::read_to_string(&runs).unwrap().lines().count(),
+            crate::cli::command_source::FAILURES_BEFORE_SURFACING as usize
+        );
     }
 
     /// A deferred retirement is tried again on what can end it and on
@@ -6120,6 +6428,7 @@ mod tests {
                         cs::Retired::Clear
                     }
                 },
+                tokio::time::sleep,
                 &crate::cli::source_group::OWNERS,
                 StopRequest::never(),
             ))
@@ -6831,7 +7140,7 @@ mod tests {
             name: "deploys".into(),
             id: "clank.source-failure:x".into(),
             event: "clank.source-failure".into(),
-            content: "`sh -c ...` has stopped 3 times in a row".into(),
+            content: "`sh -c ...` has failed 3 times in a row".into(),
             at: None,
             failure: true,
             requires_reply: false,
@@ -7358,6 +7667,7 @@ mod tests {
             Some(dir.path().to_path_buf()),
             key,
             |_: &Path, _: &str| crate::cli::command_source::Retired::Clear,
+            tokio::time::sleep,
             &crate::cli::source_group::OWNERS,
             StopRequest::never(),
         ));
@@ -7386,6 +7696,7 @@ mod tests {
             Some(dir.path().to_path_buf()),
             key.clone(),
             |_: &Path, _: &str| crate::cli::command_source::Retired::Clear,
+            tokio::time::sleep,
             &crate::cli::source_group::OWNERS,
             StopRequest::never(),
         ));
@@ -8610,6 +8921,7 @@ mod tests {
             Some(events.clone()),
             key.clone(),
             crate::cli::command_source::reap_previous_producer,
+            tokio::time::sleep,
             owners,
             crate::cli::wait::StopRequest::never(),
         ));
@@ -8692,6 +9004,7 @@ mod tests {
             Some(events.clone()),
             key.clone(),
             crate::cli::command_source::reap_previous_producer,
+            tokio::time::sleep,
             owners,
             request,
         ));
@@ -8766,6 +9079,7 @@ mod tests {
             Some(events.clone()),
             key.clone(),
             crate::cli::command_source::reap_previous_producer,
+            tokio::time::sleep,
             owners,
             request,
         ));
@@ -8830,6 +9144,7 @@ mod tests {
             Some(events.clone()),
             key,
             crate::cli::command_source::reap_previous_producer,
+            tokio::time::sleep,
             owners,
             crate::cli::wait::StopRequest::never(),
         ));
@@ -8837,7 +9152,7 @@ mod tests {
             loop {
                 let (item, _) = rx.recv().await.expect("the source stopped sending");
                 let shown = format!("{item:?}");
-                if shown.contains("has stopped") {
+                if shown.contains("has failed") {
                     return shown;
                 }
             }
@@ -8898,6 +9213,7 @@ mod tests {
             Some(events.clone()),
             key,
             crate::cli::command_source::reap_previous_producer,
+            tokio::time::sleep,
             owners,
             crate::cli::wait::StopRequest::never(),
         ));
@@ -8924,7 +9240,7 @@ mod tests {
         );
         while let Ok((item, _)) = rx.try_recv() {
             assert!(
-                !format!("{item:?}").contains("has stopped"),
+                !format!("{item:?}").contains("has failed"),
                 "a false failure event"
             );
         }
@@ -8955,6 +9271,7 @@ mod tests {
             Some(events.clone()),
             key,
             crate::cli::command_source::reap_previous_producer,
+            tokio::time::sleep,
             owners,
             crate::cli::wait::StopRequest::never(),
         ));
@@ -9003,6 +9320,7 @@ mod tests {
             |_: &Path, _: &str| {
                 crate::cli::command_source::Retired::Deferred("still settling".into())
             },
+            tokio::time::sleep,
             owners,
             StopRequest::never(),
         ));
@@ -9040,6 +9358,7 @@ mod tests {
             Some(events),
             key,
             crate::cli::command_source::reap_previous_producer,
+            tokio::time::sleep,
             owners,
             crate::cli::wait::StopRequest::never(),
         ));
@@ -9066,7 +9385,7 @@ mod tests {
         assert_eq!(count(), 3, "a fourth producer started");
         while let Ok((item, _)) = rx.try_recv() {
             assert!(
-                !format!("{item:?}").contains("has stopped"),
+                !format!("{item:?}").contains("has failed"),
                 "a false failure event"
             );
         }

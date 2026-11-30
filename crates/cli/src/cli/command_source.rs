@@ -136,14 +136,66 @@ pub(crate) fn display_glyph(glyph: &str) -> Option<&str> {
     Some(glyph)
 }
 
-/// Consecutive failed runs a source is restarted for: at this many its
-/// inability to run becomes an EVENT rather than a silence, and it is not
-/// started again until a person restarts it or its definition changes.
+/// Consecutive failed runs a source is restarted for at once: at this
+/// many its inability to run becomes an EVENT rather than a silence, and
+/// each further restart in the streak waits [`retry_delay`].
 ///
 /// An agent waiting on a producer that will never start should find
 /// out; waiting forever on a typo in an argv is the failure this
 /// number exists to end.
 pub(crate) const FAILURES_BEFORE_SURFACING: u32 = 3;
+
+/// The wait before the first restart past [`FAILURES_BEFORE_SURFACING`].
+/// Each later failure in the streak doubles it, up to [`RETRY_DELAY_CAP`].
+pub(crate) const RETRY_DELAY_FIRST: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The longest a failing source waits between restarts. It never stops
+/// being restarted: what it waits for (a rebuild, a server, the network)
+/// is outside clank, and no local event says it is back (I10).
+pub(crate) const RETRY_DELAY_CAP: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// How long a source that has failed `failures` times in a row waits
+/// before it is started again; `None` restarts it at once.
+pub(crate) fn retry_delay(failures: u32) -> Option<std::time::Duration> {
+    let past = failures.checked_sub(FAILURES_BEFORE_SURFACING)?;
+    Some(
+        RETRY_DELAY_FIRST
+            .saturating_mul(2u32.saturating_pow(past))
+            .min(RETRY_DELAY_CAP),
+    )
+}
+
+/// A source's consecutive failed runs.
+#[derive(Debug, Default)]
+pub(crate) struct Streak {
+    failures: u32,
+}
+
+/// What one failed run asks of its source's loop.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Failed {
+    pub(crate) failures: u32,
+    /// The streak just reached [`FAILURES_BEFORE_SURFACING`]: raise its
+    /// failure event. Once per streak, so a producer that stays down
+    /// pages once rather than at every retry.
+    pub(crate) report: bool,
+    pub(crate) retry_in: Option<std::time::Duration>,
+}
+
+impl Streak {
+    /// A run that lasted `ran` has ended without being asked to.
+    pub(crate) fn ended(&mut self, ran: std::time::Duration) -> Failed {
+        if ran >= HEALTHY_RUN {
+            self.failures = 0;
+        }
+        self.failures = self.failures.saturating_add(1);
+        Failed {
+            failures: self.failures,
+            report: self.failures == FAILURES_BEFORE_SURFACING,
+            retry_in: retry_delay(self.failures),
+        }
+    }
+}
 
 /// A run long enough to count as healthy, after which the failure
 /// streak resets.
@@ -546,6 +598,56 @@ mod tests {
     use super::*;
     use crate::cli::github::log::EventLog;
     use clank_core::wait::WaitItem;
+
+    #[test]
+    fn a_failing_source_waits_longer_each_time_up_to_the_cap() {
+        let quick = std::time::Duration::from_secs(1);
+        let mut streak = Streak::default();
+        let delays: Vec<_> = (0..9).map(|_| streak.ended(quick).retry_in).collect();
+        let secs = |s| Some(std::time::Duration::from_secs(s));
+        assert_eq!(
+            delays,
+            [
+                None,
+                None,
+                secs(30),
+                secs(60),
+                secs(120),
+                secs(240),
+                secs(300),
+                secs(300),
+                secs(300)
+            ]
+        );
+        assert_eq!(retry_delay(u32::MAX), Some(RETRY_DELAY_CAP));
+    }
+
+    #[test]
+    fn a_streak_reports_once_and_a_healthy_run_starts_a_new_one() {
+        let quick = std::time::Duration::from_secs(1);
+        let mut streak = Streak::default();
+        let reports: Vec<bool> = (0..6).map(|_| streak.ended(quick).report).collect();
+        assert_eq!(reports, [false, false, true, false, false, false]);
+        assert_eq!(
+            streak.ended(HEALTHY_RUN),
+            Failed {
+                failures: 1,
+                report: false,
+                retry_in: None
+            },
+            "a healthy run clears the streak and its delay"
+        );
+        assert!(!streak.ended(quick).report);
+        assert_eq!(
+            streak.ended(quick),
+            Failed {
+                failures: 3,
+                report: true,
+                retry_in: Some(RETRY_DELAY_FIRST)
+            },
+            "a new streak reports again, from the first delay"
+        );
+    }
 
     fn tmpdir() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()

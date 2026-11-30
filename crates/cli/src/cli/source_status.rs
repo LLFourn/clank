@@ -487,6 +487,14 @@ pub(crate) fn source_health(
             why: format!("stopped: {why}"),
             since: None,
         },
+        Some(Lifecycle::Retrying {
+            failures,
+            last_run,
+            at,
+        }) => Health::Failing {
+            why: retrying_text(*failures, last_run, *at, now),
+            since: None,
+        },
         Some(Lifecycle::BackingOff {
             failures,
             exit,
@@ -500,6 +508,14 @@ pub(crate) fn source_health(
         }
         _ => Health::Healthy,
     }
+}
+
+fn retrying_text(failures: u32, last_run: &str, at: u64, now: u64) -> String {
+    let when = match at.checked_sub(now).filter(|left| *left > 0) {
+        Some(left) => format!("retrying in {}", crate::age::short(left as i64)),
+        None => "retrying now".to_string(),
+    };
+    format!("failing: {failures} times in a row; its last run {last_run}; {when}")
 }
 
 fn ended(exit: Option<i32>, error: &Option<String>) -> String {
@@ -540,6 +556,15 @@ pub(crate) fn state_text(source: &ConfiguredSource, live: &Live, now: u64) -> St
         (Some(Lifecycle::Settling { why }), _, _) => format!("settling: {why}"),
         (Some(Lifecycle::Stopped { why }), _, _) => format!("stopped: {why}"),
         (Some(Lifecycle::Polling(r)), _, _) => polling_text(r, now),
+        (
+            Some(Lifecycle::Retrying {
+                failures,
+                last_run,
+                at,
+            }),
+            _,
+            _,
+        ) => retrying_text(*failures, last_run, *at, now),
         (Some(Lifecycle::Running { pid, since }), _, _) => format!(
             "running · pid {pid} · {}",
             crate::age::short(now as i64 - *since as i64)
@@ -613,6 +638,7 @@ pub(crate) fn state_word(source: &ConfiguredSource, live: &Live, now: u64) -> &'
         (Some(Lifecycle::Following), _) => "held elsewhere",
         (Some(Lifecycle::Settling { .. }), _) => "settling",
         (Some(Lifecycle::Stopped { .. }), _) => "stopped",
+        (Some(Lifecycle::Retrying { .. }), _) => "failing",
         (Some(Lifecycle::BackingOff { .. }), _) => "restarting",
         (Some(Lifecycle::Polling(r)), _) => match r.health(now) {
             Health::Healthy => "polling",
@@ -996,8 +1022,8 @@ mod tests {
     }
 
     /// Each kind is judged on whether it checked: a silent running
-    /// command is healthy; one that has stopped, or keeps restarting
-    /// within the restart policy, is failing.
+    /// command is healthy; one that has stopped, or is waiting out a
+    /// retry after failing too often, is failing.
     #[test]
     fn a_command_is_failing_only_when_its_producer_is_not_running() {
         use crate::cli::event_source::Lifecycle;
@@ -1021,6 +1047,18 @@ mod tests {
             "restarting"
         );
         assert!(health(backing(surfacing)).failing(), "repeated restarts");
+        assert_eq!(
+            health(Lifecycle::Retrying {
+                failures: 4,
+                last_run: "exited with exit 3".into(),
+                at: 1_000_120,
+            }),
+            Health::Failing {
+                why: "failing: 4 times in a row; its last run exited with exit 3; retrying in 2m"
+                    .into(),
+                since: None,
+            }
+        );
         assert!(
             health(Lifecycle::Stopped {
                 why: "its command is empty".into()

@@ -1504,10 +1504,12 @@ KILL — when its host stops, including on SIGTERM or SIGINT. If the host was
 SIGKILLed instead, the next host to take the source ends the old group before
 starting its own. A producer need not watch for its parent's death.
 
-A producer that exits is started again at once. One that keeps stopping, three
-runs in a row each shorter than a minute, is reported to its agent and not
-started again until it is restarted from the TUI (`r` on its page) or its
-definition changes. A previous group that cannot be confirmed gone holds off
+A producer that exits is started again at once. One that keeps failing, three
+runs in a row each shorter than a minute, is reported to its agent once and
+then keeps being restarted, waiting 30s before the next try and twice as long
+each time after, up to 5m; status and the TUI show it as failing and when it
+retries, and `r` on its page restarts it now. A run that lasts a minute ends
+the streak. A previous group that cannot be confirmed gone holds off
 the next start until one of its processes exits or its `.producer` record
 changes.
 

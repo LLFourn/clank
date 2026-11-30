@@ -189,7 +189,7 @@ whether its assertions protect the invariant. Reviewers check that.
   `crates/cli/src/cli/timer_source.rs::a_held_ingest_lease_leaves_acceptances_pending_until_the_contention_retry`,
   `crates/cli/src/cli/timer_source.rs::each_loop_timer_operation_takes_its_sidecar_once`
 
-## I10. Nothing polls except GitHub.
+## I10. Nothing polls except GitHub and a failing producer's restart.
 
 - Why: many clank processes each polling cost real CPU; work happens only
   when something happens.
@@ -199,7 +199,13 @@ whether its assertions protect the invariant. Reviewers check that.
   throttles of an event's work are not polls. Every production timed wait is
   classified so in `timed_wait_boundary`; the gate sees forms by name, so
   the classes themselves are the reviewers' check.
-- Today: GitHub's is the one poll. Recovery types what an episode waits
+- Today: two polls, each watching a world outside clank that no local
+  event announces: GitHub's, and a command source's restart after its
+  producer failed `FAILURES_BEFORE_SURFACING` times in a row, which waits
+  30s, doubling to 5m, before each further restart in the streak, raises
+  its failure event once per streak, and never stops retrying (watching
+  the executable would catch only a missing binary, not a server that is
+  down). Recovery types what an episode waits
   on: a gate look owed on the loop's next pass, which that look spends; an
   event (a fold, the record, an answer, a binding, its turns' custody or
   connections moving from what its last decision was made from); or a
@@ -239,13 +245,14 @@ whether its assertions protect the invariant. Reviewers check that.
   watches again, trying the replacement once more); a deferred retirement until a member of its
   group exits or its producer record changes, every member watched or the
   source stopped, saying why. Restarts answer an end, with
-  a budget counted per episode: a command source is restarted when its
-  run ends, a pane subscription when it ends, and the web connector when
-  its connection ends, each `FAILURES_BEFORE_SURFACING`, `RESTARTS` or
-  `RECONNECTS` times in a row, and then reported and not tried again
-  until a person asks (`r` on a source's page, a viewer's retry on a
-  stopped pane, which the page shows, the remote switched off and on) or
-  what it runs changes; routine verifications never restart a pane.
+  a budget counted per episode: a command source is restarted at once
+  when its run ends, `FAILURES_BEFORE_SURFACING` times in a row, and then
+  on the backoff above; a pane subscription when it ends and the web
+  connector when its connection ends, each `RESTARTS` or `RECONNECTS`
+  times in a row, and then reported and not tried again until a person
+  asks (a viewer's retry on a stopped pane, which the page shows, the
+  remote switched off and on) or what it runs changes; routine
+  verifications never restart a pane.
 - Tests: `crates/cli/tests/it/timed_wait_boundary.rs::every_timed_wait_is_classified`,
   `crates/cli/tests/it/timed_wait_boundary.rs::invariant_status_matches_the_inventory`,
   `crates/cli/src/cli/monitor/turn_tests.rs::a_held_sidecar_wakes_the_loop_only_on_its_release`,
@@ -274,7 +281,12 @@ whether its assertions protect the invariant. Reviewers check that.
   `crates/cli/src/upgrade.rs::until_current_returns_when_its_build_is_back`,
   `crates/cli/src/upgrade.rs::an_installation_that_cannot_be_heard_ends_the_park`,
   `crates/cli/src/cli/wait.rs::a_wait_that_cannot_hear_its_installation_is_served_or_says_why`,
-  `crates/cli/src/cli/wait.rs::a_failing_source_is_restarted_on_its_ends_until_its_budget`,
+  `crates/cli/src/cli/wait.rs::a_failing_source_is_retried_ever_more_slowly_and_reported_once`,
+  `crates/cli/src/cli/wait.rs::a_source_that_could_not_start_runs_once_its_path_is_back`,
+  `crates/cli/src/cli/wait.rs::a_retry_waits_for_the_previous_group_to_be_confirmed_gone`,
+  `crates/cli/src/cli/wait.rs::a_closing_host_ends_a_backoff_at_once`,
+  `crates/cli/src/cli/command_source.rs::a_failing_source_waits_longer_each_time_up_to_the_cap`,
+  `crates/cli/src/cli/command_source.rs::a_streak_reports_once_and_a_healthy_run_starts_a_new_one`,
   `crates/cli/src/cli/wait.rs::a_deferred_retirement_waits_for_a_member_to_exit`,
   `crates/cli/src/cli/wait.rs::a_failed_retirement_watch_ends_the_wait`,
   `crates/cli/src/cli/wait.rs::a_group_that_cannot_be_covered_does_not_arm_its_retirement`,

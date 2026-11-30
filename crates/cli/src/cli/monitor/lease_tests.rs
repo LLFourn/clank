@@ -473,6 +473,7 @@ async fn a_lease_retirement_drains_its_producers() {
         Some(events.clone()),
         key.clone(),
         crate::cli::command_source::reap_previous_producer,
+        tokio::time::sleep,
         owners,
         crate::cli::wait::StopRequest::never(),
     ));
