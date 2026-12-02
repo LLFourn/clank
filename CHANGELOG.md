@@ -7,6 +7,114 @@ All notable changes to clank are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0]
+
+Released 2026-12-02.
+
+`clank user-command` no longer takes a key or a signature, so a site that
+sends signed requests must change before its commands run again. Nothing
+else needs migrating and no agent needs rebinding: read Breaking and
+Upgrading before installing.
+
+### Breaking
+
+- `clank user-command submit` reads a plain request from stdin,
+  `{repo, agent, session, id, command}`, with no `v`, `tool`, `issued_at`
+  or `expires_at`. A signed envelope (`{request, sig}`) is refused as
+  malformed and files nothing. `trust-key`, `untrust-key` and `keys` are
+  removed, and `submit` and `status` no longer print `key` or `key_name`.
+  The `user_command` section of `~/.clank/config.json` is no longer read;
+  it is left as written. A request not typed within ten minutes of its
+  admission is refused as `expired`, rather than at a site-chosen
+  `expires_at`.
+- Requests an older clank filed under `~/.clank/user-commands/` are never
+  typed. One still waiting is refused at its next use ("filed by an older
+  clank in a form this one does not type; it needs a new request"), one
+  left `dispatching` is recorded `unconfirmed`, and finished ones stay as
+  they were. Their ids stay taken: a new submit under one of them is
+  refused.
+
+### Added
+
+- User commands are delivered. Until now every request was refused at
+  dispatch, pending evidence of how Claude Code's bash mode behaves; that
+  evidence is now recorded against Claude Code 2.1.308. A command longer
+  than 2000 characters is refused at dispatch, because longer lines lost
+  part of their text. This is a convenience, not a security boundary:
+  every agent and the site run as the same Unix user.
+
+### Changed
+
+- The master cannot raise a block while the repo is idle (no active plan,
+  nothing queued), since there is no review cycle to pause. `clank block
+  ask` from the master, `--permission` included, is refused with that
+  reason and writes nothing; ask in the turn or reply with `clank send`. A
+  person at a shell with no agent identity can still ask.
+- A command source that keeps failing is no longer stopped for good. After
+  three runs in a row each shorter than a minute it is reported to its
+  agent once, then restarted after 30s, twice as long each time after, up
+  to 5m, until a run lasts a minute. `clank status` and the TUI show it as
+  `failing: <n> times in a row; its last run …; retrying in …`, and `r` on
+  its page restarts it at once.
+- The status TUI puts an attended wait's time first:
+  `⌛ 3m/5m · <subject> · pid 123` on the agent row, the agent page and
+  the wait page. When the row is too narrow the pid goes first, then the
+  time; the subject is kept.
+- An agent with no session bound reads `unbound` in the roster, not
+  `unknown`.
+- `clank agent start` has OpenCode create an OpenCode agent's session
+  (`opencode api session.create`, under the profile's executable,
+  environment and server flags) and binds the id OpenCode returns, instead
+  of choosing an id itself.
+
+### Fixed
+
+- An OpenCode agent was bound to a session OpenCode never stored: OpenCode
+  2.1.4 creates no session for a `--session` id it lacks until a prompt is
+  submitted. The agent reported no turns, its status read `its record
+  cannot be read`, and every later start resumed the same dead id. A start
+  whose bound session OpenCode's store does not have now binds a new one
+  and says so. `clank doctor` says the binding names a session OpenCode
+  does not have and that `clank agent start <label>` replaces it, instead
+  of blaming the plugin.
+- Through a shared OpenCode server (the background service or
+  `--server`), the plugin starts a new agent's wait even when the server
+  saw the session before clank bound it.
+- Clank reads the transcript of a Claude agent whose working directory
+  holds anything other than letters, digits, `-` and `/`, such as every
+  agent in a `.clank/worktrees/<name>` checkout or a path with `_`. These
+  agents showed `unknown · not nudged: its record cannot be read`, and
+  recovery never saw their stalled or failed turns.
+
+### Upgrading from v0.3.0
+
+- A site calling `clank user-command submit` must send the plain
+  `{repo, agent, session, id, command}` request instead of a signed
+  envelope; it needs no key, and none is trusted. A request filed before
+  the upgrade will not run: submit it again under a new id. The
+  `user_command` section of `~/.clank/config.json` can be deleted.
+- Run `clank setup` to install the new OpenCode plugin and refresh the
+  skills. An OpenCode process already running, a shared server included,
+  keeps the plugin it loaded until it is restarted.
+- The monitor protocol is still 25 and agent state is stored as in 0.3.0,
+  so upgrading unbinds no agent. Monitors, background `clank wait`s, hooks
+  and `clank status --watch` move to the new build by themselves once it
+  is installed, and so does a TUI, unless it is hosting a remote session
+  or you are typing in it: then it shows `newer clank installed · restart
+  to upgrade` and does nothing until you quit it and run `clank tui` again.
+- The only rebind is for an OpenCode agent bound to a session OpenCode does
+  not have, which `clank doctor` now reports: run `clank agent start
+  <label>` and it binds a new one. A Claude agent in a worktree needs
+  nothing; the replaced monitor reads its transcript.
+
+### Platform and verification notes
+
+- Platforms, packaging and licence are as in 0.3.0: macOS and Linux, arm64
+  and x86_64; Linux binaries are static musl and need Linux 5.3 or newer;
+  macOS binaries are unsigned and not notarized.
+- Clean-account, installed-harness acceptance walks are still not recorded
+  as passed for any harness.
+
 ## [0.3.0]
 
 Released 2026-11-19.
@@ -259,6 +367,7 @@ review each other's commits, and hand work over through their harness's Stop hoo
   from tested versions; automated fixture tests do not establish those claims.
 - Clank is licensed under 0BSD. `clank licenses` prints bundled licence notices.
 
-[Unreleased]: https://github.com/LLFourn/clank/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/LLFourn/clank/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/LLFourn/clank/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/LLFourn/clank/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/LLFourn/clank/releases/tag/v0.2.0
