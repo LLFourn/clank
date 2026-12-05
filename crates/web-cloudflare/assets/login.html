@@ -26,7 +26,7 @@
 <body>
 <main>
   <h1>clank</h1>
-  <p class="lede">Paste the token from the remote page in your clank TUI.</p>
+  <p class="lede">Paste the token from the remote page in your clank TUI, or run <code>clank remote link</code> on the machine for a one-time link.</p>
   <form id="f">
     <label for="token">Token</label>
     <input id="token" name="token" type="password" autocomplete="off" autocapitalize="off"
@@ -70,7 +70,7 @@
   // the next load tries again, and arriving signed in clears it
   // (page.html), so a cookie lost later is signed back in.
   const SAID = {
-    dead: 'This device was signed out — the token changed. Paste or scan the new one.',
+    dead: 'This device was signed out — the token changed. Run `clank remote link` on the machine for a new way in, or paste or scan the new token.',
     refused: 'Could not sign in just now. Reload to try again, or paste the token.',
     unreachable: 'Could not reach clank. Reload to try again, or paste the token.',
   };

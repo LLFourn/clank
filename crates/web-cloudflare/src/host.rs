@@ -32,9 +32,11 @@ struct Admission(Arc<Door>);
 #[async_trait]
 impl BrowserAdmission for Admission {
     async fn admit(&self, headers: &HeaderMap, _: &str) -> Option<BrowserLease> {
-        let admitted = self
-            .0
-            .admit(headers.get(COOKIE).and_then(|value| value.to_str().ok()))?;
+        let cookie = headers
+            .get(COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let admitted = off(&self.0, move |door| door.admit(cookie.as_deref())).await?;
         let (revoke, lease) = watch::channel(false);
         tokio::spawn(hold(self.0.clone(), admitted, revoke));
         Some(BrowserLease::new(lease))
@@ -51,7 +53,10 @@ async fn hold(door: Arc<Door>, admitted: door::Admitted, revoke: watch::Sender<b
     // and the wait is still pending when the wait begins.
     let mut changes = door.watch_revocations();
     loop {
-        if tokio::time::Instant::now() >= admitted.expires || !door.is_live(&admitted.id_hash) {
+        let id_hash = admitted.id_hash.clone();
+        if tokio::time::Instant::now() >= admitted.expires
+            || !off(&door, move |door| door.is_live(&id_hash)).await
+        {
             let _ = revoke.send(true);
             return;
         }
@@ -63,6 +68,24 @@ async fn hold(door: Arc<Door>, admitted: door::Admitted, revoke: watch::Sender<b
             },
             _ = tokio::time::sleep_until(admitted.expires) => {},
         }
+    }
+}
+
+/// `f` on a blocking thread. Every door call reads and writes files
+/// under `remote.lock`, which another process can hold: done on a
+/// worker it would stall every connection that worker carries, and on
+/// a single worker, the whole server.
+async fn off<R: Send + 'static>(
+    door: &Arc<Door>,
+    f: impl FnOnce(&Door) -> R + Send + 'static,
+) -> R {
+    let door = door.clone();
+    match tokio::task::spawn_blocking(move || f(&door)).await {
+        Ok(r) => r,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        // Cancelled only as the runtime shuts down, which drops this
+        // task with it.
+        Err(_) => std::future::pending().await,
     }
 }
 
@@ -105,11 +128,28 @@ impl Host {
             Err(_) if port != 0 => TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?,
             Err(error) => return Err(error.into()),
         };
+        let door = tokio::task::spawn_blocking(move || {
+            let door = Door::new(home, check);
+            // Asked before the first request, so a store that cannot be
+            // read fails the start, with its reason, rather than every
+            // login after it.
+            door.token()?;
+            Ok::<_, anyhow::Error>(door)
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("opening the door: {error}"))??;
+        Self::serve_door(listener, session, Arc::new(door)).await
+    }
+
+    async fn serve_door(
+        listener: TcpListener,
+        session: String,
+        door: Arc<Door>,
+    ) -> anyhow::Result<Self> {
         let port = listener.local_addr()?.port();
         let credential = door::random_token();
         let admin_credential = door::random_token();
         let nonce = door::random_token();
-        let door = Arc::new(Door::new(home, check));
         let public_url = Arc::new(RwLock::new(None));
         let session_state = Arc::new(Session::new(session.clone()));
         let web = Arc::new(WebService::new(
@@ -291,14 +331,18 @@ async fn route(mut request: Request<Incoming>, peer: IpAddr, context: Arc<Contex
                 if !context.door.attempt_allowed(peer) {
                     return text(StatusCode::TOO_MANY_REQUESTS, "too many attempts");
                 }
-                match context.door.consume_shared(Link::Login, &token) {
+                match off(&context.door, move |door| {
+                    door.consume_shared(Link::Login, &token)
+                })
+                .await
+                {
                     Ok(true) => {}
                     Ok(false) => return redirect("/login?why=link"),
                     Err(error) => {
                         return text(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}"));
                     }
                 }
-                return match context.door.open_session("the TUI's link") {
+                return match off(&context.door, |door| door.open_session("the TUI's link")).await {
                     Ok(cookie) => with_cookie(redirect("/"), &cookie, secure(&request, &context)),
                     Err(error) => text(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")),
                 };
@@ -327,7 +371,12 @@ async fn route(mut request: Request<Incoming>, peer: IpAddr, context: Arc<Contex
             let Ok(paste) = serde_json::from_slice::<door::Paste>(&body) else {
                 return text(StatusCode::BAD_REQUEST, "expected a token");
             };
-            return match context.door.open_session_for_token(paste.token.trim()) {
+            let presented = paste.token.trim().to_owned();
+            return match off(&context.door, move |door| {
+                door.open_session_for_token(&presented)
+            })
+            .await
+            {
                 Ok(Some(cookie)) => with_cookie(text(StatusCode::NO_CONTENT, ""), &cookie, secure),
                 Ok(None) => json(
                     StatusCode::FORBIDDEN,
@@ -341,12 +390,17 @@ async fn route(mut request: Request<Incoming>, peer: IpAddr, context: Arc<Contex
     let cookie = request
         .headers()
         .get(COOKIE)
-        .and_then(|value| value.to_str().ok());
-    let Some(admitted) = context.door.admit(cookie) else {
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let Some(admitted) = off(&context.door, move |door| door.admit(cookie.as_deref())).await else {
         return context.web.serve(request).await;
     };
     match (request.method(), request.uri().path()) {
-        (&Method::GET, "/token") => match context.door.token_for_session(&admitted.id_hash) {
+        (&Method::GET, "/token") => match off(&context.door, move |door| {
+            door.token_for_session(&admitted.id_hash)
+        })
+        .await
+        {
             Ok(Some(token)) => json(StatusCode::OK, serde_json::json!({"token":token})),
             Ok(None) => text(StatusCode::UNAUTHORIZED, "session ended"),
             Err(error) => text(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")),
@@ -355,12 +409,17 @@ async fn route(mut request: Request<Incoming>, peer: IpAddr, context: Arc<Contex
             if !same_origin(request.headers()) {
                 return text(StatusCode::FORBIDDEN, "cross-origin request");
             }
-            match context.door.revoke_session(&admitted.id_hash) {
+            let secure = secure(&request, &context);
+            match off(&context.door, move |door| {
+                door.revoke_session(&admitted.id_hash)
+            })
+            .await
+            {
                 Ok(()) => {
                     let mut answer = text(StatusCode::NO_CONTENT, "");
                     answer.headers_mut().insert(
                         SET_COOKIE,
-                        door::expired_cookie(secure(&request, &context))
+                        door::expired_cookie(secure)
                             .parse()
                             .expect("cookie is valid"),
                     );
@@ -393,8 +452,8 @@ async fn admin_route(request: Request<Incoming>, context: &Context) -> Reply {
     }
     let result = match (request.method(), request.uri().path()) {
         (&Method::GET, "/admin/state") => {
-            let token = context.door.token();
-            let sessions = context.door.sessions();
+            let (token, sessions) =
+                off(&context.door, |door| (door.token(), door.sessions())).await;
             match (token, sessions) {
                 (Ok(token), Ok(sessions)) => {
                     return json(
@@ -405,13 +464,11 @@ async fn admin_route(request: Request<Incoming>, context: &Context) -> Reply {
                 (Err(error), _) | (_, Err(error)) => Err(error),
             }
         }
-        (&Method::POST, "/admin/link") => context
-            .door
-            .mint_shared(Link::Login)
+        (&Method::POST, "/admin/link") => off(&context.door, |door| door.mint_shared(Link::Login))
+            .await
             .map(|token| serde_json::json!({"token":token})),
-        (&Method::POST, "/admin/rotate") => context
-            .door
-            .rotate_token()
+        (&Method::POST, "/admin/rotate") => off(&context.door, |door| door.rotate_token())
+            .await
             .map(|token| serde_json::json!({"token":token})),
         (&Method::POST, "/admin/revoke") => {
             let body = http_body_util::Limited::new(request.into_body(), 1024);
@@ -424,9 +481,9 @@ async fn admin_route(request: Request<Incoming>, context: &Context) -> Reply {
             let Some(id_hash) = input.get("id_hash").and_then(|value| value.as_str()) else {
                 return text(StatusCode::BAD_REQUEST, "missing session id");
             };
-            context
-                .door
-                .revoke_session(id_hash)
+            let id_hash = id_hash.to_owned();
+            off(&context.door, move |door| door.revoke_session(&id_hash))
+                .await
                 .map(|()| serde_json::json!({}))
         }
         _ => return text(StatusCode::NOT_FOUND, "unknown admin action"),
@@ -624,6 +681,90 @@ mod tests {
             .await
             .expect("expiry ends it")
             .unwrap();
+    }
+
+    /// A token store whose next read, once armed, says it has begun and
+    /// then waits to be released, or gives up after a bound so a host
+    /// that reads on its runtime fails this test rather than hanging it.
+    struct Stalling {
+        token: String,
+        armed:
+            std::sync::Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    }
+
+    impl crate::secret::Secrets for Stalling {
+        fn read(&self) -> anyhow::Result<Option<String>> {
+            let armed = self.armed.lock().unwrap().take();
+            if let Some((entered, release)) = armed {
+                entered.send(()).unwrap();
+                release
+                    .recv_timeout(Duration::from_secs(10))
+                    .map_err(|_| anyhow::anyhow!("never released"))?;
+            }
+            Ok(Some(self.token.clone()))
+        }
+        fn write(&self, _: &str) -> anyhow::Result<()> {
+            anyhow::bail!("not written in this test")
+        }
+        fn describe(&self) -> String {
+            "the stalling store".into()
+        }
+    }
+
+    /// One worker, and a request stuck in the door's store: the host
+    /// still answers other requests, because no door call runs on the
+    /// runtime. The stuck one is checked to be still stuck when they
+    /// answer; a host that read on its worker could only answer them
+    /// after the read gave up.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stuck_store_read_stalls_no_other_request_on_one_worker() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Arc::new(Stalling {
+            token: door::random_token(),
+            armed: Default::default(),
+        });
+        let door = Arc::new(Door::with_secrets(
+            home.path().to_path_buf(),
+            crate::door::tests::remote_reads,
+            store.clone(),
+        ));
+        let session = door.open_session("token").unwrap();
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .unwrap();
+        let host = Host::serve_door(listener, "s".into(), door).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        *store.armed.lock().unwrap() = Some((entered_tx, release_rx));
+        let stuck = tokio::spawn(
+            client
+                .get(format!("{}/token", host.local_url))
+                .header("cookie", cookie(&session))
+                .send(),
+        );
+        tokio::task::spawn_blocking(move || entered.recv_timeout(Duration::from_secs(10)))
+            .await
+            .unwrap()
+            .expect("the store read has begun");
+
+        for path in ["/login", "/instance"] {
+            let answer = client
+                .get(format!("{}{path}", host.local_url))
+                .send()
+                .await
+                .unwrap();
+            assert!(answer.status().is_success(), "{path}: {}", answer.status());
+        }
+        assert!(!stuck.is_finished(), "the read is still stuck");
+
+        release.send(()).unwrap();
+        let answer = stuck.await.unwrap().unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        let body: serde_json::Value = answer.json().await.unwrap();
+        assert_eq!(body["token"], store.token.as_str());
+        host.stop().await;
     }
 
     /// Hands the test what the host would be told.

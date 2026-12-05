@@ -7,6 +7,23 @@ All notable changes to clank are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The remote token is kept in `~/.clank/remote-token` (mode 0600) on
+  macOS too; the login keychain is no longer read or written. A keychain
+  read by a newly installed clank waited on a macOS prompt, and the
+  remote stopped answering until someone at the Mac answered it. The
+  remote server also does all its store work off its request threads.
+
+### Upgrading
+
+- On macOS, the first remote start finds no token file, makes a new
+  token and signs every browser out. The TUI's remote row and
+  `clank remote status` say so; `clank remote link` signs a browser
+  back in, or paste the new token from the TUI's remote page. The old
+  keychain item (`clank-remote`) is left in place; delete it with
+  Keychain Access if you like.
+
 ## [0.4.0]
 
 Released 2026-12-02.

@@ -51,6 +51,10 @@ pub(crate) struct Status {
     pub(crate) shown: Shown,
     pub(crate) url: Option<String>,
     pub(crate) error: Option<String>,
+    /// What the owner must be told while the remote is on, such as
+    /// browsers signed out by a new token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) notice: Option<String>,
     pub(crate) updated: String,
 }
 
@@ -696,6 +700,9 @@ pub(crate) fn status_text(repo: &Path) -> String {
         if let Some(error) = s.error {
             out.push_str(&format!("\nerror: {error}"));
         }
+        if let Some(notice) = s.notice {
+            out.push_str(&format!("\nnotice: {notice}"));
+        }
     }
     out
 }
@@ -852,6 +859,7 @@ mod tests {
             shown: Shown::Off,
             url: None,
             error: None,
+            notice: None,
             updated: "now".into(),
         }
     }

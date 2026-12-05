@@ -48,6 +48,36 @@ pub struct SessionRecord {
 struct SessionsFile {
     #[serde(default)]
     sessions: Vec<SessionRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signed_out: Option<SignedOut>,
+}
+
+/// Sessions ended because no token was found and a new one was made:
+/// what a former keychain install meets on its first start, since
+/// its keychain item is never read. It stands until a browser signs
+/// in again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedOut {
+    pub sessions: usize,
+    pub at: String,
+}
+
+impl std::fmt::Display for SignedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let browsers = match self.sessions {
+            1 => "1 signed-in browser was".to_string(),
+            n => format!("{n} signed-in browsers were"),
+        };
+        let why = match cfg!(target_os = "macos") {
+            true => " (clank no longer reads the macOS keychain)",
+            false => "",
+        };
+        write!(
+            f,
+            "no remote token was found{why}, so a new one was made and {browsers} signed \
+             out: reconnect with `clank remote link`"
+        )
+    }
 }
 
 pub use crate::config::RemoteSection;
@@ -94,16 +124,27 @@ struct Inner {
 }
 
 /// The store when there is no home: this process only.
-#[derive(Default)]
 struct Memory {
     sessions: Vec<SessionRecord>,
-    token: Option<String>,
+    token: String,
 }
 
-/// Both halves of the store, as one locked read gives them.
+impl Default for Memory {
+    fn default() -> Self {
+        Self {
+            sessions: Vec::new(),
+            token: random_token(),
+        }
+    }
+}
+
+/// Both halves of the store, as one locked read gives them. There is
+/// always a token: a store found without one is given one before any
+/// edit sees it ([`Door::with_store`]).
 struct Store {
     sessions: Vec<SessionRecord>,
-    token: Option<String>,
+    token: String,
+    signed_out: Option<SignedOut>,
 }
 
 /// Which halves an edit changed, so only those are written.
@@ -130,6 +171,9 @@ pub struct Door {
     /// Bumped whenever the live set changes: a stream holding a
     /// session watches this and asks whether it is still live.
     revoked: tokio::sync::watch::Sender<u64>,
+    /// The store's [`SignedOut`] as of the last refresh, so a sign-in
+    /// through any door on this home reaches whoever shows it.
+    signed_out: tokio::sync::watch::Sender<Option<SignedOut>>,
     /// Another host's revocation can no longer reach this one (its store
     /// watch died), so no session is live here from now on.
     blind: std::sync::atomic::AtomicBool,
@@ -231,6 +275,7 @@ impl Door {
             check,
             inner: Mutex::new(Inner::default()),
             revoked: tokio::sync::watch::channel(0).0,
+            signed_out: tokio::sync::watch::channel(None).0,
             blind: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             transactions: std::sync::atomic::AtomicUsize::new(0),
@@ -241,6 +286,13 @@ impl Door {
 
     pub fn watch_revocations(&self) -> tokio::sync::watch::Receiver<u64> {
         self.revoked.subscribe()
+    }
+
+    /// The sessions a missing token ended, until a browser signs in
+    /// again, as of each refresh: what the owner is told so it knows
+    /// to reconnect.
+    pub fn watch_signed_out(&self) -> tokio::sync::watch::Receiver<Option<SignedOut>> {
+        self.signed_out.subscribe()
     }
 
     /// Revocations made elsewhere can no longer be heard: end every
@@ -265,30 +317,13 @@ impl Door {
         &self,
         edit: impl FnOnce(&mut Vec<SessionRecord>) -> (R, bool),
     ) -> anyhow::Result<R> {
-        self.with_store(false, |store| {
+        self.with_store(|store| {
             let (r, changed) = edit(&mut store.sessions);
             (
                 r,
                 Wrote {
                     sessions: changed,
                     token: false,
-                },
-            )
-        })
-    }
-
-    /// The token, the same way, in its store.
-    fn with_token<R>(
-        &self,
-        edit: impl FnOnce(&mut Option<String>) -> (R, bool),
-    ) -> anyhow::Result<R> {
-        self.with_store(true, |store| {
-            let (r, changed) = edit(&mut store.token);
-            (
-                r,
-                Wrote {
-                    sessions: false,
-                    token: changed,
                 },
             )
         })
@@ -310,15 +345,13 @@ impl Door {
     ///
     /// The token's store joins the same hold, and a token still in
     /// the user config, where every earlier clank kept it, is moved
-    /// out first ([`Door::migrate`]). Unless `reads_token`, the store
-    /// is not asked and the edit sees no token: the remote polls the
-    /// sessions, and a keychain read on every poll is a keychain
-    /// prompt on every poll when its access is not yet granted.
-    fn with_store<R>(
-        &self,
-        reads_token: bool,
-        edit: impl FnOnce(&mut Store) -> (R, Wrote),
-    ) -> anyhow::Result<R> {
+    /// out first ([`Door::migrate`]). A store with no token at all is
+    /// given a new one IN this hold, and every session is ended first
+    /// ([`Door::replace_missing`]): an admission that never asks for
+    /// the token still sees the sessions gone.
+    ///
+    /// BLOCKING, and never waits on a person: both stores are files.
+    fn with_store<R>(&self, edit: impl FnOnce(&mut Store) -> (R, Wrote)) -> anyhow::Result<R> {
         #[cfg(test)]
         self.transactions
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -328,6 +361,7 @@ impl Door {
             let mut store = Store {
                 sessions: std::mem::take(sessions),
                 token: token.clone(),
+                signed_out: None,
             };
             let (r, _) = edit(&mut store);
             *sessions = store.sessions;
@@ -335,37 +369,78 @@ impl Door {
             return Ok(r);
         };
         let _lock = store_lock(home)?;
-        let token = self.migrate(home, secrets.as_ref(), reads_token)?;
+        let token = self.migrate(home, secrets.as_ref())?;
         let path = sessions_path(home);
-        let sessions = match std::fs::read_to_string(&path) {
-            Ok(s) => {
-                serde_json::from_str::<SessionsFile>(&s)
-                    .map_err(|e| anyhow::anyhow!("parsing `{}`: {e}", path.display()))?
-                    .sessions
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        let file = match std::fs::read_to_string(&path) {
+            Ok(s) => serde_json::from_str::<SessionsFile>(&s)
+                .map_err(|e| anyhow::anyhow!("parsing `{}`: {e}", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => SessionsFile::default(),
             Err(e) => anyhow::bail!("reading `{}`: {e}", path.display()),
         };
-        let mut store = Store { sessions, token };
+        let mut store = match token {
+            Some(token) => Store {
+                sessions: file.sessions,
+                token,
+                signed_out: file.signed_out,
+            },
+            None => Self::replace_missing(&path, secrets.as_ref(), file)?,
+        };
         let (r, wrote) = edit(&mut store);
-        debug_assert!(reads_token || !wrote.token, "a token written unread");
         if wrote.sessions {
             write_typed_config(
                 &path,
                 &SessionsFile {
                     sessions: store.sessions,
+                    signed_out: store.signed_out,
                 },
             )?;
         }
-        if reads_token
-            && wrote.token
-            && let Some(token) = &store.token
-        {
+        if wrote.token {
             secrets
-                .write(token)
-                .map_err(|e| store_error(secrets.as_ref(), "writing", e, &[token]))?;
+                .write(&store.token)
+                .map_err(|e| store_error(secrets.as_ref(), "writing", e, &[&store.token]))?;
         }
         Ok(r)
+    }
+
+    /// The store holds no token: make one, as a rotation does, so the
+    /// sessions some earlier token opened are ended — first, for the
+    /// reason [`Door::with_store`] gives for its order. A former
+    /// keychain install lands here, its item never read: a read is
+    /// what waited on a prompt. The lock is held, so two doors meeting
+    /// the same empty store settle on the first one's token.
+    fn replace_missing(
+        path: &Path,
+        secrets: &dyn crate::secret::Secrets,
+        file: SessionsFile,
+    ) -> anyhow::Result<Store> {
+        let now = now_utc();
+        let ended = file.sessions.iter().filter(|s| is_fresh(s, now)).count();
+        let signed_out = match ended {
+            0 => file.signed_out,
+            sessions => Some(SignedOut {
+                sessions,
+                at: rfc3339(now),
+            }),
+        };
+        if !file.sessions.is_empty() {
+            write_typed_config(
+                path,
+                &SessionsFile {
+                    sessions: Vec::new(),
+                    signed_out: signed_out.clone(),
+                },
+            )?;
+        }
+        let token = random_token();
+        secrets
+            .write(&token)
+            .map_err(|e| store_error(secrets, "writing", e, &[&token]))?;
+        Ok(Store {
+            sessions: Vec::new(),
+            token,
+            signed_out,
+        })
     }
 
     /// The token as its store holds it, after moving any copy out of
@@ -376,12 +451,13 @@ impl Door {
     /// The config's copy is removed only once the store has been read
     /// back holding it. Whatever fails, the config keeps it, and the
     /// remote is refused rather than run from plaintext or from a
-    /// token minted to replace one that could not be read.
+    /// token minted to replace one that could not be read. A copy
+    /// moved here is the token browsers already hold, so its sessions
+    /// stay open, unlike [`Door::replace_missing`]'s.
     fn migrate(
         &self,
         home: &Path,
         secrets: &dyn crate::secret::Secrets,
-        reads_token: bool,
     ) -> anyhow::Result<Option<String>> {
         clank_user_config::transact(home, self.check, |cfg| {
             let remote: RemoteSection = cfg
@@ -391,9 +467,6 @@ impl Door {
                 .transpose()?
                 .unwrap_or_default();
             let in_config = remote.token.filter(|t| !t.is_empty());
-            if in_config.is_none() && !reads_token {
-                return Ok(None);
-            }
             let masks: Vec<&str> = in_config.iter().map(String::as_str).collect();
             let stored = secrets
                 .read()
@@ -442,14 +515,7 @@ impl Door {
     /// else, so two TUIs minting at once settle on one token rather
     /// than overwriting each other.
     pub fn token(&self) -> anyhow::Result<String> {
-        self.with_token(|token| match token {
-            Some(t) if !t.is_empty() => (t.clone(), false),
-            _ => {
-                let minted = random_token();
-                *token = Some(minted.clone());
-                (minted, true)
-            }
-        })
+        self.with_store(|store| (store.token.clone(), Wrote::default()))
     }
 
     /// The credential, to a session that is STILL one — the session
@@ -463,31 +529,13 @@ impl Door {
     /// `None` means the session is no longer one; the caller refuses
     /// as it would refuse any request without a session.
     pub fn token_for_session(&self, id_hash: &str) -> anyhow::Result<Option<String>> {
-        self.with_store(true, |store| {
+        self.with_store(|store| {
             let now = now_utc();
             let live = store
                 .sessions
                 .iter()
                 .any(|s| s.id_hash == id_hash && is_fresh(s, now));
-            if !live {
-                return (None, Wrote::default());
-            }
-            match &store.token {
-                Some(t) if !t.is_empty() => (Some(t.clone()), Wrote::default()),
-                // First use mints it, as `token` does: a page asking
-                // before anyone has looked at the TUI is not an error.
-                _ => {
-                    let minted = random_token();
-                    store.token = Some(minted.clone());
-                    (
-                        Some(minted),
-                        Wrote {
-                            sessions: false,
-                            token: true,
-                        },
-                    )
-                }
-            }
+            (live.then(|| store.token.clone()), Wrote::default())
         })
     }
 
@@ -498,9 +546,9 @@ impl Door {
     pub fn rotate_token(&self) -> anyhow::Result<String> {
         let minted = random_token();
         let fresh = minted.clone();
-        self.with_store(true, move |store| {
+        self.with_store(move |store| {
             store.sessions.clear();
-            store.token = Some(fresh);
+            store.token = fresh;
             (
                 (),
                 Wrote {
@@ -519,39 +567,18 @@ impl Door {
     /// `None` is a token that is not this machine's.
     pub fn open_session_for_token(&self, presented: &str) -> anyhow::Result<Option<String>> {
         let cookie = random_token();
-        let now = rfc3339(now_utc());
-        let record = SessionRecord {
-            id_hash: hex(&hash_token(&cookie)),
-            how: "token".to_string(),
-            created: now.clone(),
-            last_seen: now,
-        };
-        let opened = self.with_store(true, move |store| {
-            let (ours, minted_now) = match store.token.clone() {
-                Some(t) if !t.is_empty() => (t, false),
-                // Nothing minted yet: mint here rather than admit,
-                // so a first paste cannot race the first mint.
-                _ => {
-                    let minted = random_token();
-                    store.token = Some(minted.clone());
-                    (minted, true)
-                }
-            };
-            if !admits(&ours, presented) {
-                return (
-                    None,
-                    Wrote {
-                        sessions: false,
-                        token: minted_now,
-                    },
-                );
+        let record = new_session(&cookie, "token");
+        let opened = self.with_store(move |store| {
+            if !admits(&store.token, presented) {
+                return (None, Wrote::default());
             }
             store.sessions.push(record);
+            store.signed_out = None;
             (
                 Some(cookie),
                 Wrote {
                     sessions: true,
-                    token: minted_now,
+                    token: false,
                 },
             )
         })?;
@@ -579,18 +606,30 @@ impl Door {
     /// otherwise wait for a request the browser never makes.
     pub fn refresh(&self) {
         let now = now_utc();
-        let live = self.with_sessions(|sessions| {
-            let changed = expire(sessions, now);
+        let read = self.with_store(|store| {
+            let changed = expire(&mut store.sessions, now);
+            let live = store
+                .sessions
+                .iter()
+                .map(|s| s.id_hash.clone())
+                .collect::<std::collections::BTreeSet<_>>();
             (
-                sessions
-                    .iter()
-                    .map(|s| s.id_hash.clone())
-                    .collect::<std::collections::BTreeSet<_>>(),
-                changed,
+                (live, store.signed_out.clone()),
+                Wrote {
+                    sessions: changed,
+                    token: false,
+                },
             )
         });
-        let live = match live {
-            Ok(live) => live,
+        let live = match read {
+            Ok((live, signed_out)) => {
+                self.signed_out.send_if_modified(|shown| {
+                    let changed = *shown != signed_out;
+                    *shown = signed_out;
+                    changed
+                });
+                live
+            }
             Err(e) => {
                 // Whether a session was revoked cannot be told, so every
                 // stream looks again: a store that cannot be read keeps
@@ -658,16 +697,17 @@ impl Door {
     /// written.
     pub fn open_session(&self, how: &str) -> anyhow::Result<String> {
         let token = random_token();
-        let now = rfc3339(now_utc());
-        let record = SessionRecord {
-            id_hash: hex(&hash_token(&token)),
-            how: how.to_string(),
-            created: now.clone(),
-            last_seen: now,
-        };
-        self.with_sessions(|sessions| {
-            sessions.push(record);
-            ((), true)
+        let record = new_session(&token, how);
+        self.with_store(|store| {
+            store.sessions.push(record);
+            store.signed_out = None;
+            (
+                (),
+                Wrote {
+                    sessions: true,
+                    token: false,
+                },
+            )
         })?;
         self.refresh();
         Ok(token)
@@ -843,6 +883,16 @@ fn store_error(
     )
 }
 
+fn new_session(cookie: &str, how: &str) -> SessionRecord {
+    let now = rfc3339(now_utc());
+    SessionRecord {
+        id_hash: hex(&hash_token(cookie)),
+        how: how.to_string(),
+        created: now.clone(),
+        last_seen: now,
+    }
+}
+
 /// Whole, and in constant time.
 fn admits(ours: &str, presented: &str) -> bool {
     bool::from(hash_token(ours).ct_eq(&hash_token(presented)))
@@ -1014,7 +1064,10 @@ pub(crate) mod tests {
     use super::*;
 
     /// The part of the schema this crate owns, standing in for the CLI's.
-    fn remote_reads(path: &Path, doc: &clank_user_config::Document) -> anyhow::Result<()> {
+    pub(crate) fn remote_reads(
+        path: &Path,
+        doc: &clank_user_config::Document,
+    ) -> anyhow::Result<()> {
         if let Some(remote) = doc.get("remote") {
             serde_json::from_value::<RemoteSection>(remote.clone())
                 .map_err(|e| clank_user_config::versioned::Refusal::malformed(path, e))?;
@@ -1026,8 +1079,7 @@ pub(crate) mod tests {
         format!("other=1; {COOKIE}={token}")
     }
 
-    /// The door the tests use: the token in `home`'s own file, never a
-    /// keychain.
+    /// The door the tests use: the token in `home`'s own file.
     pub(crate) fn door_at(home: &Path) -> Door {
         Door::with_secrets(
             home.to_path_buf(),
@@ -1284,7 +1336,10 @@ pub(crate) mod tests {
         });
         write_typed_config(
             &sessions_path(home.path()),
-            &SessionsFile { sessions: records },
+            &SessionsFile {
+                sessions: records,
+                signed_out: None,
+            },
         )
         .unwrap();
         let reopened = door_at(home.path());
@@ -1310,6 +1365,9 @@ pub(crate) mod tests {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join(".clank")).unwrap();
         std::fs::write(sessions_path(home.path()), FROZEN_SESSIONS).unwrap();
+        // A file-store install's sessions; a keychain install's, found
+        // with no token file, are ended instead (`a_former_keychain_…`).
+        crate::secret::Secrets::write(&crate::secret::TokenFile::at(home.path()), LEGACY).unwrap();
         let door = door_at(home.path());
         assert!(door.is_live(OLD_SESSION) && door.is_live(NEW_SESSION));
 
@@ -1568,51 +1626,23 @@ pub(crate) mod tests {
         }
     }
 
-    type Items = std::collections::HashMap<(String, String), Vec<u8>>;
-
-    #[derive(Clone, Default)]
-    struct SharedKeychain(std::sync::Arc<Mutex<Items>>);
-
-    impl crate::secret::KeychainApi for SharedKeychain {
-        fn get(&self, service: &str, account: &str) -> anyhow::Result<Option<Vec<u8>>> {
-            Ok(self
-                .0
-                .lock()
-                .unwrap()
-                .get(&(service.into(), account.into()))
-                .cloned())
-        }
-        fn set(&self, service: &str, account: &str, secret: &[u8]) -> anyhow::Result<()> {
-            self.0
-                .lock()
-                .unwrap()
-                .insert((service.into(), account.into()), secret.to_vec());
-            Ok(())
-        }
-    }
-
     /// One home spelled three ways shares one lock and one sessions
-    /// file, so it must share one keychain item: a rotation through
-    /// one spelling is the token every spelling admits.
+    /// file, so it must share one token: a rotation through one
+    /// spelling is the token every spelling admits.
     #[test]
-    fn one_home_however_spelled_has_one_keychain_token() {
+    fn one_home_however_spelled_has_one_token() {
         let home = tempfile::tempdir().unwrap();
         let links = tempfile::tempdir().unwrap();
         let linked = links.path().join("home");
         std::os::unix::fs::symlink(home.path(), &linked).unwrap();
-        let keychain = SharedKeychain::default();
         let doors: Vec<Door> = [home.path().to_path_buf(), home.path().join("."), linked]
             .into_iter()
-            .map(|spelling| {
-                let secrets = crate::secret::Keychain::new(keychain.clone(), &spelling);
-                Door::with_secrets(spelling, remote_reads, std::sync::Arc::new(secrets))
-            })
+            .map(|spelling| door_at(&spelling))
             .collect();
         let old = doors[0].token().unwrap();
         for door in &doors {
             assert_eq!(door.token().unwrap(), old);
         }
-        assert_eq!(keychain.0.lock().unwrap().len(), 1, "one item");
 
         let fresh = doors[1].rotate_token().unwrap();
         for door in &doors {
@@ -1714,11 +1744,10 @@ pub(crate) mod tests {
     #[test]
     fn a_conflict_is_refused_and_changes_neither_store() {
         let home = tempfile::tempdir().unwrap();
-        let fake = std::sync::Arc::new(Fake::default());
+        let fake = Fake::holding(OTHER);
         let door = door_with(home.path(), &fake);
         let cookie_value = door.open_session("token").unwrap();
         let before = legacy_config(home.path(), LEGACY);
-        *fake.held.lock().unwrap() = Some(OTHER.into());
         let sessions = std::fs::read_to_string(sessions_path(home.path())).unwrap();
 
         let err = door.token().expect_err("a conflict");
@@ -1744,24 +1773,33 @@ pub(crate) mod tests {
     }
 
     /// A store that cannot be read is not an empty one: minting would
-    /// replace the token every browser holds, and the config is never
-    /// the fallback.
+    /// replace the token every browser holds and end their sessions,
+    /// and the config is never the fallback. Nothing is admitted while
+    /// it cannot be read, and nothing is written.
     #[test]
     fn an_unreadable_store_mints_nothing_and_falls_back_to_nothing() {
         let home = tempfile::tempdir().unwrap();
-        let fake = std::sync::Arc::new(Fake::default());
-        Fake::set(&fake.fail_read, true);
+        let fake = Fake::holding(OTHER);
         let door = door_with(home.path(), &fake);
-        quiet(&door.token().expect_err("refused"));
-        quiet(&door.open_session_for_token(LEGACY).expect_err("refused"));
-        quiet(&door.rotate_token().expect_err("refused"));
         let opened = door.open_session("token").unwrap();
         let id_hash = door
             .admit(Some(&cookie(&opened)))
             .expect("admitted")
             .id_hash;
+        let sessions = std::fs::read_to_string(sessions_path(home.path())).unwrap();
+        Fake::set(&fake.fail_read, true);
+        quiet(&door.token().expect_err("refused"));
+        quiet(&door.open_session_for_token(OTHER).expect_err("refused"));
+        quiet(&door.rotate_token().expect_err("refused"));
+        quiet(&door.open_session("token").expect_err("refused"));
         quiet(&door.token_for_session(&id_hash).expect_err("refused"));
+        assert!(door.admit(Some(&cookie(&opened))).is_none());
         assert_eq!(fake.writes(), 0, "no token minted");
+        assert_eq!(
+            std::fs::read_to_string(sessions_path(home.path())).unwrap(),
+            sessions,
+            "no session ended"
+        );
         assert_eq!(config_token(home.path()), None, "none written in plaintext");
 
         let before = legacy_config(home.path(), LEGACY);
@@ -1791,6 +1829,7 @@ pub(crate) mod tests {
                     created: now.clone(),
                     last_seen: now,
                 }],
+                signed_out: None,
             },
         )
         .unwrap();
@@ -1812,6 +1851,146 @@ pub(crate) mod tests {
         legacy_config(home.path(), LEGACY);
         quiet(&a.open_session_for_token(LEGACY).expect_err("a conflict"));
         assert!(a.sessions().is_err());
+    }
+
+    /// Sessions on disk from before this build, with no token file:
+    /// what a former keychain install looks like, its item never read.
+    fn sessions_without_a_token(home: &Path) -> String {
+        let cookie_value = random_token();
+        std::fs::create_dir_all(home.join(".clank")).unwrap();
+        write_typed_config(
+            &sessions_path(home),
+            &SessionsFile {
+                sessions: vec![new_session(&cookie_value, "token")],
+                signed_out: None,
+            },
+        )
+        .unwrap();
+        cookie_value
+    }
+
+    /// A store with no token gets a new one, and the sessions an
+    /// earlier token opened end in the same hold: the first thing a
+    /// door does, an admission, already refuses them, with no token
+    /// read asked for. Every door on the home settles on that one
+    /// token, and the owner is told to reconnect until someone does.
+    #[test]
+    fn a_former_keychain_install_is_given_a_new_token_and_its_sessions_end() {
+        let home = tempfile::tempdir().unwrap();
+        let old = sessions_without_a_token(home.path());
+        let a = door_at(home.path());
+        assert!(a.admit(Some(&cookie(&old))).is_none(), "admission sees it");
+        let b = door_at(home.path());
+        assert!(b.admit(Some(&cookie(&old))).is_none());
+        let token = a.token().unwrap();
+        assert_eq!(b.token().unwrap(), token, "one token for every door");
+        assert_eq!(
+            crate::secret::Secrets::read(&crate::secret::TokenFile::at(home.path()))
+                .unwrap()
+                .as_deref(),
+            Some(token.as_str())
+        );
+        let mut shown = a.watch_signed_out();
+        let told = shown
+            .borrow_and_update()
+            .clone()
+            .expect("the owner is told");
+        assert_eq!(told.sessions, 1);
+        assert!(told.to_string().contains("clank remote link"), "{told}");
+        assert_eq!(*b.watch_signed_out().borrow(), Some(told));
+
+        assert!(b.open_session_for_token(&token).unwrap().is_some());
+        assert_eq!(*b.watch_signed_out().borrow(), None, "a sign-in ends it");
+        assert!(!shown.has_changed().unwrap(), "a has not looked yet");
+        a.refresh();
+        assert!(
+            shown.has_changed().unwrap(),
+            "the refresh tells a's watchers"
+        );
+        assert_eq!(*shown.borrow(), None, "another door's sign-in ends it");
+        assert!(a.admit(Some(&cookie(&old))).is_none());
+    }
+
+    /// Doors in separate threads, as separate processes would be, meet
+    /// the same store with no token: one mints, the other reads it.
+    #[test]
+    fn doors_meeting_a_missing_token_together_mint_it_once() {
+        let home = tempfile::tempdir().unwrap();
+        sessions_without_a_token(home.path());
+        let fake = std::sync::Arc::new(Fake::default());
+        let start = std::sync::Barrier::new(2);
+        let seen: Vec<String> = std::thread::scope(|s| {
+            let runs: Vec<_> = (0..2)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        door_with(home.path(), &fake).token().unwrap()
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        assert_eq!(seen[0], seen[1]);
+        assert_eq!(fake.writes(), 1, "minted once");
+        assert_eq!(fake.held(), Some(seen[0].clone()));
+    }
+
+    /// A new token that cannot be written leaves the sessions ended and
+    /// nothing admitted; the next transaction mints again.
+    #[test]
+    fn a_new_token_that_cannot_be_written_admits_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let old = sessions_without_a_token(home.path());
+        let fake = std::sync::Arc::new(Fake::default());
+        Fake::set(&fake.fail_write, true);
+        let door = door_with(home.path(), &fake);
+        quiet(&door.token().expect_err("refused"));
+        assert!(door.admit(Some(&cookie(&old))).is_none());
+        assert!(door.sessions().is_err());
+        assert_eq!(fake.held(), None);
+
+        Fake::set(&fake.fail_write, false);
+        let token = door.token().unwrap();
+        assert_eq!(fake.held(), Some(token));
+        assert!(door.sessions().unwrap().is_empty());
+        assert!(door.admit(Some(&cookie(&old))).is_none());
+    }
+
+    /// A token file that is there but refused — readable by others — is
+    /// not an absent one: nothing is minted over it and no session ends.
+    #[test]
+    fn a_token_file_it_refuses_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let old = sessions_without_a_token(home.path());
+        let file = crate::secret::TokenFile::at(home.path());
+        std::fs::write(file.path(), LEGACY).unwrap();
+        std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let door = door_at(home.path());
+        quiet(&door.token().expect_err("refused"));
+        assert!(door.admit(Some(&cookie(&old))).is_none());
+        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), LEGACY);
+
+        std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(door.token().unwrap(), LEGACY);
+        assert!(
+            door.admit(Some(&cookie(&old))).is_some(),
+            "its sessions were kept"
+        );
+    }
+
+    /// A token still in the user config is the one browsers hold: it
+    /// moves to the file and its sessions stay, unlike a missing one.
+    #[test]
+    fn a_config_token_moves_to_the_file_and_keeps_its_sessions() {
+        let home = tempfile::tempdir().unwrap();
+        let old = sessions_without_a_token(home.path());
+        legacy_config(home.path(), LEGACY);
+        let door = door_at(home.path());
+        assert!(door.admit(Some(&cookie(&old))).is_some());
+        assert_eq!(door.token().unwrap(), LEGACY);
+        assert_eq!(config_token(home.path()), None);
+        assert_eq!(*door.watch_signed_out().borrow(), None);
     }
 
     /// Ten in a minute per address, then no more until the minute

@@ -276,6 +276,14 @@ impl<O: Opener> Remote<O> {
         }
     }
 
+    /// What the host would have its owner told, while it is on.
+    pub(super) fn notice(&self) -> Option<String> {
+        match &self.state {
+            State::On { instance } => instance.notice(),
+            _ => None,
+        }
+    }
+
     /// Every credential an instance of this remote has held.
     pub(super) fn secrets(&self) -> Vec<String> {
         self.secrets.clone()
@@ -290,10 +298,11 @@ impl<O: Opener> Remote<O> {
                     .public_url
                     .clone()
                     .unwrap_or_else(|| instance.url.clone());
-                if let Some(why) = instance.connection_problem() {
-                    return Some(format!("{base} · {why}"));
-                }
-                Some(base)
+                let said = instance.connection_problem().or_else(|| instance.notice());
+                Some(match said {
+                    Some(said) => format!("{base} · {said}"),
+                    None => base,
+                })
             }
             State::Failed { why } => Some(why.clone()),
             State::Off => match &*self.configured.borrow() {
@@ -1532,6 +1541,103 @@ mod tests {
             )))
         }));
         (r, repo, provider)
+    }
+
+    /// Who signs a browser back in after a start made a new token.
+    enum SignIn {
+        /// This remote's own server, through its login page.
+        Here,
+        /// Another door on the same home, as another repo's remote is.
+        Elsewhere,
+    }
+
+    /// A start that had to make a new token over sessions an earlier
+    /// one opened — a former keychain install's first — says so on the
+    /// row and in the owner's status, naming the way back in; and once
+    /// a browser signs in, through this remote or another door on the
+    /// same home, both stop saying it without a restart.
+    async fn signed_out_until_a_sign_in(how: SignIn) {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".clank")).unwrap();
+        let now = crate::age::now_rfc3339();
+        std::fs::write(
+            clank_web_cloudflare::door::sessions_path(home.path()),
+            serde_json::json!({"sessions": [{
+                "id_hash": "00".repeat(32),
+                "how": "token",
+                "created": now,
+                "last_seen": now,
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        let snap = snap();
+        let (mut r, repo, tunnel) = tunnelled(home.path(), None, false).await;
+        assert_eq!(r.toggle(&snap), None);
+        settle(&mut r, &snap).await;
+        assert_eq!(r.shown(), Shown::On);
+        let detail = r.detail().unwrap();
+        assert!(
+            detail.starts_with(&tunnel.url) && detail.contains("clank remote link"),
+            "{detail}"
+        );
+        let told = super::super::remote_owner::Switch::notice(&r).unwrap();
+        assert!(told.contains("1 signed-in browser was"), "{told}");
+        let mut served = super::super::remote_owner::Served::starting(repo.path());
+        let published = |served: &mut super::super::remote_owner::Served, r: &Remote<Recorder>| {
+            served.publish(r);
+            crate::cli::remote_control::read::<crate::cli::remote_control::Status>(
+                &crate::cli::remote_control::status_path(repo.path()),
+            )
+            .unwrap()
+            .notice
+        };
+        assert_eq!(published(&mut served, &r).as_deref(), Some(told.as_str()));
+
+        let door = clank_web_cloudflare::door::Door::new(
+            Some(home.path().to_path_buf()),
+            crate::cli::team::check_user_config,
+        );
+        let token = door.token().unwrap();
+        match how {
+            SignIn::Here => {
+                let base = r.base_url().unwrap();
+                let answer = reqwest::Client::builder()
+                    .no_proxy()
+                    .build()
+                    .unwrap()
+                    .post(format!("{base}/login"))
+                    .header("origin", &base)
+                    .json(&serde_json::json!({"token": token}))
+                    .send()
+                    .await
+                    .unwrap();
+                assert!(answer.status().is_success(), "{}", answer.status());
+            }
+            SignIn::Elsewhere => {
+                assert!(door.open_session_for_token(&token).unwrap().is_some());
+            }
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while super::super::remote_owner::Switch::notice(&r).is_some()
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(super::super::remote_owner::Switch::notice(&r), None);
+        assert_eq!(r.detail().as_deref(), Some(tunnel.url.as_str()));
+        assert_eq!(published(&mut served, &r), None);
+        r.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_in_here_ends_the_reconnect_notice() {
+        signed_out_until_a_sign_in(SignIn::Here).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_in_through_another_door_ends_the_reconnect_notice() {
+        signed_out_until_a_sign_in(SignIn::Elsewhere).await;
     }
 
     /// With a provider configured, on means the tunnel is leased,

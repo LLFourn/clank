@@ -129,11 +129,6 @@ const RESIDUAL: &[Residual] = &[
         item: "Kernel::raw",
         why: "rustix cannot send a signal it has no name for, real-time ones included",
     },
-    Residual {
-        file: "web-cloudflare/src/secret.rs",
-        item: "login_home",
-        why: "neither std nor rustix has a passwd lookup, and HOME is not the login home",
-    },
 ];
 
 /// One `unsafe` in the source, or one opt-out of the lint.

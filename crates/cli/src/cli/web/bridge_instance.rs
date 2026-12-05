@@ -23,6 +23,20 @@ struct Ready {
     error: Option<String>,
 }
 
+/// A line the owned host writes after [`Ready`], whenever what its owner
+/// must be told changes.
+#[derive(Deserialize)]
+struct Update {
+    notice: Option<String>,
+}
+
+/// What the host would have its owner told, and the future that keeps
+/// it current.
+type Notices = (
+    watch::Receiver<Option<String>>,
+    futures_util::future::BoxFuture<'static, ()>,
+);
+
 #[derive(Deserialize)]
 pub(crate) struct AdminState {
     pub(crate) token: String,
@@ -38,6 +52,7 @@ struct OwnedHost {
 struct FixtureHost {
     host: clank_web_cloudflare::host::Host,
     tunnel: Option<super::tunnel::Tunnel>,
+    _store_watch: Option<Box<dyn Send>>,
 }
 
 #[cfg(test)]
@@ -127,6 +142,7 @@ impl Admin {
 pub(crate) struct BridgeInstance {
     pub(crate) url: String,
     pub(crate) public_url: Option<String>,
+    notice: watch::Receiver<Option<String>>,
     admin_credential: Option<String>,
     known_secrets: Vec<String>,
     admin_client: reqwest::Client,
@@ -210,6 +226,37 @@ impl BridgeInstance {
                 }
             }
         }
+        // As the host process arms it, so a sign-in through another
+        // door reaches this one.
+        let store_watch = match home.clone() {
+            Some(home) => {
+                let door = host.door.clone();
+                let armed = tokio::task::spawn_blocking(move || {
+                    clank_web_cloudflare::process::watch_sessions(
+                        &crate::store_watch::KernelStoreWatch,
+                        &home,
+                        door,
+                    )
+                })
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|armed| armed);
+                match armed {
+                    Ok(guard) => Some(guard),
+                    Err(error) => {
+                        FixtureHost {
+                            host,
+                            tunnel,
+                            _store_watch: None,
+                        }
+                        .stop()
+                        .await;
+                        return Err(error);
+                    }
+                }
+            }
+            None => None,
+        };
         let ready = Ready {
             local_url: Some(host.local_url.clone()),
             connector_url: Some(host.connector_url.clone()),
@@ -218,14 +265,32 @@ impl BridgeInstance {
             public_url: tunnel.as_ref().map(|tunnel| tunnel.url.clone()),
             error: None,
         };
+        let notices = following(&host.door);
+        let fixture = FixtureHost {
+            host,
+            tunnel,
+            _store_watch: store_watch,
+        };
         let session = panes.session().to_owned();
-        match Self::start_ready(repo, home, panes, table, how, None, ready, session).await {
+        match Self::start_ready(
+            repo,
+            home,
+            panes,
+            table,
+            how,
+            None,
+            ready,
+            Some(notices),
+            session,
+        )
+        .await
+        {
             Ok(mut instance) => {
-                instance.fixture = Some(FixtureHost { host, tunnel });
+                instance.fixture = Some(fixture);
                 Ok(instance)
             }
             Err(error) => {
-                FixtureHost { host, tunnel }.stop().await;
+                fixture.stop().await;
                 Err(error)
             }
         }
@@ -261,6 +326,7 @@ impl BridgeInstance {
                 public_url: None,
                 error: None,
             },
+            None,
             target.session,
         )
         .await
@@ -277,7 +343,7 @@ impl BridgeInstance {
             .table()
             .ok_or_else(|| anyhow::anyhow!("zellij did not answer for `{}`", panes.session()))?;
         let port = crate::agent_store::web_port(&repo)?.unwrap_or(0);
-        let (host, ready) = start_host(
+        let (host, ready, output) = start_host(
             binary,
             panes.session(),
             port,
@@ -287,7 +353,18 @@ impl BridgeInstance {
         )
         .await?;
         let session = panes.session().to_owned();
-        Self::start_ready(repo, home, panes, table, how, Some(host), ready, session).await
+        Self::start_ready(
+            repo,
+            home,
+            panes,
+            table,
+            how,
+            Some(host),
+            ready,
+            Some(reading(output)),
+            session,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -299,6 +376,7 @@ impl BridgeInstance {
         how: Startup,
         mut host: Option<OwnedHost>,
         ready: Ready,
+        notices: Option<Notices>,
         session: String,
     ) -> anyhow::Result<Self> {
         let Startup {
@@ -381,6 +459,33 @@ impl BridgeInstance {
             blocking.clone(),
             verify_rx,
         ));
+        let notice = match notices {
+            Some((notice, feed)) => {
+                let mut stopping = cancelled.clone();
+                tasks.spawn(async move {
+                    tokio::select! {
+                        _ = feed => {},
+                        _ = stopping.wait_for(|stop| *stop) => {},
+                    }
+                });
+                let mut heard = notice.clone();
+                let mut stopping = cancelled.clone();
+                let wake = wake.clone();
+                tasks.spawn(async move {
+                    loop {
+                        tokio::select! {
+                            changed = heard.changed() => if changed.is_err() { return },
+                            _ = stopping.wait_for(|stop| *stop) => return,
+                        }
+                        if let Some(wake) = &wake {
+                            wake();
+                        }
+                    }
+                });
+                notice
+            }
+            None => watch::channel(None).1,
+        };
         let known_secrets = std::iter::once(credential.clone())
             .chain(admin_credential.clone())
             .collect();
@@ -396,6 +501,7 @@ impl BridgeInstance {
         let mut instance = Self {
             url,
             public_url: ready.public_url,
+            notice,
             admin_credential,
             known_secrets,
             admin_client,
@@ -490,6 +596,11 @@ impl BridgeInstance {
         if let Some(builder) = &self.builder {
             builder.request();
         }
+    }
+
+    /// What the owned host would have its owner told now.
+    pub(crate) fn notice(&self) -> Option<String> {
+        self.notice.borrow().clone()
     }
 
     /// The connector and administration credentials this instance holds.
@@ -713,7 +824,7 @@ async fn start_host(
     home: Option<&std::path::Path>,
     tunnel_grace: Option<Duration>,
     abandoned: Option<watch::Receiver<bool>>,
-) -> anyhow::Result<(OwnedHost, Ready)> {
+) -> anyhow::Result<(OwnedHost, Ready, BufReader<tokio::process::ChildStdout>)> {
     use crate::proc_run::{Out, Spec, Stdin};
     let mut command = Spec::new(&binary).stdin(Stdin::Piped).stdout(Out::Piped);
     if let Some(home) = home {
@@ -724,10 +835,10 @@ async fn start_host(
     let mut input = child.take_stdin_async().expect("piped child stdin");
     let output = child.take_stdout_async().expect("piped child stdout");
     let start = serde_json::json!({"session":session,"port":port,"tunnel":tunnel_grace.is_some()});
+    let mut reader = BufReader::new(output);
     let ready = async {
         input.write_all(format!("{start}\n").as_bytes()).await?;
         let mut line = String::new();
-        let mut reader = BufReader::new(output);
         let deadline = tunnel_grace.unwrap_or(Duration::from_secs(10)) + Duration::from_secs(10);
         tokio::select! {
             _ = canceled(abandoned) => Err(anyhow::anyhow!("the remote start was abandoned")),
@@ -768,7 +879,37 @@ async fn start_host(
             return Err(error);
         }
     };
-    Ok((OwnedHost { child, input }, ready))
+    Ok((OwnedHost { child, input }, ready, reader))
+}
+
+/// The owned host's [`Update`] lines, after its readiness, as they come.
+fn reading(output: impl tokio::io::AsyncBufRead + Unpin + Send + 'static) -> Notices {
+    let (tx, rx) = watch::channel(None);
+    let feed = async move {
+        let mut lines = output.lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Ok(update) = serde_json::from_str::<Update>(&line) {
+                tx.send_replace(update.notice);
+            }
+        }
+    };
+    (rx, Box::pin(feed))
+}
+
+/// What an in-process host's door would have its owner told, as the
+/// host process writes it.
+#[cfg(test)]
+fn following(door: &clank_web_cloudflare::door::Door) -> Notices {
+    let mut signed_out = door.watch_signed_out();
+    let told =
+        |out: &Option<clank_web_cloudflare::door::SignedOut>| out.as_ref().map(ToString::to_string);
+    let (tx, rx) = watch::channel(told(&signed_out.borrow_and_update()));
+    let feed = async move {
+        while signed_out.changed().await.is_ok() {
+            tx.send_replace(told(&signed_out.borrow_and_update()));
+        }
+    };
+    (rx, Box::pin(feed))
 }
 
 async fn canceled(mut signal: Option<watch::Receiver<bool>>) {
@@ -793,6 +934,34 @@ mod tests {
 
     use futures_util::StreamExt;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    /// Each line the host writes after its readiness replaces what the
+    /// owner is told; a line it cannot read changes nothing.
+    #[tokio::test]
+    async fn the_hosts_updates_replace_the_notice_line_by_line() {
+        let (mut writer, reader) = tokio::io::duplex(1024);
+        let (mut notice, feed) = super::reading(tokio::io::BufReader::new(reader));
+        let feeding = tokio::spawn(feed);
+        use tokio::io::AsyncWriteExt;
+        writer
+            .write_all(b"{\"notice\":\"reconnect\"}\nnot json\n")
+            .await
+            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            notice.wait_for(|n| n.as_deref() == Some("reconnect")),
+        )
+        .await
+        .expect("read")
+        .unwrap();
+        writer.write_all(b"{\"notice\":null}\n").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), notice.wait_for(Option::is_none))
+            .await
+            .expect("read")
+            .unwrap();
+        drop(writer);
+        feeding.await.unwrap();
+    }
 
     use super::{Admin, BridgeInstance, Panes, Startup, start_host};
     use crate::cli::config::WebAttach;
