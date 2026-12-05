@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 /// An error never carries the token: the door masks what a store
 /// says before it reaches anyone, but a store must not count on it.
 pub trait Secrets: Send + Sync {
-    /// The stored token, or `None` when nothing is stored.
+    /// The stored token, or `None` when none was ever stored. A store
+    /// that is there but cannot be read is an error, never `None`.
     fn read(&self) -> anyhow::Result<Option<String>>;
     /// Store `token`, replacing any held.
     fn write(&self, token: &str) -> anyhow::Result<()>;
@@ -19,23 +20,12 @@ pub trait Secrets: Send + Sync {
     fn describe(&self) -> String;
 }
 
-/// This user's store for `home`: the macOS login keychain when `home`
-/// is the login account's own home, otherwise `~/.clank/remote-token`.
-///
-/// The keychain is per account, not per home, so a door run under a
-/// substituted `HOME` (a test, a sandbox) sharing it would hand one
-/// home's token to another.
+/// This user's store for `home`: `~/.clank/remote-token` on every
+/// platform. The macOS keychain is not used: against processes running
+/// as the same user it was no boundary, and a read by a newly built
+/// clank waited on a prompt (remote-keychain-hang).
 pub fn platform(home: &Path) -> std::sync::Arc<dyn Secrets> {
-    #[cfg(target_os = "macos")]
-    if login_home().is_some_and(|login| same_dir(&login, home)) {
-        return std::sync::Arc::new(Keychain::new(SecurityFramework, home));
-    }
     std::sync::Arc::new(TokenFile::at(home))
-}
-
-#[cfg(target_os = "macos")]
-fn same_dir(a: &Path, b: &Path) -> bool {
-    identity(a) == identity(b)
 }
 
 /// One name for a home however it is spelled — `/Users/x`,
@@ -45,100 +35,7 @@ fn identity(home: &Path) -> PathBuf {
     std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf())
 }
 
-/// The passwd entry's home for this uid, which `HOME` cannot move.
-///
-/// Unsafe because neither std nor rustix has a passwd lookup.
-#[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
-fn login_home() -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-    let uid = rustix::process::getuid().as_raw();
-    let mut buf = vec![0 as libc::c_char; 4096];
-    // SAFETY: `passwd` is a C struct of integers and raw pointers, for
-    // which all-zero bytes are a valid value.
-    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut found: *mut libc::passwd = std::ptr::null_mut();
-    // SAFETY: every pointer is to a live local sized as passed;
-    // getpwuid_r writes only within them.
-    let rc = unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut found) };
-    if rc != 0 || found.is_null() || pwd.pw_dir.is_null() {
-        return None;
-    }
-    // SAFETY: `pw_dir` points into `buf`, NUL-terminated by getpwuid_r.
-    let dir = unsafe { std::ffi::CStr::from_ptr(pwd.pw_dir) };
-    Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())))
-}
-
-pub const KEYCHAIN_SERVICE: &str = "clank-remote";
 const TOKEN_FILE: &str = ".clank/remote-token";
-
-/// The keychain calls a [`Keychain`] makes: a seam, so a test can see
-/// every argument without touching a real keychain.
-pub trait KeychainApi: Send + Sync {
-    /// `None` when there is no such item.
-    fn get(&self, service: &str, account: &str) -> anyhow::Result<Option<Vec<u8>>>;
-    fn set(&self, service: &str, account: &str, secret: &[u8]) -> anyhow::Result<()>;
-}
-
-/// A generic password, service [`KEYCHAIN_SERVICE`], account the home
-/// it serves. The token goes to the Security framework as the item's
-/// data and never through a subprocess's argv.
-pub struct Keychain<A> {
-    api: A,
-    account: String,
-}
-
-impl<A: KeychainApi> Keychain<A> {
-    pub fn new(api: A, home: &Path) -> Self {
-        Self {
-            api,
-            account: identity(home).display().to_string(),
-        }
-    }
-}
-
-impl<A: KeychainApi> Secrets for Keychain<A> {
-    fn read(&self) -> anyhow::Result<Option<String>> {
-        let Some(bytes) = self.api.get(KEYCHAIN_SERVICE, &self.account)? else {
-            return Ok(None);
-        };
-        let token = String::from_utf8(bytes)
-            .map_err(|_| anyhow::anyhow!("{} holds something that is not text", self.describe()))?;
-        Ok(Some(token).filter(|t| !t.is_empty()))
-    }
-
-    fn write(&self, token: &str) -> anyhow::Result<()> {
-        self.api
-            .set(KEYCHAIN_SERVICE, &self.account, token.as_bytes())
-    }
-
-    fn describe(&self) -> String {
-        format!(
-            "the login keychain's generic password `{KEYCHAIN_SERVICE}` (account `{}`)",
-            self.account
-        )
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub struct SecurityFramework;
-
-#[cfg(target_os = "macos")]
-impl KeychainApi for SecurityFramework {
-    fn get(&self, service: &str, account: &str) -> anyhow::Result<Option<Vec<u8>>> {
-        const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
-        match security_framework::passwords::get_generic_password(service, account) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(None),
-            Err(e) => anyhow::bail!("reading the keychain: {e}"),
-        }
-    }
-
-    fn set(&self, service: &str, account: &str, secret: &[u8]) -> anyhow::Result<()> {
-        security_framework::passwords::set_generic_password(service, account, secret)
-            .map_err(|e| anyhow::anyhow!("writing the keychain: {e}"))
-    }
-}
 
 /// `~/.clank/remote-token`: every file it writes is created
 /// `O_CREAT|O_EXCL` with mode 0600, so the token is never readable by
@@ -190,8 +87,15 @@ impl Secrets for TokenFile {
         let mut token = String::new();
         file.read_to_string(&mut token)
             .map_err(|e| anyhow::anyhow!("reading `{}`: {e}", self.path.display()))?;
-        let token = token.trim_end_matches('\n').to_string();
-        Ok(Some(token).filter(|t| !t.is_empty()))
+        let token = token.trim_end_matches('\n');
+        // An empty file is not an absent one: absent mints a new token
+        // and ends every session, which a truncated write must not do.
+        anyhow::ensure!(
+            !token.is_empty(),
+            "`{}` holds no token; the remote stays off until it is removed or fixed",
+            self.path.display()
+        );
+        Ok(Some(token.to_string()))
     }
 
     fn write(&self, token: &str) -> anyhow::Result<()> {
@@ -270,6 +174,28 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_token_file_is_an_error_not_an_absent_token() {
+        let home = tempfile::tempdir().unwrap();
+        let file = TokenFile::at(home.path());
+        std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+        std::fs::write(file.path(), "\n").unwrap();
+        std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(file.read().is_err());
+    }
+
+    /// The default store, macOS included, is the file the door's
+    /// tests use: there is no second backend for a build to pick.
+    #[test]
+    fn the_platform_store_is_the_token_file() {
+        let home = tempfile::tempdir().unwrap();
+        platform(home.path()).write(TOKEN).unwrap();
+        assert_eq!(
+            TokenFile::at(home.path()).read().unwrap().as_deref(),
+            Some(TOKEN)
+        );
+    }
+
+    #[test]
     fn a_symlinked_token_file_is_not_followed() {
         let home = tempfile::tempdir().unwrap();
         let file = TokenFile::at(home.path());
@@ -278,49 +204,5 @@ mod tests {
         std::fs::write(&elsewhere, TOKEN).unwrap();
         std::os::unix::fs::symlink(&elsewhere, file.path()).unwrap();
         assert!(file.read().is_err());
-    }
-
-    /// Every call the keychain backend makes, argument by argument.
-    #[derive(Default)]
-    struct Recording {
-        calls: std::sync::Mutex<Vec<(String, String, Vec<u8>)>>,
-        held: std::sync::Mutex<Option<Vec<u8>>>,
-    }
-
-    impl KeychainApi for &Recording {
-        fn get(&self, service: &str, account: &str) -> anyhow::Result<Option<Vec<u8>>> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((service.into(), account.into(), Vec::new()));
-            Ok(self.held.lock().unwrap().clone())
-        }
-        fn set(&self, service: &str, account: &str, secret: &[u8]) -> anyhow::Result<()> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((service.into(), account.into(), secret.to_vec()));
-            *self.held.lock().unwrap() = Some(secret.to_vec());
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn the_keychain_gets_the_token_as_item_data_only() {
-        let api = Recording::default();
-        let home = tempfile::tempdir().unwrap();
-        let keychain = Keychain::new(&api, home.path());
-        assert_eq!(keychain.read().unwrap(), None);
-        keychain.write(TOKEN).unwrap();
-        assert_eq!(keychain.read().unwrap().as_deref(), Some(TOKEN));
-        let calls = api.calls.lock().unwrap();
-        assert_eq!(calls.len(), 3);
-        for (service, account, _) in calls.iter() {
-            assert_eq!(service, KEYCHAIN_SERVICE);
-            assert_eq!(account, &identity(home.path()).display().to_string());
-            assert!(!service.contains(TOKEN) && !account.contains(TOKEN));
-        }
-        assert_eq!(calls[1].2, TOKEN.as_bytes(), "the token is the item's data");
-        assert!(!keychain.describe().contains(TOKEN));
     }
 }

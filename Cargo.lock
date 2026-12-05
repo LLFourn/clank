@@ -471,7 +471,6 @@ dependencies = [
  "libc",
  "reqwest",
  "rustix",
- "security-framework",
  "serde",
  "serde_json",
  "sha1 0.11.0",

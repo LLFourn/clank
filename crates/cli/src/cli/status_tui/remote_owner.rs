@@ -20,6 +20,8 @@ pub(super) trait Switch {
     fn switch_off(&mut self);
     fn base_url(&self) -> Option<String>;
     fn failure(&self) -> Option<String>;
+    /// What the owner must be told about the remote while it is on.
+    fn notice(&self) -> Option<String>;
     /// Every credential this remote has held, for masking what it says.
     fn secrets(&self) -> Vec<String>;
     /// Mint the remote page's login link without waiting for it: `done`
@@ -67,7 +69,7 @@ impl Served {
             answered: Default::default(),
             published: None,
         };
-        served.publish_shown(rc::Shown::Off, None, None, &[]);
+        served.publish_shown(rc::Shown::Off, None, None, None, &[]);
         served
     }
 
@@ -90,6 +92,7 @@ impl Served {
             remote.shown(),
             remote.base_url(),
             remote.failure(),
+            remote.notice(),
             &remote.secrets(),
         );
     }
@@ -99,6 +102,7 @@ impl Served {
         shown: rc::Shown,
         url: Option<String>,
         error: Option<String>,
+        notice: Option<String>,
         secrets: &[String],
     ) {
         let Some(owner) = self.me.clone() else {
@@ -112,6 +116,7 @@ impl Served {
             shown,
             url: url.as_deref().and_then(rc::safe_url),
             error: error.as_deref().map(|e| rc::safe_reason(e, secrets)),
+            notice: notice.as_deref().map(|n| rc::safe_reason(n, secrets)),
             updated: String::new(),
         };
         if self.published.as_ref() == Some(&status) {
@@ -295,6 +300,9 @@ impl<O: super::remote::Opener> Switch for super::remote::Remote<O> {
     fn failure(&self) -> Option<String> {
         super::remote::Remote::failure(self)
     }
+    fn notice(&self) -> Option<String> {
+        super::remote::Remote::notice(self)
+    }
     fn secrets(&self) -> Vec<String> {
         super::remote::Remote::secrets(self)
     }
@@ -337,6 +345,7 @@ mod tests {
         lands: Option<rc::Shown>,
         refuse: Option<String>,
         failure: Option<String>,
+        notice: Option<String>,
         secrets: Vec<String>,
         starts: usize,
         stops: usize,
@@ -372,6 +381,9 @@ mod tests {
         }
         fn failure(&self) -> Option<String> {
             self.failure.clone()
+        }
+        fn notice(&self) -> Option<String> {
+            self.notice.clone()
         }
         fn secrets(&self) -> Vec<String> {
             self.secrets.clone()
@@ -580,6 +592,30 @@ mod tests {
         assert!(shown.contains("error: ") && !leaks(&shown), "{shown}");
     }
 
+    /// What the host told its owner as it started reaches `clank remote
+    /// status`, masked like everything else published.
+    #[test]
+    fn the_hosts_notice_is_published_and_shown() {
+        let repo = TempRepo::new();
+        let _lease = super::super::lease::acquire(repo.path()).unwrap();
+        let _owner = Owner::serve(
+            repo.path(),
+            Fake {
+                shown: Some(rc::Shown::On),
+                notice: Some(format!("{LEAKY} reconnect with `clank remote link`")),
+                secrets: vec!["abc12".into()],
+                ..Fake::default()
+            },
+            true,
+        );
+        let shown = rc::status_text(repo.path());
+        assert!(
+            shown.contains("notice: ") && shown.contains("clank remote link"),
+            "{shown}"
+        );
+        assert!(!leaks(&shown), "{shown}");
+    }
+
     #[test]
     fn an_unavailable_owner_is_refused_at_once_with_its_reason() {
         let repo = TempRepo::new();
@@ -630,6 +666,7 @@ mod tests {
             shown: rc::Shown::Off,
             url: None,
             error: None,
+            notice: None,
             updated: String::new(),
         };
         rc::write_atomic(&rc::status_path(repo.path()), &status).unwrap();
@@ -749,6 +786,7 @@ mod tests {
             shown: rc::Shown::Off,
             url: None,
             error: None,
+            notice: None,
             updated: String::new(),
         }
     }

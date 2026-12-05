@@ -3,6 +3,7 @@
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,16 @@ struct Ready<'a> {
     credential: &'a str,
     admin_credential: &'a str,
     public_url: Option<&'a str>,
+}
+
+/// What follows [`Ready`] on the pipe: one line now and one for each
+/// change, so the owner shows the condition as it is, not as it was at
+/// the start.
+#[derive(Serialize)]
+struct Update {
+    /// What the owner must be told, such as browsers a new token signed
+    /// out; `None` once a sign-in has made it moot.
+    notice: Option<String>,
 }
 
 /// What a [`StoreWatch`] tells its host.
@@ -82,7 +93,7 @@ async fn run(
         "invalid session handle"
     );
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let (stop, mut stopped) = tokio::sync::watch::channel(false);
+    let (stop, stopped) = tokio::sync::watch::channel(false);
     std::thread::spawn(move || {
         line.clear();
         let _ = stdin.read_line(&mut line);
@@ -90,8 +101,11 @@ async fn run(
     });
 
     let host = Host::start(start.port, start.session, home.clone(), check).await?;
-    let _store_watch = match &home {
-        Some(home) => Some(watch_sessions(&*store, home, host.door.clone())?),
+    let _store_watch = match home.clone() {
+        Some(home) => {
+            let door = host.door.clone();
+            Some(tokio::task::spawn_blocking(move || watch_sessions(&*store, &home, door)).await??)
+        }
         None => None,
     };
     let mut active_tunnel = None;
@@ -121,12 +135,7 @@ async fn run(
             admin_credential: &host.admin_credential,
             public_url: active_tunnel.as_ref().map(|tunnel| tunnel.url.as_str()),
         })?;
-        while !*stopped.borrow() {
-            if stopped.changed().await.is_err() {
-                break;
-            }
-        }
-        Ok::<(), anyhow::Error>(())
+        tell_owner(&host.door, stopped.clone(), Arc::new(write_line)).await
     }
     .await;
     if let Some(tunnel) = active_tunnel {
@@ -161,10 +170,100 @@ pub fn watch_sessions(
     Ok(guard)
 }
 
+type WriteUpdate = Arc<dyn Fn(&Update) -> anyhow::Result<()> + Send + Sync>;
+
+/// Write an [`Update`] through `write` now and on each change of what
+/// `door` would have its owner told, until `stopped`.
+async fn tell_owner(
+    door: &crate::door::Door,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+    write: WriteUpdate,
+) -> anyhow::Result<()> {
+    let mut signed_out = door.watch_signed_out();
+    loop {
+        let notice = signed_out
+            .borrow_and_update()
+            .as_ref()
+            .map(ToString::to_string);
+        let write = write.clone();
+        tokio::task::spawn_blocking(move || write(&Update { notice })).await??;
+        tokio::select! {
+            _ = stopped.wait_for(|stop| *stop) => return Ok(()),
+            changed = signed_out.changed() => if changed.is_err() { return Ok(()) },
+        }
+    }
+}
+
 fn write_line(value: &impl Serialize) -> anyhow::Result<()> {
     let mut stdout = std::io::stdout().lock();
     serde_json::to_writer(&mut stdout, value)?;
     stdout.write_all(b"\n")?;
     stdout.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The owner hears the notice as the host starts and hears it end
+    /// when a browser signs in through another door on the same home,
+    /// once the store's watch refreshes this one.
+    #[tokio::test]
+    async fn the_owner_hears_the_notice_end_at_a_sign_in_elsewhere() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".clank")).unwrap();
+        let elsewhere = crate::door::tests::door_at(home.path());
+        elsewhere.open_session("token").unwrap();
+        std::fs::remove_file(home.path().join(".clank/remote-token")).unwrap();
+        let door = Arc::new(crate::door::tests::door_at(home.path()));
+        let lines = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let heard = lines.clone();
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let (said, mut saying) = tokio::sync::watch::channel(0usize);
+        let telling = {
+            let door = door.clone();
+            tokio::spawn(async move {
+                tell_owner(
+                    &door,
+                    stopped,
+                    Arc::new(move |update| {
+                        let mut lines = heard.lock().unwrap();
+                        lines.push(serde_json::to_value(update)?);
+                        said.send_replace(lines.len());
+                        Ok(())
+                    }),
+                )
+                .await
+            })
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            saying.wait_for(|n| *n == 1),
+        )
+        .await
+        .expect("told")
+        .unwrap();
+        let first = lines.lock().unwrap()[0]["notice"].clone();
+        assert!(
+            first
+                .as_str()
+                .is_some_and(|n| n.contains("clank remote link")),
+            "{first}"
+        );
+
+        let token = elsewhere.token().unwrap();
+        assert!(elsewhere.open_session_for_token(&token).unwrap().is_some());
+        door.refresh();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            saying.wait_for(|n| *n == 2),
+        )
+        .await
+        .expect("told")
+        .unwrap();
+        assert_eq!(lines.lock().unwrap()[1]["notice"], serde_json::Value::Null);
+        stop.send(true).unwrap();
+        telling.await.unwrap().unwrap();
+    }
 }
