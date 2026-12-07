@@ -22,7 +22,7 @@ async fn review(repo: &Path, sha: &str, author: &str, verdict: VerdictArg, messa
             repo: Some(repo.to_path_buf()),
             commit: sha.to_string(),
             verdict,
-            author: author.to_string(),
+            author: Some(author.to_string()),
             message: message.to_string(),
         }),
     })

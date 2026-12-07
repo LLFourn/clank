@@ -13,17 +13,37 @@ pub(crate) fn binding(repo: &Path, label: &AgentLabel) -> anyhow::Result<Option<
 }
 
 pub(crate) fn bindings(repo: &Path, lossy: bool) -> anyhow::Result<Vec<(AgentLabel, Session)>> {
-    let mut out = Vec::new();
+    match scan(repo)? {
+        Scan {
+            unreadable: Some(e),
+            ..
+        } if !lossy => Err(e),
+        scan => Ok(scan.bindings),
+    }
+}
+
+/// Every binding that could be read, and the first agent record that
+/// could not: while one is unreadable, no session can be called unbound.
+pub(crate) struct Scan {
+    pub bindings: Vec<(AgentLabel, Session)>,
+    pub unreadable: Option<anyhow::Error>,
+}
+
+pub(crate) fn scan(repo: &Path) -> anyhow::Result<Scan> {
+    let mut scan = Scan {
+        bindings: Vec::new(),
+        unreadable: None,
+    };
     for entry in iter_agent_dirs(repo)? {
-        let read = entry.and_then(|(label, dir)| Ok((label, super::binding_in(&dir)?)));
-        match read {
-            Ok((label, Some(session))) => out.push((label, session)),
+        match entry.and_then(|(label, dir)| Ok((label, super::binding_in(&dir)?))) {
+            Ok((label, Some(session))) => scan.bindings.push((label, session)),
             Ok((_, None)) => {}
-            Err(_) if lossy => {}
-            Err(e) => return Err(e),
+            Err(e) => {
+                scan.unreadable.get_or_insert(e);
+            }
         }
     }
-    Ok(out)
+    Ok(scan)
 }
 
 /// Bootstrap needs only the roster's declared tool, never role or launch policy.

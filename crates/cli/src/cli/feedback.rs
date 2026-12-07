@@ -7,12 +7,15 @@ use anyhow::Context;
 
 use super::{FeedbackCmd, FeedbackReadArgs, FeedbackWriteArgs, resolve_repo};
 use crate::disk_format::feedback_path_wire;
-use crate::lifecycle::{AgentLabel, CommitRef, CommitSha, PlanKey};
+use crate::lifecycle::{CommitRef, CommitSha, PlanKey};
 use clank_core::ids::CommitRefResolveError;
 
 pub async fn run(args: super::FeedbackArgs) -> anyhow::Result<()> {
     match args.command {
-        FeedbackCmd::Write(write) => run_write(write).await,
+        FeedbackCmd::Write(write) => {
+            println!("{}", write_in(write, &crate::agent_env::Process).await?);
+            Ok(())
+        }
         FeedbackCmd::Read(read) => {
             print!("{}", read_rendered(read).await?);
             Ok(())
@@ -20,13 +23,21 @@ pub async fn run(args: super::FeedbackArgs) -> anyhow::Result<()> {
     }
 }
 
-async fn run_write(args: FeedbackWriteArgs) -> anyhow::Result<()> {
+/// Writes the verdict and returns its repo-relative path.
+async fn write_in(
+    args: FeedbackWriteArgs,
+    env: &dyn crate::agent_env::Ambient,
+) -> anyhow::Result<String> {
     let repo = resolve_repo(args.repo.as_deref())?;
 
     let commit_ref = CommitRef::parse(&args.commit)
         .map_err(|e| anyhow::anyhow!("invalid --commit `{}`: {e}", args.commit))?;
-    let author = AgentLabel::parse(&args.author)
-        .map_err(|e| anyhow::anyhow!("invalid --author `{}`: {e}", args.author))?;
+    let author = crate::agent_env::resolve_author_in(
+        &repo,
+        args.author.as_deref(),
+        crate::agent_env::ExplicitAuthor::MatchesBinding,
+        env,
+    )?;
     let expected_verdict: clank_core::Verdict = args.verdict.into();
     let verdict_header = match expected_verdict {
         clank_core::Verdict::Continue => "CONTINUE",
@@ -95,8 +106,7 @@ async fn run_write(args: FeedbackWriteArgs) -> anyhow::Result<()> {
     write_atomic(&abs_path, body.as_bytes())
         .with_context(|| format!("writing `{}`", abs_path.display()))?;
 
-    println!("{wire_path}");
-    Ok(())
+    Ok(wire_path)
 }
 
 fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -354,6 +364,208 @@ fn verdict_wire<S: serde::Serializer>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_env::Stated;
+    use crate::lifecycle::AgentLabel;
+    use clank_core::{SessionId, Tool};
+
+    const BOUND: &str = "01a16cdd-5f28-7bd2-b895-7122737638ce";
+    const UNBOUND: &str = "01a16cfc-2e23-7352-875f-d74f16dc1305";
+
+    /// A repo whose active plan has one reviewable commit, with `rev`
+    /// bound to codex session [`BOUND`].
+    fn reviewed_repo() -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_git::init(dir.path());
+        let plan = ".clank/plans/foo.md";
+        std::fs::create_dir_all(dir.path().join(".clank/plans")).unwrap();
+        std::fs::write(dir.path().join(plan), "# foo\n").unwrap();
+        let sha = crate::test_git::commit_files(dir.path(), &[plan], "[foo] intro");
+        crate::agent_store::bind_session_to_agent(
+            dir.path(),
+            &AgentLabel::parse("rev").unwrap(),
+            Tool::Codex,
+            &SessionId::parse(BOUND).unwrap(),
+        )
+        .unwrap();
+        (dir, sha)
+    }
+
+    async fn write_as(
+        repo: &Path,
+        sha: &str,
+        author: Option<&str>,
+        env: &Stated,
+    ) -> anyhow::Result<String> {
+        write_in(
+            FeedbackWriteArgs {
+                repo: Some(repo.to_path_buf()),
+                commit: sha.to_string(),
+                verdict: super::super::VerdictArg::Continue,
+                author: author.map(str::to_string),
+                message: "looks good".into(),
+            },
+            env,
+        )
+        .await
+    }
+
+    fn session(sid: &str) -> Stated {
+        Stated::saying(&[("CODEX_THREAD_ID", sid)])
+    }
+
+    fn written_by(repo: &Path, author: &str) -> bool {
+        repo.join(".clank/agents")
+            .join(author)
+            .join("feedback")
+            .read_dir()
+            .is_ok_and(|mut d| d.next().is_some())
+    }
+
+    #[tokio::test]
+    async fn an_omitted_author_is_the_sessions_binding() {
+        let (repo, sha) = reviewed_repo();
+        let path = write_as(repo.path(), &sha, None, &session(BOUND))
+            .await
+            .unwrap();
+        assert!(path.starts_with(".clank/agents/rev/feedback/"), "{path}");
+        assert!(written_by(repo.path(), "rev"));
+    }
+
+    /// The daemon-inherited `CLANK_AGENT` (see `agent_env`) never
+    /// outranks the session's binding, as default or as a check.
+    #[tokio::test]
+    async fn a_stale_inherited_name_loses_to_the_binding() {
+        let (repo, sha) = reviewed_repo();
+        let env = Stated::saying(&[("CODEX_THREAD_ID", BOUND), ("CLANK_AGENT", "other")]);
+        let path = write_as(repo.path(), &sha, None, &env).await.unwrap();
+        assert!(path.starts_with(".clank/agents/rev/feedback/"), "{path}");
+        let err = write_as(repo.path(), &sha, Some("other"), &env)
+            .await
+            .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("`other`") && err.contains("`rev`"), "{err}");
+        assert!(!written_by(repo.path(), "other"));
+    }
+
+    #[tokio::test]
+    async fn an_omitted_author_without_a_binding_is_refused() {
+        let (repo, sha) = reviewed_repo();
+        for env in [session(UNBOUND), Stated::default()] {
+            let err = write_as(repo.path(), &sha, None, &env).await.unwrap_err();
+            let err = format!("{err:#}");
+            assert!(err.contains("clank as <agent>"), "{err}");
+            assert!(err.contains("--author <agent>"), "{err}");
+        }
+        assert!(!repo.path().join(".clank/agents/rev/feedback").exists());
+    }
+
+    #[tokio::test]
+    async fn an_explicit_author_matching_the_binding_is_accepted() {
+        let (repo, sha) = reviewed_repo();
+        let path = write_as(repo.path(), &sha, Some("rev"), &session(BOUND))
+            .await
+            .unwrap();
+        assert!(path.starts_with(".clank/agents/rev/feedback/"), "{path}");
+    }
+
+    #[tokio::test]
+    async fn an_explicit_author_other_than_the_binding_is_refused() {
+        let (repo, sha) = reviewed_repo();
+        let err = write_as(repo.path(), &sha, Some("codex"), &session(BOUND))
+            .await
+            .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("`codex`") && err.contains("`rev`"), "{err}");
+        assert!(!written_by(repo.path(), "codex"));
+        assert!(!written_by(repo.path(), "rev"));
+    }
+
+    /// A person, an unbound session, or a shell carrying the
+    /// `CLANK_AGENT` override can still name the author.
+    #[tokio::test]
+    async fn an_explicit_author_from_an_unbound_caller_is_accepted() {
+        let (repo, sha) = reviewed_repo();
+        for env in [
+            Stated::default(),
+            session(UNBOUND),
+            Stated::saying(&[("CLANK_AGENT", "zoe")]),
+        ] {
+            write_as(repo.path(), &sha, Some("codex"), &env)
+                .await
+                .unwrap();
+        }
+        assert!(written_by(repo.path(), "codex"));
+        assert!(!written_by(repo.path(), "zoe"));
+    }
+
+    /// A binding record that can't be read may be this session's own,
+    /// so the session is neither bound nor unbound: every author is
+    /// refused until the record is fixed, where a clean store still
+    /// takes an unbound caller's `--author`.
+    #[tokio::test]
+    async fn an_unreadable_binding_refuses_every_author() {
+        use std::os::unix::fs::PermissionsExt;
+        let garbage = |state: &Path| std::fs::write(state, "{ not json").unwrap();
+        let directory = |state: &Path| {
+            std::fs::remove_file(state).unwrap();
+            std::fs::create_dir(state).unwrap();
+        };
+        let no_access = |state: &Path| {
+            std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o000)).unwrap()
+        };
+        let breakages: [&dyn Fn(&Path); 3] = [&garbage, &directory, &no_access];
+        for (how, break_it) in ["garbage", "directory", "mode 000"]
+            .into_iter()
+            .zip(breakages)
+        {
+            let (repo, sha) = reviewed_repo();
+            write_as(repo.path(), &sha, Some("codex"), &session(UNBOUND))
+                .await
+                .unwrap();
+            break_it(&repo.path().join(".clank/agents/rev/state.json"));
+            for (author, sid) in [
+                (None, BOUND),
+                (Some("rev"), BOUND),
+                (Some("other"), BOUND),
+                (Some("other"), UNBOUND),
+            ] {
+                let err = write_as(repo.path(), &sha, author, &session(sid))
+                    .await
+                    .unwrap_err();
+                let err = format!("{err:#}");
+                assert!(
+                    err.contains("cannot tell which agent"),
+                    "{how} {author:?}: {err}"
+                );
+            }
+            assert!(!written_by(repo.path(), "rev"), "{how}");
+            assert!(!written_by(repo.path(), "other"), "{how}");
+        }
+    }
+
+    /// A broken session is still a session: its error surfaces rather
+    /// than reading as an unbound caller whose `--author` is taken.
+    #[tokio::test]
+    async fn a_broken_session_is_an_error_even_with_an_explicit_author() {
+        let (repo, sha) = reviewed_repo();
+        for (env, why) in [
+            (session("not/a/session"), "is not a valid session id"),
+            (
+                Stated::saying(&[
+                    ("CODEX_THREAD_ID", BOUND),
+                    ("CLAUDE_CODE_SESSION_ID", UNBOUND),
+                ]),
+                "multiple session env vars",
+            ),
+        ] {
+            let err = write_as(repo.path(), &sha, Some("rev"), &env)
+                .await
+                .unwrap_err();
+            let err = format!("{err:#}");
+            assert!(err.contains(why), "{err}");
+        }
+        assert!(!written_by(repo.path(), "rev"));
+    }
 
     #[test]
     fn feedback_entry_json_matches_prior_shape() {

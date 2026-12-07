@@ -54,7 +54,7 @@ async fn write_strips_a_restated_verdict_from_the_message() {
             repo: Some(repo.to_path_buf()),
             commit: sha.clone(),
             verdict: VerdictArg::Continue,
-            author: "codex".into(),
+            author: Some("codex".into()),
             message: "CONTINUE: looks good\n\nDetails survive.".into(),
         }),
     })

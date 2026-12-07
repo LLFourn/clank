@@ -20,7 +20,7 @@
 <h1>clank feedback write</h1>
 <p class="lede">Write a feedback file</p>
 <h2 id="usage">Usage</h2>
-<p class="usage"><samp>clank feedback write [OPTIONS] --commit &lt;SHA&gt; --verdict &lt;VERDICT&gt; --author &lt;AGENT&gt; -m &lt;MSG&gt;</samp></p>
+<p class="usage"><samp>clank feedback write [OPTIONS] --commit &lt;SHA&gt; --verdict &lt;VERDICT&gt; -m &lt;MSG&gt;</samp></p>
 <h2 id="options">Options</h2>
 <dl class="terms">
   <dt id="option-repo"><code>--repo &lt;PATH&gt;</code></dt>
@@ -45,8 +45,7 @@
   </dd>
   <dt id="option-author"><code>--author &lt;AGENT&gt;</code></dt>
   <dd>
-<p>Agent label the verdict is attributed to. Explicit on purpose: the gate counts each reviewer&#39;s verdict by this label, so it is the reviewer&#39;s own roster label, written out rather than guessed from whichever session happens to run the command</p>
-<p>Required.</p>
+<p>Agent the verdict is attributed to. Defaults to the agent the calling session is bound to (<code>clank as</code>), or, outside any session, to the <code>CLANK_AGENT</code> override; otherwise it is refused, never guessed. Naming an agent other than the session&#39;s binding is refused as a mistake</p>
   </dd>
   <dt id="option-message"><code>-m &lt;MSG&gt;</code></dt>
   <dd>

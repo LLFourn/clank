@@ -103,13 +103,18 @@ fn resolve_author(
     author: Option<&str>,
 ) -> anyhow::Result<(PathBuf, AgentLabel)> {
     let repo = super::resolve_repo(repo)?;
-    let author = match author {
-        Some(raw) => {
-            AgentLabel::parse(raw).map_err(|e| anyhow::anyhow!("invalid --author `{raw}`: {e}"))?
-        }
-        None => crate::agent_env::resolve_identity_from_env(&repo)?,
-    };
+    let author = author_in(&repo, author, &crate::agent_env::Process)?;
     Ok((repo, author))
+}
+
+/// An `events` command reads or acts on whichever inbox `--author`
+/// names, so an explicit author is never held to the session.
+fn author_in(
+    repo: &Path,
+    author: Option<&str>,
+    env: &dyn crate::agent_env::Ambient,
+) -> anyhow::Result<AgentLabel> {
+    crate::agent_env::resolve_author_in(repo, author, crate::agent_env::ExplicitAuthor::Taken, env)
 }
 
 /// The source-key → prompt map, two tiers: the agent config is
@@ -1060,6 +1065,32 @@ fn render_full(
 mod tests {
     use super::*;
     use crate::cli::github::log::Transport;
+
+    /// Unlike `feedback write`, an explicit `--author` here names an
+    /// inbox, not the caller: a bound session may read another agent's,
+    /// and the binding store is not even consulted.
+    #[test]
+    fn an_explicit_author_is_not_held_to_the_session() {
+        let repo = tempfile::tempdir().unwrap();
+        let sid = "01a16cdd-5f28-7bd2-b895-7122737638ce";
+        crate::agent_store::bind_session_to_agent(
+            repo.path(),
+            &AgentLabel::parse("rev").unwrap(),
+            clank_core::Tool::Codex,
+            &clank_core::SessionId::parse(sid).unwrap(),
+        )
+        .unwrap();
+        let env = crate::agent_env::Stated::saying(&[("CODEX_THREAD_ID", sid)]);
+        let author = |given| author_in(repo.path(), given, &env).unwrap();
+        assert_eq!(author(None).as_str(), "rev");
+        assert_eq!(author(Some("zoe")).as_str(), "zoe");
+        std::fs::write(
+            repo.path().join(".clank/agents/rev/state.json"),
+            "{ not json",
+        )
+        .unwrap();
+        assert_eq!(author(Some("zoe")).as_str(), "zoe");
+    }
 
     #[test]
     fn refused_recurring_generation_does_not_hide_healthy_event_logs() {

@@ -987,12 +987,13 @@ pub struct FeedbackWriteArgs {
     /// `REQUEST_CHANGES <body>`.
     #[arg(long, value_enum)]
     pub verdict: VerdictArg,
-    /// Agent label the verdict is attributed to. Explicit on purpose: the
-    /// gate counts each reviewer's verdict by this label, so it is the
-    /// reviewer's own roster label, written out rather than guessed from
-    /// whichever session happens to run the command.
+    /// Agent the verdict is attributed to. Defaults to the agent the
+    /// calling session is bound to (`clank as`), or, outside any
+    /// session, to the `CLANK_AGENT` override; otherwise it is refused,
+    /// never guessed. Naming an agent other than the session's binding
+    /// is refused as a mistake.
     #[arg(long, value_name = "AGENT")]
-    pub author: String,
+    pub author: Option<String>,
     /// Review message (like `git commit -m`). First line is the
     /// summary; subsequent lines are details. Required. Don't restate
     /// the verdict — a leading `CONTINUE:` / `REQUEST_CHANGES:` etc.

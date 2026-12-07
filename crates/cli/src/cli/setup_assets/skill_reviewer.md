@@ -39,7 +39,7 @@ Compose the command yourself:
 ```
 clank feedback write --commit <sha> \
   --verdict continue|finished|request-changes \
-  --author <agent> -m "<message>"
+  -m "<message>"
 ```
 
 `-m` supplies a summary and details; Clank prepends the verdict.

@@ -60,8 +60,8 @@ clank queue promote my-feature</code></pre>
 <h2 id="verdicts">Verdicts, and what each one obliges</h2>
 <p>A reviewer writes its verdict with one command:</p>
 <pre><code>clank feedback write --commit <var>sha</var> --verdict request-changes \
-  --author bob -m "The backoff never stops growing"</code></pre>
-<p>The first line of <code>-m</code> is the summary and any further lines are detail. clank prepends the verdict itself. Together, the verdicts on the latest reviewable commit make up the plan’s <strong>review gate</strong>.</p>
+  -m "The backoff never stops growing"</code></pre>
+<p>The first line of <code>-m</code> is the summary and any further lines are detail. clank prepends the verdict itself, and attributes it to the agent the calling session is bound to. Together, the verdicts on the latest reviewable commit make up the plan’s <strong>review gate</strong>.</p>
 <dl class="terms">
   <dt><span class="stamp continue">CONTINUE</span></dt>
   <dd>The commit is sound and nothing in it is being held up, but the plan still owes work. The reviewer names what remains. A reviewer that is waiting on a change it asked for must not write CONTINUE.</dd>
