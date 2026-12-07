@@ -353,8 +353,7 @@ impl Door {
     /// BLOCKING, and never waits on a person: both stores are files.
     fn with_store<R>(&self, edit: impl FnOnce(&mut Store) -> (R, Wrote)) -> anyhow::Result<R> {
         #[cfg(test)]
-        self.transactions
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let _counted = Counted(&self.transactions);
         let (Some(home), Some(secrets)) = (&self.home, &self.secrets) else {
             let mut inner = self.lock();
             let Memory { sessions, token } = &mut inner.memory;
@@ -842,7 +841,7 @@ impl Door {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// How many times the store has been opened so far.
+    /// How many store holds have ended so far.
     #[cfg(test)]
     pub fn transactions(&self) -> usize {
         self.transactions.load(std::sync::atomic::Ordering::Relaxed)
@@ -860,6 +859,18 @@ impl Door {
             }
             ((), true)
         })
+    }
+}
+
+/// Ticks [`Door::transactions`] as a hold ends, on every path out of
+/// it, so a test that sees the count move knows the hold is over.
+#[cfg(test)]
+struct Counted<'a>(&'a std::sync::atomic::AtomicUsize);
+
+#[cfg(test)]
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

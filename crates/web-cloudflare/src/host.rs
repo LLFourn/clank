@@ -597,12 +597,18 @@ mod tests {
     use crate::door::tests::{cookie, door_at};
     use std::time::Duration;
 
-    /// An admitted session held by [`hold`], and its lease.
-    fn held(door: &Arc<Door>) -> (door::Admitted, watch::Receiver<bool>) {
+    /// An admitted session held by [`hold`], and its lease, once that
+    /// hold's first look at the store is over: the look runs on a
+    /// blocking thread, which no number of yields waits for.
+    async fn held(door: &Arc<Door>) -> (door::Admitted, watch::Receiver<bool>) {
         let token = door.open_session("token").unwrap();
         let admitted = door.admit(Some(&cookie(&token))).unwrap();
         let (revoke, lease) = watch::channel(false);
+        let looked = door.transactions();
         tokio::spawn(hold(door.clone(), admitted.clone(), revoke));
+        while door.transactions() == looked {
+            tokio::task::yield_now().await;
+        }
         (admitted, lease)
     }
 
@@ -616,7 +622,7 @@ mod tests {
     async fn an_unchanged_store_is_not_read_again_while_the_session_lasts() {
         let home = tempfile::tempdir().unwrap();
         let door = Arc::new(door_at(home.path()));
-        let (_admitted, lease) = held(&door);
+        let (_admitted, lease) = held(&door).await;
         settle().await;
         let looked = door.transactions();
         tokio::time::advance(Duration::from_secs(29 * 24 * 3600)).await;
@@ -630,7 +636,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let door = Arc::new(door_at(home.path()));
         let other = door_at(home.path());
-        let (admitted, mut lease) = held(&door);
+        let (admitted, mut lease) = held(&door).await;
         settle().await;
         other.revoke_session(&admitted.id_hash).unwrap();
         settle().await;
@@ -658,7 +664,7 @@ mod tests {
         }
         let home = tempfile::tempdir().unwrap();
         let door = Arc::new(door_at(home.path()));
-        let (admitted, mut lease) = held(&door);
+        let (admitted, mut lease) = held(&door).await;
         settle().await;
         door_at(home.path())
             .revoke_session(&admitted.id_hash)
@@ -674,7 +680,7 @@ mod tests {
     async fn the_stream_ends_when_its_session_expires() {
         let home = tempfile::tempdir().unwrap();
         let door = Arc::new(door_at(home.path()));
-        let (admitted, mut lease) = held(&door);
+        let (admitted, mut lease) = held(&door).await;
         settle().await;
         tokio::time::advance(admitted.expires - tokio::time::Instant::now()).await;
         tokio::time::timeout(Duration::from_secs(1), lease.wait_for(|r| *r))
@@ -793,7 +799,7 @@ mod tests {
         let door = Arc::new(door_at(home.path()));
         let told = Arc::new(Told(Default::default()));
         let _guard = crate::process::watch_sessions(&told, home.path(), door.clone()).unwrap();
-        let (_admitted, mut lease) = held(&door);
+        let (_admitted, mut lease) = held(&door).await;
         settle().await;
         assert!(!*lease.borrow());
         std::fs::write(crate::door::sessions_path(home.path()), "not json").unwrap();
@@ -812,7 +818,7 @@ mod tests {
         let door = Arc::new(door_at(home.path()));
         let told = Arc::new(Told(Default::default()));
         let _guard = crate::process::watch_sessions(&told, home.path(), door.clone()).unwrap();
-        let (_admitted, mut lease) = held(&door);
+        let (_admitted, mut lease) = held(&door).await;
         settle().await;
         told.tell(crate::process::StoreEvent::Lost("gone".into()));
         tokio::time::timeout(Duration::from_secs(1), lease.wait_for(|r| *r))
