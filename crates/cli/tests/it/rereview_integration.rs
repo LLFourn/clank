@@ -92,7 +92,7 @@ async fn write_feedback(
             repo: Some(repo.to_path_buf()),
             commit: sha.as_str().to_string(),
             verdict,
-            author: author.into(),
+            author: Some(author.into()),
             message: "looks fine".into(),
         }),
     })

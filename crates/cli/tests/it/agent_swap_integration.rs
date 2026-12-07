@@ -188,7 +188,7 @@ async fn a_departed_reviewers_verdict_does_not_satisfy_the_gate_for_its_replacem
             repo: Some(repo.to_path_buf()),
             commit: sha.as_str().to_string(),
             verdict: VerdictArg::Finished,
-            author: "out".into(),
+            author: Some("out".into()),
             message: "ship it".into(),
         }),
     })
@@ -232,7 +232,7 @@ async fn replacing_the_master_does_not_rewind_a_settled_reviewer_gate() {
             repo: Some(repo.to_path_buf()),
             commit: sha.as_str().to_string(),
             verdict: VerdictArg::Finished,
-            author: "rev".into(),
+            author: Some("rev".into()),
             message: "ship it".into(),
         }),
     })

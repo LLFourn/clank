@@ -411,11 +411,12 @@ clank queue promote my-feature        # activates it: commits the intro
 
 ```sh
 clank feedback write --commit <sha> --verdict continue \
-    --author bob -m "plan is well-scoped; implementation pending"
+    -m "plan is well-scoped; implementation pending"
 ```
 
 `-m` is required and git-shaped: summary line, then detail. The
-verdict becomes the header — don't restate it in the message.
+verdict becomes the header — don't restate it in the message. It is
+attributed to the agent the calling session is bound to.
 
 **6. The master — implement, then finalize.**
 

@@ -352,8 +352,8 @@ impl std::error::Error for EnvError {}
 
 /// Who the invoking CLI command is: the agent bound to its harness
 /// session, or, outside any session, the `CLANK_AGENT` override.
-/// Used by `clank auto`, `clank wait`, `clank feedback write`,
-/// `clank doctor` and every other command that acts as an agent.
+/// Used by `clank auto`, `clank wait`, `clank doctor` and every
+/// other command that acts as an agent.
 ///
 /// Inside a session, `CLANK_AGENT` is not consulted: a shared Codex
 /// app-server daemon hands every session it serves the variable of
@@ -392,27 +392,121 @@ pub(crate) enum Identity {
 /// an error, never [`Identity::Absent`]: an agent whose session
 /// variable is malformed, ambiguous or unbound is still an agent.
 pub(crate) fn identify_in(repo: &Path, env: &dyn Ambient) -> anyhow::Result<Identity> {
+    match seat_in(repo, env)? {
+        Seat::Absent => Ok(Identity::Absent),
+        Seat::Named(label) | Seat::Bound(label) => Ok(Identity::Agent(label)),
+        Seat::Unbound { tool, id, .. } => Err(anyhow::anyhow!(
+            "no agent is bound to {tool} session {sid} in this repo — run \
+             `clank as <label>` first (inside this session) or `clank init` \
+             to bootstrap",
+            tool = tool.as_str(),
+            sid = id.as_str(),
+        )),
+    }
+}
+
+/// Where a command runs from, before any command decides what that
+/// means for it. Malformed or conflicting session variables and an
+/// unreadable binding store are errors, not a seat.
+#[derive(Debug)]
+pub(crate) enum Seat {
+    /// No harness session and no `CLANK_AGENT`.
+    Absent,
+    /// Outside any session, named by `CLANK_AGENT`.
+    Named(AgentLabel),
+    /// A harness session bound to this agent.
+    Bound(AgentLabel),
+    /// A harness session no readable binding in this repo holds.
+    /// `unreadable` is an agent record that could not be read, which
+    /// may be this session's own binding.
+    Unbound {
+        tool: Tool,
+        id: SessionId,
+        unreadable: Option<anyhow::Error>,
+    },
+}
+
+pub(crate) fn seat_in(repo: &Path, env: &dyn Ambient) -> anyhow::Result<Seat> {
     let detected = detect_session_in(env)?;
     let caller = match &detected {
         Some((tool, id)) => Caller::Session { tool: *tool, id },
         None => match explicit_label_in(env)? {
-            None => return Ok(Identity::Absent),
+            None => return Ok(Seat::Absent),
             named => Caller::Outside { named },
         },
     };
-    let bindings = crate::agent_store::identity::bindings(repo, true)?;
-    resolve_agent_identity(&caller, &bindings)
-        .map(Identity::Agent)
-        .map_err(|e| match e {
-            ResolveError::NoSession => no_session(),
-            ResolveError::NoAgentForSession { session_id, tool } => anyhow::anyhow!(
-                "no agent is bound to {tool} session {sid} in this repo — run \
-             `clank as <label>` first (inside this session) or `clank init` \
-             to bootstrap",
-                tool = tool.as_str(),
-                sid = session_id.as_str(),
-            ),
+    let scan = crate::agent_store::identity::scan(repo)?;
+    Ok(match resolve_agent_identity(&caller, &scan.bindings) {
+        Ok(label) if detected.is_some() => Seat::Bound(label),
+        Ok(label) => Seat::Named(label),
+        Err(ResolveError::NoSession) => Seat::Absent,
+        Err(ResolveError::NoAgentForSession { session_id, tool }) => Seat::Unbound {
+            tool,
+            id: session_id,
+            unreadable: scan.unreadable,
+        },
+    })
+}
+
+/// What an explicit `--author` is held to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExplicitAuthor {
+    /// Taken as given; the environment is not read.
+    Taken,
+    /// Refused when it names an agent other than the one the calling
+    /// session is bound to.
+    MatchesBinding,
+}
+
+/// The agent a command acts for: `--author` (held to `explicit`), else
+/// the calling session's binding, else the `CLANK_AGENT` override
+/// outside any session. An unbound session or no caller at all is
+/// refused, never guessed, and so is a session whose binding may be
+/// the one that could not be read.
+pub(crate) fn resolve_author_in(
+    repo: &Path,
+    author: Option<&str>,
+    explicit: ExplicitAuthor,
+    env: &dyn Ambient,
+) -> anyhow::Result<AgentLabel> {
+    let author = author
+        .map(|raw| {
+            AgentLabel::parse(raw).map_err(|e| anyhow::anyhow!("invalid --author `{raw}`: {e}"))
         })
+        .transpose()?;
+    if let (Some(label), ExplicitAuthor::Taken) = (&author, explicit) {
+        return Ok(label.clone());
+    }
+    match (author, seat_in(repo, env)?) {
+        (
+            _,
+            Seat::Unbound {
+                tool,
+                id,
+                unreadable: Some(e),
+            },
+        ) => Err(e.context(format!(
+            "cannot tell which agent {tool} session {sid} is bound to",
+            tool = tool.as_str(),
+            sid = id.as_str(),
+        ))),
+        (Some(given), Seat::Bound(bound)) if given != bound => Err(anyhow::anyhow!(
+            "--author `{given}` but this session is bound to `{bound}` — \
+             drop --author to write as `{bound}`"
+        )),
+        (Some(given), _) => Ok(given),
+        (None, Seat::Named(label) | Seat::Bound(label)) => Ok(label),
+        (None, Seat::Absent) => Err(anyhow::anyhow!(
+            "no agent session detected — pass --author <agent>, or run \
+             `clank as <agent>` inside the agent's session"
+        )),
+        (None, Seat::Unbound { tool, id, .. }) => Err(anyhow::anyhow!(
+            "no agent is bound to {tool} session {sid} in this repo — run \
+             `clank as <agent>` (inside this session) or pass --author <agent>",
+            tool = tool.as_str(),
+            sid = id.as_str(),
+        )),
+    }
 }
 
 /// A hook's identity: the agent bound to the session its stdin names.
@@ -813,6 +907,24 @@ mod tests {
             "zoe"
         );
         assert!(resolve_identity_in(dir.path(), &Stated::default()).is_err());
+    }
+
+    /// `events` acts for whichever inbox `--author` names, so its
+    /// explicit author is taken without reading the environment; only
+    /// an omitted one falls to the binding.
+    #[test]
+    fn a_taken_author_is_not_held_to_the_session() {
+        let dir = repo_binding(&[("codex", R)]);
+        let taken = |author, env: &Stated| {
+            resolve_author_in(dir.path(), author, ExplicitAuthor::Taken, env)
+                .map(|l| l.as_str().to_string())
+        };
+        let bound = Stated::saying(&[(ENV_CODEX_SESSION, R)]);
+        assert_eq!(taken(Some("zoe"), &bound).unwrap(), "zoe");
+        assert_eq!(taken(None, &bound).unwrap(), "codex");
+        let broken = Stated::saying(&[(ENV_CODEX_SESSION, "not/a/session")]);
+        assert_eq!(taken(Some("zoe"), &broken).unwrap(), "zoe");
+        assert!(taken(None, &broken).is_err());
     }
 
     fn roster(

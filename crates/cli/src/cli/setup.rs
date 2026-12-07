@@ -3033,14 +3033,14 @@ mod tests {
                 "reviewer must forbid CONTINUE while gating on a change ({tool:?})"
             );
             // The COMPLETE minimal form. Asserting only the command
-            // name and `--verdict` would let `--commit`, `--author` or
-            // `-m` fall out of the template with the suite green,
-            // leaving a reviewer to guess the invocation it is told to
-            // compose itself.
+            // name and `--verdict` would let `--commit` or `-m` fall
+            // out of the template with the suite green, leaving a
+            // reviewer to guess the invocation it is told to compose
+            // itself.
             for part in [
                 "clank feedback write --commit <sha>",
                 "--verdict continue|finished|request-changes",
-                "--author <agent> -m \"<message>\"",
+                "-m \"<message>\"",
             ] {
                 assert!(
                     reviewer.contains(part),
