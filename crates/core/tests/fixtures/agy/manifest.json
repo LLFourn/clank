@@ -1,0 +1,48 @@
+{
+  "tool": "agy",
+  "note": "Hook payloads recorded from agy 1.5.25 by the antigravity-agent-tool research (2026-12-07). Canceled, errored and subagent Stops were not recorded; the tests that use those shapes say they are synthetic.",
+  "recorded": [
+    {
+      "file": "session_start.json",
+      "hook": "SessionStart",
+      "version": "1.5.25",
+      "date": "2026-12-07",
+      "provenance": "Recorded by a hook in a scratch workspace's .agents/hooks.json that saved its stdin; agy --version printed 1.5.25. Paths under the scratch directory and the home directory are rewritten to /scratch and /home/user; nothing else is changed. agy -p 'reply with just: ok' (print mode)."
+    },
+    {
+      "file": "stop_turn_end.json",
+      "hook": "Stop",
+      "version": "1.5.25",
+      "date": "2026-12-07",
+      "provenance": "Recorded by a hook in a scratch workspace's .agents/hooks.json that saved its stdin; agy --version printed 1.5.25. Paths under the scratch directory and the home directory are rewritten to /scratch and /home/user; nothing else is changed. The same print-mode turn's Stop."
+    },
+    {
+      "file": "pre_invocation.json",
+      "hook": "PreInvocation",
+      "version": "1.5.25",
+      "date": "2026-12-07",
+      "provenance": "Recorded by a hook in a scratch workspace's .agents/hooks.json that saved its stdin; agy --version printed 1.5.25. Paths under the scratch directory and the home directory are rewritten to /scratch and /home/user; nothing else is changed. The same print-mode turn's first model call."
+    },
+    {
+      "file": "stop_background_running.json",
+      "hook": "Stop",
+      "version": "1.5.25",
+      "date": "2026-12-07",
+      "provenance": "Recorded by a hook in a scratch workspace's .agents/hooks.json that saved its stdin; agy --version printed 1.5.25. Paths under the scratch directory and the home directory are rewritten to /scratch and /home/user; nothing else is changed. Interactive agy in a pty: the turn ended after starting  as a background run_command, which was still running."
+    },
+    {
+      "file": "post_tool_use.json",
+      "hook": "PostToolUse",
+      "version": "1.5.25",
+      "date": "2026-12-07",
+      "provenance": "Recorded by a hook in a scratch workspace's .agents/hooks.json that saved its stdin; agy --version printed 1.5.25. Paths under the scratch directory and the home directory are rewritten to /scratch and /home/user; nothing else is changed. The same interactive session: the background command's PostToolUse, run when it exited while the session was idle."
+    },
+    {
+      "file": "stop_continued.json",
+      "hook": "Stop",
+      "version": "1.5.25",
+      "date": "2026-12-07",
+      "provenance": "Recorded by a hook in a scratch workspace's .agents/hooks.json that saved its stdin; agy --version printed 1.5.25. Paths under the scratch directory and the home directory are rewritten to /scratch and /home/user; nothing else is changed. Print mode with a Stop hook answering {\"decision\":\"continue\"} to the turn's first Stop: the second Stop of that turn."
+    }
+  ]
+}

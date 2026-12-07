@@ -88,7 +88,7 @@ must amend BEFORE anything else proceeds. Three ways to break it:
   <plan>` fully deletes a plan (commits + body) wherever it is in history,
   keeping every later commit; a later commit that conflicts stops it in a
   `git rebase` to resolve and `--continue`
-- roster: `clank agent add <name> [--tool claude|codex|grok|opencode] [--review
+- roster: `clank agent add <name> [--tool claude|codex|grok|opencode|agy] [--review
   commit|plan|final|gate|standby]` (by name from the global library, or `--tool`
   to define inline), `clank agent make-master <name>` (elevate an agent to
   master, demoting the current one — NOT `clank queue promote`, which

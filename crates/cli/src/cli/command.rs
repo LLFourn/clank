@@ -194,12 +194,12 @@ pub enum Command {
     /// saved template.
     #[command(after_long_help = INIT_EXAMPLES)]
     Init(crate::cli::InitArgs),
-    /// Install skills and hooks for Claude, Codex, Grok and OpenCode
+    /// Install skills and hooks: Claude, Codex, Grok, OpenCode, agy
     ///
-    /// User-scope assets in ~/.claude, ~/.codex, ~/.grok and
-    /// ~/.config/opencode: the role-split skills, Claude's and Codex's
-    /// lifecycle hooks, Grok's native hook adapter and the OpenCode
-    /// plugin. Re-run after upgrading, since a new release can add a
+    /// User-scope assets in ~/.claude, ~/.codex, ~/.grok,
+    /// ~/.config/opencode and ~/.gemini/config: the role-split skills,
+    /// Claude's and Codex's lifecycle hooks, Grok's and agy's native hook
+    /// adapters and the OpenCode plugin. Re-run after upgrading, since a new release can add a
     /// hook; `--force` refreshes edited skills.
     Setup(crate::cli::SetupArgs),
     /// Check the clank setup across repo, user, and session
@@ -307,8 +307,9 @@ pub enum Command {
     /// Reads the harness's own session id from the environment and
     /// records the binding in the agent's local config: Claude Code's
     /// CLAUDE_CODE_SESSION_ID, Codex's CODEX_THREAD_ID, Grok's
-    /// GROK_SESSION_ID, or OpenCode's OPENCODE_SESSION_ID (set by
-    /// OpenCode in its `shell` tool's shells). Agents clank launches are
+    /// GROK_SESSION_ID, OpenCode's OPENCODE_SESSION_ID (set by
+    /// OpenCode in its `shell` tool's shells), or agy's
+    /// ANTIGRAVITY_CONVERSATION_ID. Agents clank launches are
     /// already bound; this is for a session started by hand, or a fork.
     As(crate::cli::AsArgs),
     /// Manage this agent's auto-mode

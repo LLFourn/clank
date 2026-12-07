@@ -198,7 +198,7 @@ fn user_team_declared(home: &Path, name: &str) -> anyhow::Result<bool> {
 /// Write a valid empty new-shape [`RepoConfigFile`] (an empty
 /// roster). Standalone — needs no user-scope template. The repo
 /// then has a parseable config; the user adds agents via
-/// `clank agent add <label> --tool <claude|codex|grok|opencode>`, the
+/// `clank agent add <label> --tool <claude|codex|grok|opencode|agy>`, the
 /// first of which becomes master.
 ///
 /// A legacy-shaped config is replaced here: this is the "re-run `clank
@@ -217,7 +217,7 @@ fn bootstrap_empty_repo_config(repo: &Path) -> anyhow::Result<()> {
     if wrote {
         eprintln!(
             "wrote empty roster to {} — add agents with \
-             `clank agent add <label> --tool <claude|codex|grok|opencode>`; the first becomes \
+             `clank agent add <label> --tool <claude|codex|grok|opencode|agy>`; the first becomes \
              master (seed a whole team instead by declaring a `{DEFAULT_TEAM}` team, or with \
              `clank init --team <name>`)",
             repo_config::path(repo).display()
@@ -526,7 +526,7 @@ fn team_parse_error(
                     "team `{team_name}` member `{member}` in user-scope `teams` is malformed \
                      ({member_err}); a member must be a reference \
                      (`{{\"role\": \"<master|commit|gate>\", \"agent\"?: \"<library agent>\"}}`) \
-                     or a full inline definition (`{{\"tool\": \"<claude|codex|grok|opencode>\", \"role\": ...}}`)"
+                     or a full inline definition (`{{\"tool\": \"<claude|codex|grok|opencode|agy>\", \"role\": ...}}`)"
                 );
             }
         }

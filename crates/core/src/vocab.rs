@@ -236,6 +236,11 @@ pub enum Tool {
     /// as `opencode` (one word, like the binary).
     #[serde(rename = "opencode")]
     OpenCode,
+    /// Google Antigravity's CLI. Session identity is the
+    /// `ANTIGRAVITY_CONVERSATION_ID` agy exports into its hooks and its
+    /// `run_command` shells; its native Stop hook holds the turn.
+    /// Serialized as `agy`, the binary's name.
+    Agy,
 }
 
 impl Tool {
@@ -245,15 +250,22 @@ impl Tool {
             Tool::Codex => "codex",
             Tool::Grok => "grok",
             Tool::OpenCode => "opencode",
+            Tool::Agy => "agy",
         }
     }
+
+    pub const ALL: [Tool; 5] = [
+        Tool::Claude,
+        Tool::Codex,
+        Tool::Grok,
+        Tool::OpenCode,
+        Tool::Agy,
+    ];
 
     /// The inverse of [`Tool::as_str`], for the places that store a
     /// tool as the string it prints as.
     pub fn from_name(s: &str) -> Option<Self> {
-        [Tool::Claude, Tool::Codex, Tool::Grok, Tool::OpenCode]
-            .into_iter()
-            .find(|t| t.as_str() == s)
+        Tool::ALL.into_iter().find(|t| t.as_str() == s)
     }
 }
 
@@ -390,6 +402,14 @@ mod role_rename_tests {
         let back: super::Tool = serde_json::from_str("\"opencode\"").unwrap();
         assert_eq!(back, super::Tool::OpenCode);
         assert_eq!(super::Tool::OpenCode.as_str(), "opencode");
+    }
+
+    #[test]
+    fn tool_agy_serializes_as_its_binary() {
+        assert_eq!(serde_json::to_string(&super::Tool::Agy).unwrap(), "\"agy\"");
+        let back: super::Tool = serde_json::from_str("\"agy\"").unwrap();
+        assert_eq!(back, super::Tool::Agy);
+        assert_eq!(super::Tool::from_name("agy"), Some(super::Tool::Agy));
     }
 
     #[test]

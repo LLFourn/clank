@@ -31,6 +31,12 @@ pub(crate) fn candidate(tool: Tool) -> Option<Resume> {
         Tool::OpenCode => Some(Resume::Plugin),
         // Typed input cancels a running Grok turn (D-grok:418).
         Tool::Grok => None,
+        // agy 1.5.25 queues a typed line and Enter behind a running turn,
+        // and behind a parked Stop hook, cancelling neither (observed
+        // 2026-12-07 in a scratch pty). But clank reads neither agy's input
+        // nor its record, so a typed submission could never be confirmed
+        // (`pane_input::readable`).
+        Tool::Agy => None,
     }
 }
 
@@ -91,6 +97,7 @@ mod tests {
         assert_eq!(candidate(Tool::Codex), Some(Resume::TypedSubmit));
         assert_eq!(candidate(Tool::OpenCode), Some(Resume::Plugin));
         assert_eq!(candidate(Tool::Grok), None);
+        assert_eq!(candidate(Tool::Agy), None);
     }
 
     /// Every typed candidate is explained by an observation, and the

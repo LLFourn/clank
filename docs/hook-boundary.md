@@ -8,6 +8,7 @@ recovery policy, even by calling a helper in a monitor module.
 | --- | --- |
 | Claude/Codex Stop, SessionStart, PostCompact, subagent hooks | Native payload and transcript evidence; binding/bootstrap identity; monitor exchange; provider reply framing |
 | Grok lifecycle hooks | Native payload, raw continuation flag, launch/binding identity; monitor exchange; provider reply framing |
+| agy hooks | Native payload routed by its event name; binding/bootstrap identity; monitor exchange; provider reply framing |
 | Recovery hooks | Native failure evidence and delivery results; monitor-authorized retry transport |
 | Claude question hooks | Native question evidence handed to a detached `question-hook --deliver` child, which sends it to the monitor while the hook answers at once; connection to the optional question broker for remote replies |
 | OpenCode plugin | Native SDK session/events, volatile delivery guards, hook subprocess lifetime and monitor replies; no config-file access |
@@ -28,7 +29,7 @@ If attachment/reconnection or a hook deadline expires without a verdict, the
 hook emits a transport diagnostic. It neither manufactures a wake nor marks
 work delivered. Automatic progress may stop until the monitor becomes available
 and a new hook/wait runs. OpenCode can renew its wait without a model turn.
-A Claude or Codex Stop has no deadline: its wait holds until the monitor
+A Claude, Codex or agy Stop has no deadline: its wait holds until the monitor
 answers or the harness ends the hook.
 
 The `hook_is_a_messenger` integration gate covers the adapters, carrier and

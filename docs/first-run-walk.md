@@ -8,7 +8,7 @@ README's harness table may claim only what that record backs: the
 `harness_support` test (`crates/cli/tests/it/harness_support.rs`) rejects
 anything else.
 
-The walk is done once per harness: Claude Code, Codex, Grok and OpenCode.
+The walk is done once per harness: Claude Code, Codex, Grok, OpenCode and agy.
 
 ## What "clean" means
 
@@ -41,6 +41,7 @@ harness logs in afresh inside the clean root:
 | Codex | `codex login` |
 | Grok | `grok login` |
 | OpenCode | `opencode auth login` |
+| agy (Antigravity CLI) | run `agy` and complete its sign-in |
 
 Credentials never go in this repository, in the walk's repo, or in
 `harness-support.toml`. A harness that keeps its credential outside `HOME`
@@ -76,7 +77,7 @@ For each harness:
    with one empty commit. The first `agent add` initializes clank there.
    The clean `HOME` has no agent library or team, so both agents are
    defined inline with `--tool`. Substitute the harness under test
-   (`claude`, `codex`, `grok` or `opencode`) for `<harness>`:
+   (`claude`, `codex`, `grok`, `opencode` or `agy`) for `<harness>`:
 
    ```sh
    clank agent add master --tool <harness>
@@ -137,7 +138,7 @@ being released, against the same installed version the walk used, in a
 shell with no session identity:
 
 ```sh
-unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID GROK_AGENT GROK_SESSION_ID CLANK_AGENT CLANK_BOOTSTRAP_SESSION_ID
+unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID GROK_AGENT GROK_SESSION_ID ANTIGRAVITY_CONVERSATION_ID CLANK_AGENT CLANK_BOOTSTRAP_SESSION_ID
 ```
 
 Record each as a `[[harness.acceptance]]` entry: the test identity exactly as
@@ -213,6 +214,14 @@ fake clank, so they are fixture tests and never count as evidence for an
 installed version. OpenCode's `required_acceptance` is recorded as
 `unavailable`, and no OpenCode version can be claimed as tested until a
 native test exists.
+
+### agy
+
+No native acceptance test exists. The research behind the agy adapter ran
+agy by hand in scratch workspaces and recorded its hook payloads under
+`crates/core/tests/fixtures/agy/` and its behaviour in `harness-support.toml`;
+those recordings are not a walk. agy's `required_acceptance` is `unavailable`,
+and no agy version can be claimed as tested until a native test exists.
 
 ## Updating the README
 

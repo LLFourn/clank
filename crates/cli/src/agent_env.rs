@@ -27,6 +27,9 @@ pub(crate) const ENV_GROK_SESSION: &str = "GROK_SESSION_ID";
 /// runs for a session; the clank plugin blanks it everywhere else, so it
 /// is present iff the shell belongs to that exact session.
 const ENV_OPENCODE_SESSION: &str = "OPENCODE_SESSION_ID";
+/// Exported by agy 1.5.25 into its hooks and `run_command` shells, over
+/// any inherited value (observed with two sessions in one cwd).
+const ENV_AGY_SESSION: &str = clank_core::harness::agy::SESSION_ENV;
 pub(crate) const ENV_CLANK_AGENT: &str = "CLANK_AGENT";
 /// The session a RESUMED opencode launch owns, passed by
 /// `compose_launch` so the clank plugin can bootstrap its wait for
@@ -47,6 +50,7 @@ pub const SESSION_IDENTITY_VARS: &[&str] = &[
     ENV_OPENCODE_SESSION,
     ENV_GROK_MARKER,
     ENV_GROK_SESSION,
+    ENV_AGY_SESSION,
     ENV_CLANK_AGENT,
     ENV_CLANK_BOOTSTRAP_SESSION,
 ];
@@ -180,11 +184,12 @@ pub fn detect_session_from_env() -> Result<Option<(Tool, SessionId)>, EnvError> 
 }
 
 /// Each harness's own session-id variable, as `clank as` reads it.
-pub(crate) const SESSION_VARS: [(&str, Tool); 4] = [
+pub(crate) const SESSION_VARS: [(&str, Tool); 5] = [
     (ENV_CLAUDE_SESSION, Tool::Claude),
     (ENV_CODEX_SESSION, Tool::Codex),
     (ENV_GROK_SESSION, Tool::Grok),
     (ENV_OPENCODE_SESSION, Tool::OpenCode),
+    (ENV_AGY_SESSION, Tool::Agy),
 ];
 
 pub(crate) fn detect_session_in(env: &dyn Ambient) -> Result<Option<(Tool, SessionId)>, EnvError> {
@@ -284,6 +289,7 @@ fn parse_session_id(raw: &str, tool: Tool) -> Result<SessionId, EnvError> {
             Tool::Codex => ENV_CODEX_SESSION,
             Tool::Grok => ENV_GROK_SESSION,
             Tool::OpenCode => ENV_OPENCODE_SESSION,
+            Tool::Agy => ENV_AGY_SESSION,
         },
         value: raw.to_string(),
         reason: e.to_string(),
@@ -367,7 +373,7 @@ pub(crate) fn resolve_identity_in(repo: &Path, env: &dyn Ambient) -> anyhow::Res
 fn no_session() -> anyhow::Error {
     anyhow::anyhow!(
         "no session detected — pass --author <label>, set CLANK_AGENT, \
-         or run inside claude/codex/grok/opencode"
+         or run inside claude/codex/grok/opencode/agy"
     )
 }
 
@@ -722,6 +728,43 @@ mod tests {
                 who
             );
         }
+    }
+
+    /// agy 1.5.25 gave two conversations started in one cwd, each under
+    /// a stale inherited `ANTIGRAVITY_CONVERSATION_ID`, their own ids in
+    /// their shells. Each resolves to its own binding from that variable,
+    /// whatever `CLANK_AGENT` the pane inherited, and an agy id beside
+    /// another harness's is the usual leak error.
+    #[test]
+    fn two_agy_conversations_in_one_cwd_are_each_their_own_agent() {
+        let dir = repo_binding(&[]);
+        let a = "c2af3c87-88d6-4a22-8aad-8e9c48226337";
+        let b = "dda4825c-730d-4243-820f-af56da8cd175";
+        for (label, sid) in [("sky", a), ("sea", b)] {
+            crate::agent_store::bind_session_to_agent(
+                dir.path(),
+                &AgentLabel::parse(label).unwrap(),
+                Tool::Agy,
+                &SessionId::parse(sid).unwrap(),
+            )
+            .unwrap();
+        }
+        for (sid, who) in [(a, "sky"), (b, "sea")] {
+            let env = Stated::saying(&[(ENV_CLANK_AGENT, "sky"), (ENV_AGY_SESSION, sid)])
+                .at(dir.path(), dir.path());
+            assert_eq!(
+                detect_session_in(&env)
+                    .unwrap()
+                    .map(|(t, id)| (t, id.as_str().to_string())),
+                Some((Tool::Agy, sid.to_string()))
+            );
+            assert_eq!(resolve_identity_in(dir.path(), &env).unwrap().as_str(), who);
+        }
+        let leaked = Stated::saying(&[(ENV_AGY_SESSION, a), (ENV_CODEX_SESSION, R)]);
+        assert!(matches!(
+            detect_session_in(&leaked),
+            Err(EnvError::ConflictingSessions { .. })
+        ));
     }
 
     /// An unbound session is nobody, whatever it inherited, until

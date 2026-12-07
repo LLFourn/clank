@@ -68,6 +68,11 @@ fn write_transcript(home: &std::path::Path, tool: clank_core::vocab::Tool, id: &
             std::fs::create_dir_all(home.join(".grok/sessions/fixture").join(id)).unwrap();
         }
         Tool::OpenCode => {}
+        Tool::Agy => {
+            let d = home.join(".gemini/antigravity-cli/conversations");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(format!("{id}.db")), "").unwrap();
+        }
     }
 }
 

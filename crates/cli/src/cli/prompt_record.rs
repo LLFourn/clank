@@ -253,7 +253,7 @@ pub(crate) fn input(tool: Tool, line: &str) -> Option<String> {
             }
             v.pointer("/payload/message")?.as_str()?.to_string()
         }
-        Tool::Grok | Tool::OpenCode => return None,
+        Tool::Grok | Tool::OpenCode | Tool::Agy => return None,
     };
     (!text.starts_with("<task-notification>")).then_some(text)
 }

@@ -260,6 +260,8 @@ impl RecordReader {
             Tool::Claude => claude(&v, self.current.as_deref()),
             Tool::Grok => grok(&v),
             Tool::OpenCode => observed(&v, &self.session),
+            // No reader for agy's record: its turns stay unknown.
+            Tool::Agy => None,
         }?;
         match &fact {
             Fact::Started { id, .. } => {
@@ -3051,7 +3053,7 @@ fn stop_reported(w: &mut Watched) -> Option<Stop> {
             .and_then(|turn| match w.tool {
                 Tool::Claude => crate::cli::wake_repeat::claude_boundary(&r.path),
                 Tool::Codex => crate::cli::wake_repeat::codex_boundary(&r.path, turn),
-                Tool::Grok | Tool::OpenCode => None,
+                Tool::Grok | Tool::OpenCode | Tool::Agy => None,
             })
             .is_some_and(|b| Some(b.turn.as_str()) == named && b.position == position)
             .then_some(Stop::Reported),

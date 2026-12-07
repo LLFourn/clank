@@ -37,9 +37,9 @@ pub async fn run(args: AsArgs) -> anyhow::Result<()> {
     let (tool, session_id) = detect_session_from_env()?.ok_or_else(|| {
         anyhow::anyhow!(
             "no session detected in env (CLAUDE_CODE_SESSION_ID / \
-             CODEX_THREAD_ID / OPENCODE_SESSION_ID not set). `clank as` \
-             must be run from inside a claude, codex, grok, or opencode \
-             session."
+             CODEX_THREAD_ID / OPENCODE_SESSION_ID / \
+             ANTIGRAVITY_CONVERSATION_ID not set). `clank as` must be run \
+             from inside a claude, codex, grok, opencode or agy session."
         )
     })?;
     run_with(&repo, &label, tool, &session_id, &mut Live)

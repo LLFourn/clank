@@ -27,7 +27,7 @@
 <ul>
   <li>macOS or Linux, on arm64 or x86_64, for the prebuilt binaries; otherwise git and a Rust toolchain, to build clank.</li>
   <li><a href="https://zellij.dev">zellij</a>, the terminal workspace <code>clank open</code> lays the team out in.</li>
-  <li>At least one agent CLI: Claude Code, Codex CLI, Grok CLI or opencode. Two different ones make a better team, because each reviews the other.</li>
+  <li>At least one agent CLI: Claude Code, Codex CLI, Grok CLI, opencode or Google’s Antigravity CLI (<code>agy</code>). Two different ones make a better team, because each reviews the other.</li>
 </ul>
 
 <h2 id="install">Install</h2>
@@ -48,6 +48,7 @@ clank doctor</code></pre>
   <li>the role skills <code>clank-master</code>, <code>clank-reviewer</code> and <code>clank-standby</code>, plus <code>clank-github</code>, for each tool;</li>
   <li>clank’s Stop and SessionStart hooks, merged into Claude Code’s <code>settings.json</code> and Codex’s <code>hooks.json</code>, plus, for Claude Code, a PostCompact hook and the hooks that track its questions to you;</li>
   <li>Grok’s native hooks, in <code>~/.grok/hooks/clank.json</code>;</li>
+  <li>agy’s hook named <code>clank</code>, merged into <code>~/.gemini/config/hooks.json</code>;</li>
   <li>the opencode plugin, which carries its work loop.</li>
 </ul>
 <p>The hooks are how an agent gets woken, and the skills are how it learns its job. Run <code>clank setup</code> again after every upgrade, because a release can add a hook. The PostCompact hook is one: when Claude Code compacts an idle session, it ends the wait the Stop hook was holding, and the hook arms it again. Without it, the agent hears about new work only when clank nudges it. <code>clank setup --dry-run</code> shows what would change first, and <code>clank setup --force</code> overwrites skill files you have edited.</p>

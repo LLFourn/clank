@@ -48,7 +48,7 @@ acceptance = []
 version = "2.1.223"
 readme = "2.1.223 or later for the async loop; older versions get the legacy loop"
 file = "crates/cli/src/cli/setup.rs"
-line = 1713
+line = 1742
 
 [[harness.behaviour]]
 capability = "stop"
@@ -212,7 +212,7 @@ acceptance = []
 version = "2"
 readme = "2.x"
 file = "crates/cli/src/cli/setup.rs"
-line = 409
+line = 431
 
 [[harness.behaviour]]
 capability = "stop"
@@ -253,3 +253,56 @@ status = "policy"
 version = "n/a"
 evidence = "clank's plugin installs no SessionStart; clank commits no receipt for one."
 uncertain = "Nothing about OpenCode: clank does not use it."
+
+[[harness]]
+name = "agy (Antigravity CLI)"
+required_acceptance = "unavailable"
+walks = []
+acceptance = []
+
+[harness.source_floor]
+version = "none"
+readme = "no version check"
+
+[[harness.behaviour]]
+capability = "stop"
+value = "blocking"
+status = "observed"
+version = "1.5.25"
+conditions = "Interactive agy in its own pty in a scratch workspace whose .agents/hooks.json Stop hook slept 40s under a `timeout` of 2147483 (2026-12-07). The turn had started `sleep 15` as a background run_command. While the hook ran the TUI showed Loading; the command's exit (its PostToolUse hook ran at once) and a line typed and submitted during the hook reached the model only after the hook answered `{}`. A second run pressed Esc during the hook: the hook was killed, no signal trap of it ran, and agy returned to its prompt."
+evidence = "agy 1.5.25's embedded hook documentation (\"Hooks run synchronously and block the agent loop\"). In print mode a Stop hook answering `{\"decision\":\"continue\",\"reason\":…}` re-entered the loop with the reason, four times in a row; the payloads are crates/core/tests/fixtures/agy/."
+uncertain = "One version on one machine. A person's Esc kills a parked hook, which clank reads as a failed emit, not a delivery. Whether agy bounds consecutive continuations (MAX_FORCED_INVOCATIONS in its documentation) was not reached."
+
+[[harness.behaviour]]
+capability = "deadline"
+value = "harness_ends"
+status = "policy"
+version = "n/a"
+evidence = "clank sets no deadline of its own on an agy Stop: the hook holds its wait until agy ends it, under the ceiling setup writes (HOOK_TIMEOUT_SECS). agy 1.5.25 accepted that ceiling and held a hook past its documented 30s default."
+uncertain = "Whether agy honours the whole 24.9-day ceiling was not run: this is clank's choice."
+
+[[harness.behaviour]]
+capability = "lists_background_tasks"
+value = "false"
+status = "observed"
+version = "1.5.25"
+conditions = "Stops recorded by a hook while a background run_command ran and after nothing ran (crates/core/tests/fixtures/agy/stop_background_running.json and stop_turn_end.json, 2026-12-07)."
+evidence = "The Stop carries `fullyIdle`, false while the background command ran: a boolean, naming no task. The embedded documentation describes no listing."
+uncertain = "How subagents or browser tasks affect `fullyIdle` was not recorded."
+
+[[harness.behaviour]]
+capability = "reports_background_completion"
+value = "false"
+status = "observed"
+version = "1.5.25"
+conditions = "Interactive agy in its own pty, 2026-12-07. Parked: a Stop hook slept 40s after a turn that started `sleep 15` in the background; the command exited during the hook and no model call followed until the hook answered, after which agy injected a system message about the exit and ran the model. Idle: with a Stop hook answering at once, the same kind of exit ran the model with that system message within seconds."
+evidence = "The SYSTEM_MESSAGE steps in those conversations' transcripts and the recording hooks' timestamps."
+uncertain = "clank parks the Stop, where agy waits, so clank sends its own run-ended notice; agy then also reports the exit once the hook answers, costing at most one extra turn. A background exit during an active turn was not isolated."
+
+[[harness.behaviour]]
+capability = "session_start_reaches_model"
+value = "false"
+status = "policy"
+version = "n/a"
+evidence = "clank commits no receipt for what an agy SessionStart surfaces. agy 1.5.25's documentation gives SessionStart an `injectSteps` system message, which clank's answer uses."
+uncertain = "Whether agy puts that message before the model was not recorded."

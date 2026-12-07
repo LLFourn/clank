@@ -34,7 +34,7 @@
 <p>The monitor is not a service. Nobody installs, starts or configures it, and it keeps nothing durable of its own. Plans, the roster, verdicts and the event inbox are files, so a monitor that goes away loses nothing that the next one cannot rebuild.</p>
 
 <h2 id="messenger">The stop hook is a messenger</h2>
-<p>When an agent ends a turn, its tool runs clank’s hook: the Stop hook for Claude Code, Codex and Grok, and the plugin for opencode. The hook decides nothing. It carries evidence to the monitor in one report on its <code>clank wait</code> connection: which background tasks are running, where this stop sits in the agent’s own transcript, and the session it belongs to. The monitor answers with a verdict. The hook renders that verdict in the form its tool understands, then writes back whether delivery succeeded.</p>
+<p>When an agent ends a turn, its tool runs clank’s hook: the Stop hook for Claude Code, Codex, Grok and agy, and the plugin for opencode. The hook decides nothing. It carries evidence to the monitor in one report on its <code>clank wait</code> connection: which background tasks are running, where this stop sits in the agent’s own transcript, and the session it belongs to. The monitor answers with a verdict. The hook renders that verdict in the form its tool understands, then writes back whether delivery succeeded.</p>
 <p>Keeping the decision in one place is the point. When the hook and the monitor each decided about the same agent, linked by files one wrote and the other inferred from, the monitor could read a correctly waiting agent as idle and type a recovery prompt into it. Now there is one decider, and each tool’s hook only frames its answer.</p>
 
 <h2 id="turn-end">The turn-end decision</h2>

@@ -37,7 +37,7 @@ fn prompt(tool: Tool) -> Option<char> {
     match tool {
         Tool::Claude => Some('❯'),
         Tool::Codex => Some('›'),
-        Tool::Grok | Tool::OpenCode => None,
+        Tool::Grok | Tool::OpenCode | Tool::Agy => None,
     }
 }
 
@@ -58,7 +58,7 @@ fn placeholder(tool: Tool, text: &str) -> bool {
             "Use /skills to list available skills",
         ]
         .contains(&text),
-        Tool::Grok | Tool::OpenCode => false,
+        Tool::Grok | Tool::OpenCode | Tool::Agy => false,
     }
 }
 

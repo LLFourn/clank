@@ -93,6 +93,10 @@ pub(crate) enum SeedSource {
     /// A binding existed, but its transcript is gone. Carries the dead
     /// id so the caller can see which session was abandoned.
     FreshStale { dead: String },
+    /// A binding existed, but its tool cannot fork a session: agy 1.5.25
+    /// only resumes a conversation in place, and resuming it from the fork
+    /// would put two processes on one conversation. Carries the source id.
+    FreshUnforkable { source: String },
     /// `--fresh`: the operator asked for a clean start, so the
     /// binding was not consulted. Distinct from the other two because
     /// nothing is WRONG here — a warning about a missing or dead
@@ -121,6 +125,9 @@ pub(crate) fn classify_binding(
     }
     match bound {
         None => (None, SeedSource::FreshNoBinding),
+        Some(sid) if tool == clank_core::vocab::Tool::Agy => {
+            (None, SeedSource::FreshUnforkable { source: sid })
+        }
         Some(sid) => {
             // Grok preparation owns the authoritative lookup using the launch
             // profile's GROK_HOME/HOME. The generic ~/.grok probe here could
@@ -163,6 +170,13 @@ pub(crate) fn summarize_seeds(members: &[(String, SeedSource)], source: &Path) -
             _ => None,
         })
         .collect();
+    let unforkable: Vec<String> = members
+        .iter()
+        .filter_map(|(l, s)| match s {
+            SeedSource::FreshUnforkable { source } => Some(format!("{l} ({source})")),
+            _ => None,
+        })
+        .collect();
     let mut warnings = Vec::new();
     if !no_binding.is_empty() {
         warnings.push(format!(
@@ -176,6 +190,13 @@ pub(crate) fn summarize_seeds(members: &[(String, SeedSource)], source: &Path) -
             "warning: bound session no longer exists for: {} — fresh session(s) will be created \
              on launch",
             stale.join(", ")
+        ));
+    }
+    if !unforkable.is_empty() {
+        warnings.push(format!(
+            "warning: agy cannot fork a conversation for: {} — fresh session(s) will be created \
+             on launch",
+            unforkable.join(", ")
         ));
     }
     let to_fork = members
@@ -1650,6 +1671,26 @@ detached
         );
         assert_eq!(from_session, None);
         assert_eq!(kind, SeedSource::FreshNoBinding);
+    }
+
+    /// agy resumes a conversation only in place, so a fork of a bound agy
+    /// agent starts fresh and says why, naming the conversation it left.
+    #[test]
+    fn a_bound_agy_agent_forks_fresh_and_is_warned_about() {
+        let sid = "432e3230-0fe6-4203-8cbf-f9863b53e417";
+        let (from_session, kind) =
+            classify_binding(clank_core::vocab::Tool::Agy, Some(sid.into()), None, false);
+        assert_eq!(from_session, None);
+        assert_eq!(kind, SeedSource::FreshUnforkable { source: sid.into() });
+        let report = summarize_seeds(&[("agy".to_string(), kind)], Path::new("/src"));
+        assert_eq!(report.to_fork, 0);
+        assert_eq!(
+            report.warnings,
+            [format!(
+                "warning: agy cannot fork a conversation for: agy ({sid}) — fresh session(s) \
+                 will be created on launch"
+            )]
+        );
     }
 
     #[test]

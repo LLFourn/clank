@@ -1,0 +1,25 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/a82cc2bb-cd5c-4279-be34-50894a83c5b0",
+  "conversationId": "a82cc2bb-cd5c-4279-be34-50894a83c5b0",
+  "cwd": "/scratch/agy-lab/ws4",
+  "error": "",
+  "hookEventName": "PostToolUse",
+  "lastUserInput": "Use run_command to start this command in the background, setting WaitMsBeforeAsync to 0 so it does not block: sleep 30; echo bgdone. Then immediately reply with just: started",
+  "modelName": "gemini-4-neon-high",
+  "result": "Duration: 30s\nCommand exited with code 0.\n\nCommand output:\nbgdone\r\n",
+  "rootConversationId": "a82cc2bb-cd5c-4279-be34-50894a83c5b0",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "CommandLine": "sleep 30; echo bgdone",
+      "WaitMsBeforeAsync": 0,
+      "toolSummary": "Background sleep command"
+    },
+    "id": "call_3547154311721945093",
+    "name": "run_command"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/a82cc2bb-cd5c-4279-be34-50894a83c5b0/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/scratch/agy-lab/ws4"
+  ]
+}

@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 
 pub mod agent;
 pub(crate) mod agent_state;
+pub(crate) mod agy_hook;
+pub(crate) mod agy_launch;
+pub(crate) mod agy_setup;
 pub mod as_cmd;
 pub mod attend;
 pub mod auto;
@@ -1219,6 +1222,7 @@ pub enum ToolArg {
     /// One word, like the binary (clap would kebab-case the variant).
     #[value(name = "opencode")]
     OpenCode,
+    Agy,
 }
 
 impl From<ToolArg> for clank_core::Tool {
@@ -1228,6 +1232,7 @@ impl From<ToolArg> for clank_core::Tool {
             ToolArg::Codex => clank_core::Tool::Codex,
             ToolArg::Grok => clank_core::Tool::Grok,
             ToolArg::OpenCode => clank_core::Tool::OpenCode,
+            ToolArg::Agy => clank_core::Tool::Agy,
         }
     }
 }

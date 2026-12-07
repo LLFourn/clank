@@ -915,6 +915,19 @@ fn a_codex_run_ending_wakes_its_parked_agent_once() {
     assert_eq!(again, Verdict::Park, "told once");
 }
 
+/// agy holds a background command's end until its parked Stop answers
+/// (1.5.25, observed), so a run ending under the park is clank's to tell.
+#[test]
+fn an_agy_run_ending_wakes_its_parked_agent() {
+    let s = session();
+    let mut st = SessionState::new(s.clone());
+    st.step(run("test run", 7001), &facts(T0, &s, &[]));
+    assert_eq!(verdict(st.step(stop(), &facts(T0, &s, &[]))), Verdict::Park);
+    assert!(st.end_gone_runs(&DEAD, Tool::Agy));
+    let v = verdict(st.step(parked(), &facts(T0 + MINUTE, &s, &[])));
+    assert_eq!(run_ended(&v), ["test run"], "{v:?}");
+}
+
 /// A run that goes while the agent is working, or before its Stop
 /// registers, is told at that Stop rather than lost.
 #[test]
