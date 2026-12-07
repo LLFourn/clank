@@ -1,0 +1,278 @@
+//! Google Antigravity's CLI (`agy`). Its hooks are native: one `hooks.json`
+//! entry per event, a camelCase payload naming the `conversationId` on
+//! stdin, and JSON on stdout. Its Stop hook runs synchronously and holds
+//! the agent loop until it answers; `{"decision":"continue","reason":…}`
+//! re-enters the loop with the reason injected as a system message.
+//!
+//! What clank reads of a payload is only what [`Event`] names: the
+//! conversation, its root, the cwd, and on a Stop why the loop ended and
+//! whether a Stop hook already continued it. `fullyIdle` is a boolean, not
+//! a listing of tasks, and is never read as one.
+
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+use super::{Adapter, Answer, Behaviour, Deadline, Protocol, SessionStart, Stop, Stream};
+use crate::hook_io::{HOOK_OK_EXIT, HookInput, HookOutcome};
+use crate::ids::SessionId;
+use crate::vocab::Tool;
+
+pub static ADAPTER: Adapter = Adapter {
+    tool: Tool::Agy,
+    name: "agy (Antigravity CLI)",
+    protocol: Protocol::AgyNative,
+    session_env: SESSION_ENV,
+    // The payload names a `transcriptPath`, but clank has no reader for
+    // agy's transcript, so it records none: status and recovery treat the
+    // agent's record as unknown rather than misread it.
+    start_sends_transcript: false,
+    behaviour: Behaviour {
+        stop: Stop::Blocking,
+        deadline: Deadline::HarnessEnds,
+        lists_background_tasks: false,
+        reports_background_completion: false,
+        session_start_reaches_model: false,
+    },
+    recorded: include_str!("../../tests/fixtures/agy/manifest.json"),
+    answer,
+    classify: None,
+};
+
+/// Exported by agy 1.5.25 into every hook and every `run_command` shell of
+/// a conversation, replacing an inherited value.
+pub const SESSION_ENV: &str = "ANTIGRAVITY_CONVERSATION_ID";
+
+/// The Stop reason of a turn the model ended by answering. Every other
+/// reason (`USER_CANCELED`, `ERROR`, `MAX_INVOCATIONS`, …) is a loop the
+/// person or the harness cut short.
+const TURN_ENDED: &str = "NO_TOOL_CALL";
+
+fn answer(outcome: &HookOutcome) -> Answer {
+    match outcome {
+        HookOutcome::Continue { reason } => {
+            Answer::said(Stream::Stdout, decision(reason), HOOK_OK_EXIT, true)
+        }
+        _ => Answer::unrenewable(),
+    }
+}
+
+/// A Stop held open with `reason`, which agy injects before the loop runs
+/// again.
+pub fn decision(reason: &str) -> String {
+    serde_json::json!({
+        "decision": "continue",
+        "reason": reason,
+    })
+    .to_string()
+}
+
+/// A SessionStart's answer: `context` injected as a system message.
+pub fn session_start_answer(context: &str) -> String {
+    serde_json::json!({
+        "injectSteps": [{"systemMessage": {"systemMessage": context}}],
+    })
+    .to_string()
+}
+
+/// One native hook event.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    pub hook_event_name: String,
+    pub conversation_id: SessionId,
+    /// The conversation a subagent's belongs to; the conversation itself
+    /// for the agent's own events.
+    #[serde(default)]
+    pub root_conversation_id: Option<String>,
+    pub cwd: PathBuf,
+    #[serde(default)]
+    pub termination_reason: Option<String>,
+    /// How many times a Stop hook has continued this turn already.
+    #[serde(default)]
+    pub execution_num: u64,
+    #[serde(default)]
+    pub continuation_active: bool,
+}
+
+/// What a native event means to clank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// An event of a conversation other than its root's: a subagent's,
+    /// which clank leaves alone.
+    Subagent,
+    SessionStart,
+    /// The agent's own Stop of a turn the model ended.
+    TurnEnd,
+    Other,
+}
+
+impl Event {
+    pub fn kind(&self) -> Kind {
+        if self
+            .root_conversation_id
+            .as_deref()
+            .is_some_and(|root| root != self.conversation_id.as_str())
+        {
+            return Kind::Subagent;
+        }
+        match self.hook_event_name.as_str() {
+            "SessionStart" => Kind::SessionStart,
+            "Stop" if self.termination_reason.as_deref() == Some(TURN_ENDED) => Kind::TurnEnd,
+            _ => Kind::Other,
+        }
+    }
+
+    /// Whether a Stop hook already continued this turn. agy 1.5.25 left
+    /// `continuationActive` false on every Stop after a continuation and
+    /// counted them in `executionNum` instead, so either one says so.
+    pub fn continued(&self) -> bool {
+        self.continuation_active || self.execution_num > 0
+    }
+
+    /// The Stop as clank's common hook input. agy sends no task listing
+    /// and clank reads no agy transcript, so both are absent, never empty.
+    pub fn stop_input(&self) -> HookInput {
+        HookInput {
+            session_id: self.conversation_id.clone(),
+            cwd: self.cwd.to_string_lossy().into_owned(),
+            transcript_path: None,
+            stop_hook_active: self.continued(),
+            last_assistant_message: None,
+            turn_id: None,
+            background_tasks: None,
+            agent_id: None,
+        }
+    }
+
+    pub fn session_start(&self) -> SessionStart {
+        SessionStart {
+            session_id: self.conversation_id.as_str().to_string(),
+            cwd: self.cwd.to_string_lossy().into_owned(),
+            source: None,
+            transcript_path: None,
+        }
+    }
+}
+
+pub fn parse(raw: &[u8]) -> Result<Event, String> {
+    serde_json::from_slice(raw).map_err(|e| format!("hook: parsing agy hook JSON: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::fixtures::recorded;
+    use crate::turn_policy::TaskSnapshot;
+
+    fn event(file: &str) -> Event {
+        parse(recorded("agy", file).as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_recorded_session_start_names_its_conversation() {
+        let start = event("session_start.json");
+        assert_eq!(start.kind(), Kind::SessionStart);
+        let start = start.session_start();
+        assert_eq!(start.session_id, "795158a8-a08a-4892-8567-a20f154479c0");
+        assert_eq!(start.cwd, "/scratch/agy-lab/ws");
+        assert_eq!(start.transcript_path, None);
+    }
+
+    #[test]
+    fn a_recorded_turn_end_is_a_stop_no_hook_has_continued() {
+        let stop = event("stop_turn_end.json");
+        assert_eq!(stop.kind(), Kind::TurnEnd);
+        let input = stop.stop_input();
+        assert_eq!(
+            input.session_id.as_str(),
+            "795158a8-a08a-4892-8567-a20f154479c0"
+        );
+        assert!(!input.stop_hook_active);
+        assert_eq!(TaskSnapshot::of(&input), TaskSnapshot::Unavailable);
+    }
+
+    /// `fullyIdle: false` says background work runs, and names none of it:
+    /// the Stop is still no listing.
+    #[test]
+    fn a_recorded_stop_with_work_running_lists_nothing() {
+        let stop = event("stop_background_running.json");
+        assert_eq!(stop.kind(), Kind::TurnEnd);
+        assert_eq!(
+            TaskSnapshot::of(&stop.stop_input()),
+            TaskSnapshot::Unavailable
+        );
+    }
+
+    /// Recorded after a Stop hook answered `continue`: agy left
+    /// `continuationActive` false and counted the continuation.
+    #[test]
+    fn a_recorded_continued_stop_reads_as_continued() {
+        let stop = event("stop_continued.json");
+        assert!(!stop.continuation_active);
+        assert_eq!(stop.execution_num, 1);
+        assert!(stop.continued());
+        assert!(stop.stop_input().stop_hook_active);
+    }
+
+    /// The other hooks agy runs are nothing clank acts on.
+    #[test]
+    fn recorded_tool_and_invocation_events_are_other() {
+        for file in ["pre_invocation.json", "post_tool_use.json"] {
+            assert_eq!(event(file).kind(), Kind::Other, "{file}");
+        }
+    }
+
+    /// Synthetic: no canceled Stop has been recorded. The reasons are the
+    /// ones agy 1.5.25's embedded hook documentation lists.
+    #[test]
+    fn a_stop_the_model_did_not_end_is_no_turn_end() {
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&recorded("agy", "stop_turn_end.json")).unwrap();
+        for reason in ["USER_CANCELED", "ERROR", "MAX_INVOCATIONS"] {
+            raw["terminationReason"] = reason.into();
+            assert_eq!(
+                parse(raw.to_string().as_bytes()).unwrap().kind(),
+                Kind::Other,
+                "{reason}"
+            );
+        }
+    }
+
+    /// Synthetic: no subagent's hook has been recorded. A conversation
+    /// that is not its own root is not the agent's.
+    #[test]
+    fn an_event_of_another_root_is_a_subagent_s() {
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&recorded("agy", "stop_turn_end.json")).unwrap();
+        raw["rootConversationId"] = "11111111-1111-4111-8111-111111111111".into();
+        assert_eq!(
+            parse(raw.to_string().as_bytes()).unwrap().kind(),
+            Kind::Subagent
+        );
+    }
+
+    #[test]
+    fn a_continuation_holds_the_stop_open_on_stdout() {
+        assert_eq!(
+            ADAPTER.answer(&HookOutcome::Continue {
+                reason: "arm".into()
+            }),
+            Answer::said(
+                Stream::Stdout,
+                r#"{"decision":"continue","reason":"arm"}"#,
+                HOOK_OK_EXIT,
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn a_session_start_answer_injects_a_system_message() {
+        let v: serde_json::Value = serde_json::from_str(&session_start_answer("work")).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"injectSteps": [{"systemMessage": {"systemMessage": "work"}}]})
+        );
+    }
+}

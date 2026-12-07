@@ -46,6 +46,10 @@ const PINS: &[(u32, &str)] = &[
         25,
         "547dd6eccf30d864bb65cfb4e89ae03e4e0bc6211406fb397496833bbbce3244",
     ),
+    (
+        26,
+        "c4012f99fab256ce79a70638bd9c926aeea0cc915dbf8e92c6e802be1508afea",
+    ),
 ];
 
 fn session() -> SessionId {
@@ -720,13 +724,20 @@ fn watch_storages() -> Vec<WatchStorage> {
 }
 
 fn tools() -> Vec<Tool> {
-    let samples = vec![Tool::Claude, Tool::Codex, Tool::Grok, Tool::OpenCode];
+    let samples = vec![
+        Tool::Claude,
+        Tool::Codex,
+        Tool::Grok,
+        Tool::OpenCode,
+        Tool::Agy,
+    ];
     for s in &samples {
         match s {
             Tool::Claude => {}
             Tool::Codex => {}
             Tool::Grok => {}
             Tool::OpenCode => {}
+            Tool::Agy => {}
         }
     }
     samples

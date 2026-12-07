@@ -978,13 +978,13 @@ mod tests {
         }
     }
 
-    /// The screen each tool shows with an empty, ordinary input. Grok and
-    /// OpenCode have no readable input, so theirs is never consulted.
+    /// The screen each tool shows with an empty, ordinary input. Grok,
+    /// OpenCode and agy have no readable input, so theirs is never consulted.
     fn idle(tool: Tool) -> Option<String> {
         match tool {
             Tool::Claude => Some(claude(&["❯ "])),
             Tool::Codex => Some(codex(&["› "])),
-            Tool::Grok | Tool::OpenCode => None,
+            Tool::Grok | Tool::OpenCode | Tool::Agy => None,
         }
     }
 

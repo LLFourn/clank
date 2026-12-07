@@ -133,14 +133,15 @@ holds this table to it.
 | Codex | no version check | not yet tested |
 | Grok | 1.x, at least 1.0.46, advertising the native Stop decision gate | not yet tested |
 | OpenCode | 2.x | not yet tested |
+| agy (Antigravity CLI) | no version check | not yet tested |
 
 The legacy loop is described in [How agents stay awake](#how-agents-stay-awake).
-OpenCode has no native acceptance test yet, so no OpenCode version can
-count as tested. clank also needs zellij's `zellij action override-layout`,
+OpenCode and agy have no native acceptance test yet, so no version of either
+can count as tested. clank also needs zellij's `zellij action override-layout`,
 which 0.45 lacks; `clank doctor` checks for it.
 
 Then wire it into your agents (Claude Code, Codex CLI, Grok CLI,
-opencode — any or all):
+opencode, Google's Antigravity CLI `agy` — any or all):
 
 ```sh
 clank setup
@@ -149,7 +150,7 @@ clank doctor      # verify
 
 `setup` installs the role-split skills (`clank-master`,
 `clank-reviewer`, `clank-standby`, plus `clank-github`) into `~/.claude/`,
-`~/.codex/`, `~/.grok/`, and `~/.config/opencode/` (or `$CLAUDE_CONFIG_DIR`,
+`~/.codex/`, `~/.grok/`, `~/.config/opencode/` and `~/.gemini/config/` (or `$CLAUDE_CONFIG_DIR`,
 `$CODEX_HOME`, `$GROK_HOME`, `$OPENCODE_CONFIG_DIR` when set), a `/clank`
 slash command for claude, the clank opencode plugin
 (`~/.config/opencode/plugin/clank.js` — session binding + work loop),
@@ -164,6 +165,9 @@ entries and keeping yours. Codex also gets a `clank` allow rule in
 binds the session, Stop requests one ordinary background wait, and SessionEnd
 releases that session's binding. Setup removes the retired Clank-owned tool hooks
 while preserving unrelated user hooks.
+agy gets a hook named `clank` in its user-wide `~/.gemini/config/hooks.json`
+(SessionStart binds the conversation, Stop holds the turn like Codex's);
+setup replaces only that named hook and keeps every other one.
 For a custom Grok launch profile, use
 `clank setup --grok-agent <label> --repo <repo>` to install its hooks and
 skills in that profile's home. Setup probes the selected executable once;
@@ -318,9 +322,9 @@ commands) goes to the one live pane with that name in the repo's
 workspace, as the tool the roster gives the agent. No such pane, two of
 them, or a pane whose name could be read as two agents means nothing is
 typed; once recovery's nudge has met that, `clank status` says which. Whether the tool may be typed into
-unattended is decided by the tool alone: Claude and Codex are, Grok never
-is, and OpenCode is resumed through its plugin. `clank nudge` types into
-all four.
+unattended is decided by the tool alone: Claude and Codex are, Grok and agy
+never are, and OpenCode is resumed through its plugin. `clank nudge` types
+into all five.
 
 The TUI learns that an agent's pane exited at its next listing of the
 panes: when you open the agents panel or an agent's page, when an
@@ -373,7 +377,12 @@ launches `opencode --session <child>`. Preparation uses the profile's
 executable and `launch.env` in the fork; a profile selecting a server
 (`--server`, `--standalone`) is refused, since `opencode api` would fork in
 another store. A forked OpenCode agent with no source session starts fresh
-and is asked to bind itself. Nothing to type.
+and is asked to bind itself. agy's SessionStart runs at a new conversation's
+first prompt, so clank launches it with one (`-i`), trusts the workspace for
+that session only (`--settings '{"trustedWorkspaces":[…]}'`), and resumes it
+with `--conversation <id>`. agy cannot fork a conversation, so a forked agy
+agent starts fresh, with a warning naming the conversation it left. Nothing
+to type.
 Only a session you started yourself needs `clank as <label>`. Inside the
 repo's workspace, `clank as` also renames its own pane to the label and
 the repo, so clank can find it. It refuses, before binding anything, when another
@@ -651,7 +660,7 @@ Run `clank <cmd> --help` for details; the skills carry the depth.
 | Command | What it does |
 |---|---|
 | `init` | Scaffold `.clank/` (+ `--team <name>` to seed a roster) |
-| `setup` | Install skills, hooks + the opencode plugin into `~/.claude`, `~/.codex`, `~/.grok`, `~/.config/opencode` |
+| `setup` | Install skills, hooks + the opencode plugin into `~/.claude`, `~/.codex`, `~/.grok`, `~/.config/opencode`, `~/.gemini/config` |
 | `doctor` | Diagnose repo / user / session setup; exits 1 on FAIL |
 | `as` | Bind this agent session to a roster label |
 | `auto` | Per-agent auto-mode: `on` / `off` / `status` |
@@ -719,7 +728,7 @@ Three levels, for three situations:
   Codex it types the way every automatic writer does: it types only into an
   empty input, presses Enter once, and calls the message delivered only
   when the agent's own transcript records it (the binding is read only to
-  find that transcript). Grok and OpenCode, whose input cannot be read, get
+  find that transcript). Grok, OpenCode and agy, whose input cannot be read, get
   the interrupt key, the message and Enter unread. Nothing waits to be
   acknowledged, but each attempt and its outcome (`submitted`, refused, or
   indeterminate) is kept in the agent's nudge history.
@@ -864,15 +873,15 @@ with the command; the outcome is then `delivered` or `unconfirmed`, never
 retried.
 
 **Tools.** Claude Code only. Codex has a shell mode but no verified
-rendering of it, and Grok and OpenCode have shell modes but no readable
-input line; all three are refused with that reason.
+rendering of it, and Grok, OpenCode and agy have no readable input line;
+all four are refused with that reason.
 
 **Ordinary text cannot reach a shell mode.** Every other pane write
 (`send --interrupt`, recovery, the web chat) goes through one
 admission rule: CR becomes LF, Tab a space, other control characters
 U+FFFD, and a leading `!` gets `·` before it. It then types only when one
-dump reads the input as an ordinary prompt (Claude, Codex). Grok's and
-OpenCode's input cannot be read, so their panes are never typed into.
+dump reads the input as an ordinary prompt (Claude, Codex). Grok's,
+OpenCode's and agy's input cannot be read, so their panes are never typed into.
 Otherwise it is refused and an event wake stays pending. Codex's
 app-server and OpenCode's plugin take the same admitted text. `clank
 nudge` admits the same way into Claude and Codex, and types into Grok and
@@ -919,7 +928,9 @@ it again while the work runs; new work still wakes it.
   while Claude's doing so has not been recorded (each claim's evidence is
   in `docs/harness-support.toml`). Codex 0.167.2 was observed never to
   continue an agent parked in its synchronous Stop hook when a background
-  command exits, and nothing shows OpenCode doing so, so on those clank
+  command exits, and nothing shows OpenCode doing so. agy 1.5.25 was
+  observed to wait for a parked Stop hook before telling its agent a
+  background command ended. On those three clank
   tells the agent's session, at its next Stop, that the run ended. The notice belongs to the session that
   started the run: a rebind drops it, and a notice whose wake fails to
   send is not sent again. Clank never knows the exit status: output and status
@@ -933,7 +944,8 @@ it again while the work runs; new work still wakes it.
   never creates attendance, and a task nobody declared is ignored. A name
   that matches several tasks, or none within two Stops, is dropped with a
   notice saying what the harness lists. Where there is no listing (Codex,
-  OpenCode) the declaration stands until the agent clears it. A person's
+  OpenCode, agy, whose `fullyIdle` names no task) the declaration stands
+  until the agent clears it. A person's
   message never ends one, and clank never says the named work finished.
 
 A declaration bound to any task but a subagent ends when the listing no
@@ -1020,16 +1032,19 @@ committed. Everything else is per-user state.
 ~/.grok/skills/{clank-master,clank-reviewer,clank-standby,clank-github}/
 ~/.config/opencode/skills/{clank-master,clank-reviewer,clank-standby,clank-github}/
 ~/.config/opencode/plugin/clank.js  # opencode binding + work-loop plugin
+~/.gemini/config/skills/{clank-master,clank-reviewer,clank-standby,clank-github}/
 ~/.claude/settings.json             # claude Stop, SessionStart, PostCompact, Subagent{Stop,Start} + question hooks
 ~/.codex/hooks.json                 # codex Stop + SessionStart hooks merged in
 ~/.codex/rules/default.rules        # codex allow rule for `clank`
 ~/.grok/hooks/clank.json            # grok SessionStart, Stop, SessionEnd adapter
+~/.gemini/config/hooks.json         # agy's `clank` named hook: SessionStart + Stop
 ~/.clank/config.json                # agent library, teams, hooks, defaults
 ~/.clank/setup-manifest.json        # what setup wrote, so it can tell your edits from its own
 ```
 
 Each tool root honours its override: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
-`GROK_HOME`, `OPENCODE_CONFIG_DIR` (else `$XDG_CONFIG_HOME/opencode`).
+`GROK_HOME`, `OPENCODE_CONFIG_DIR` (else `$XDG_CONFIG_HOME/opencode`). agy
+documents none, so its root is always `~/.gemini/config`.
 
 ## How agents stay awake
 
@@ -1092,6 +1107,16 @@ auto-mode drives it:
   'OPENCODE_CONFIG_CONTENT={"model":"moonshotai/kimi-k3"}' -- --standalone`.
   It resumes the agent's existing session, history included, but `clank
   fork` refuses such a profile.
+- **agy** (Google's Antigravity CLI) — its Stop hook holds agy's loop, so
+  clank parks there as on Codex and continues the agent with
+  `{"decision":"continue","reason":…}`, which agy injects as a system message.
+  The conversation is identified by the `ANTIGRAVITY_CONVERSATION_ID` agy
+  exports into its hooks and `run_command` shells. A Stop the person
+  cancelled, an errored one, and a subagent's are left alone. Esc while the
+  hook is parked kills it and gives the prompt back. clank reads neither agy's
+  input nor its transcript, so it never types into an agy pane on its own and
+  shows its turns as unknown. What was observed, and on which version, is in
+  `docs/harness-support.toml`.
 
 ### An agent's launch
 
@@ -1139,7 +1164,8 @@ agent's session.
 - **Duplicates:** a Stop is placed by the agent's own record when the hook is
   invoked (Claude's newest turn, or Codex's newest turn event), never by what
   the agent said. A Stop placed at or before one already counted is not counted
-  again. OpenCode keeps no such record, so each continuation counts.
+  again. OpenCode keeps no such record, and clank reads no agy record, so on
+  those each continuation counts.
 - **Escalation:** from the fourth unchanged delivery the message adds the count,
   and says:
   - ending a turn does not discharge pending work;
@@ -1749,7 +1775,7 @@ logical event; replay, reconnect and idle monitor beats do not retry it. A crash
 or deadline may leave an unconfirmed attempt, which also does not retry.
 `clank events show <selector> --json` includes `interrupt` and `interrupt_attempt`.
 The interruption path adds no watcher or idle polling. Claude
-uses terminal control. Grok's and OpenCode's panes are never typed into; OpenCode's
+uses terminal control. Grok's, OpenCode's and agy's panes are never typed into; OpenCode's
 server API has cancellation, but Clank has no verified attachable endpoint for a live
 TUI. No separate provider process/server is started to control a persisted session. Without a
 verified transport, pending work is delivered through the ordinary wait/hook.
@@ -1767,7 +1793,7 @@ does not mark them woken. Legacy acknowledged events get double ticks; pending
 legacy events remain `?` until a real wake or explicit read.
 
 Clank records the first wake for each exact inbox copy in its existing WAL.
-Generic Codex, Claude and OpenCode continuations, Claude and Codex SessionStart context,
+Generic Codex, Claude, OpenCode and agy continuations, Claude and Codex SessionStart context,
 the native Grok background wait, and explicit event reads record
 successful delivery after flush and binding validation. Failed output or stale
 sessions leave the state unchanged. A crash or storage error after output can conservatively leave `?`;
@@ -1844,7 +1870,7 @@ A failed write/flush or a replaced binding earns no receipt. Ordinary timeline a
 raw filesystem views are not instrumented: this is an explicit delivery boundary,
 not proof of model cognition or enforcement against direct filesystem access.
 
-Supported presentations are generic Codex, Claude and OpenCode Stop-hook wakes,
+Supported presentations are generic Codex, Claude, OpenCode and agy Stop-hook wakes,
 Claude's and Codex's SessionStart additional-context output, and explicit `events read`.
 Native Grok handoffs record local delivery evidence but do not dispatch backend
 receipt callbacks; arbitrary backend/file reads are outside this version. `events list`, `show`, `ack`,

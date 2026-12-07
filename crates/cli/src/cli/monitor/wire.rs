@@ -44,7 +44,8 @@ use crate::cli::watch_store::Producer;
 // speaking 23 lack `Control::Questions` and drop it silently.
 // 25 names a restart's producer as a tagged value: an agent labelled
 // `watch:1` and watch 1 display alike, so a 24 peer's string named either.
-pub(crate) const PROTO: u32 = 25;
+// 26 names agy as a tool, which a 25 peer cannot decode.
+pub(crate) const PROTO: u32 = 26;
 
 /// What a monitor can do, not just what its frames look like.
 ///

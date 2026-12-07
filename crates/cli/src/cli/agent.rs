@@ -627,7 +627,10 @@ async fn start_with(
     }
 
     // Failed setup or trust preparation must leave the one-shot fork retryable.
-    let workdir = matches!(launch_tool, Tool::Grok | Tool::Claude).then_some(repo.as_path());
+    // agy's trust names the repo, so it must run there to be the workspace
+    // that trust covers.
+    let workdir =
+        matches!(launch_tool, Tool::Grok | Tool::Claude | Tool::Agy).then_some(repo.as_path());
     launch_consuming_fork(&repo, &label, consume_fork, || {
         if let Some(session) = &await_check_in
             && let Err(e) = crate::agent_store::arm_resume(
@@ -770,6 +773,14 @@ fn compose_attach_launch(
 fn push_grok_trust(tool: Tool, args: &mut Vec<String>) {
     if tool == Tool::Grok {
         args.push("--trust".into());
+    }
+}
+
+/// agy's per-session trust of the workspace it launches in
+/// ([`super::agy_launch::trust`]). No-op for other tools.
+fn push_agy_trust(tool: Tool, args: &mut Vec<String>, workspace: &Path) {
+    if tool == Tool::Agy {
+        super::agy_launch::trust(args, workspace);
     }
 }
 
@@ -1057,6 +1068,7 @@ fn compose_bootstrap_launch(
         args.extend(["--cwd".to_string(), repo.to_string_lossy().into_owned()]);
     }
     push_grok_trust(desc.tool, &mut args);
+    push_agy_trust(desc.tool, &mut args, repo);
     let name = session_display_name(repo, label);
     set_session_name(desc.tool, &mut args, &name);
     push_prompt(
@@ -1140,12 +1152,15 @@ fn compose_fork_launch(
         (Some(_), Tool::Grok | Tool::OpenCode) => {
             unreachable!("composed through preparation above")
         }
+        // Never seeded: `fork::classify_binding` starts every agy fork fresh.
+        (Some(_), Tool::Agy) => {}
         // No source session to fork (fork-robustness): launch a FRESH
         // session — same shape as the bootstrap launch, but carrying
         // the fork's orientation prompt instead of the bare bind hint.
         (None, _) => {}
     }
     push_grok_trust(spec.tool, &mut args);
+    push_agy_trust(spec.tool, &mut args, worktree);
     // Named for the FORK's worktree, not the source's. A forked
     // session otherwise keeps whatever name it was copied from, which
     // is the one name guaranteed to be wrong — and for the derived
@@ -1271,11 +1286,14 @@ fn compose_prepared_opencode(
 
 /// Append the launch prompt in the tool's own dialect: opencode's
 /// TUI positional is a PROJECT PATH (a prompt there would be read as
-/// a directory), so its prompt rides behind `--prompt`; every other
-/// tool takes the trailing positional.
+/// a directory), so its prompt rides behind `--prompt`; agy's rides
+/// behind its interactive-prompt flag; every other tool takes the
+/// trailing positional.
 fn push_prompt(tool: Tool, args: &mut Vec<String>, prompt: String) {
-    if tool == Tool::OpenCode {
-        args.push("--prompt".into());
+    match tool {
+        Tool::OpenCode => args.push("--prompt".into()),
+        Tool::Agy => args.push(super::agy_launch::PROMPT_FLAG.into()),
+        Tool::Claude | Tool::Codex | Tool::Grok => {}
     }
     args.push(prompt);
 }
@@ -1335,14 +1353,14 @@ fn name_led_prompt(tool: Tool, name: &str, prompt: String) -> String {
 ///
 /// A first turn has to END for the Stop hook to park, so every tool
 /// gets a prompt. What it says depends on who binds the session: a
-/// tool with a SessionStart hook clank installs (claude, codex) binds
+/// tool with a SessionStart hook clank installs (claude, codex, agy) binds
 /// itself from `CLANK_AGENT` before this prompt is even read
 /// (a-session-binds-itself-at-start), and clank binds an OpenCode
 /// session before launching it, so the prompt only opens the turn;
 /// Grok still has to be asked.
 pub(super) fn bootstrap_prompt(tool: Tool, label: &AgentLabel) -> String {
     match tool {
-        Tool::Claude | Tool::Codex | Tool::OpenCode => "Session started.".to_string(),
+        Tool::Claude | Tool::Codex | Tool::OpenCode | Tool::Agy => "Session started.".to_string(),
         Tool::Grok => format!("Run `clank as {}` to bind this session.", label.as_str()),
     }
 }
@@ -1396,7 +1414,7 @@ fn tool_env_defaults(tool: Tool) -> std::collections::BTreeMap<String, String> {
         Tool::Claude => {
             env.insert(DISABLE_AGENT_VIEW.into(), "1".into());
         }
-        Tool::Codex | Tool::Grok => {}
+        Tool::Codex | Tool::Grok | Tool::Agy => {}
     }
     env
 }
@@ -1465,7 +1483,7 @@ pub(super) fn resolve_initial_prompt(
         // Background completion, rather than Stop, carries delivered work.
         return Some(match tool {
             Tool::Grok => DEFAULT_AUTO_PROMPT_GROK.to_string(),
-            Tool::Claude | Tool::Codex => DEFAULT_AUTO_PROMPT.to_string(),
+            Tool::Claude | Tool::Codex | Tool::Agy => DEFAULT_AUTO_PROMPT.to_string(),
             // The plugin arms OpenCode's wait when its session is created
             // or first seen idle; an acknowledgement would only spend a
             // model turn.
@@ -1490,6 +1508,7 @@ fn compose_launch(
     let mut args = launch_args(tool, launch);
     args.extend(session_restore);
     push_grok_trust(tool, &mut args);
+    push_agy_trust(tool, &mut args, repo);
     let name = session_display_name(repo, label);
     set_session_name(tool, &mut args, &name);
     if let Some(prompt) = initial_prompt {
@@ -1552,6 +1571,7 @@ fn session_restore_args(tool: Tool, session_id: &str, repo: &Path) -> Vec<String
         // session; the M1 spike verifies the TUI accepts the same
         // (opencode-agent-tool M0 — full start/resume is M2).
         Tool::OpenCode => vec!["--session".into(), session_id.into()],
+        Tool::Agy => super::agy_launch::resume_args(session_id),
     }
 }
 
@@ -2132,9 +2152,9 @@ fn library_description(
     .ok_or_else(|| {
         anyhow::anyhow!(
             "unknown agent `{label}`: not in the user-scope `agents` library. \
-             Define it inline with `clank agent add {label} --tool <claude|codex|grok|opencode>`, \
+             Define it inline with `clank agent add {label} --tool <claude|codex|grok|opencode|agy>`, \
              or add it to the library first with \
-             `clank team agent add {label} --tool <claude|codex|grok|opencode>`.",
+             `clank team agent add {label} --tool <claude|codex|grok|opencode|agy>`.",
             label = label.as_str()
         )
     })
@@ -2248,7 +2268,7 @@ pub fn set_repo_master(repo: &Path, label: &AgentLabel) -> anyhow::Result<()> {
         if !repo_cfg.agents.contains_key(label) {
             anyhow::bail!(
                 "agent `{label}` is not on this repo's roster. \
-             Add it first with `clank agent add {label} --tool <claude|codex|grok|opencode>` \
+             Add it first with `clank agent add {label} --tool <claude|codex|grok|opencode|agy>` \
              (or by name: `clank agent add {label}`).",
                 label = label.as_str()
             );
@@ -5708,6 +5728,62 @@ mod tests {
         );
     }
 
+    /// A fresh agy launch: the workspace trusted for this session only, and
+    /// the bootstrap prompt behind agy's interactive-prompt flag, whose turn
+    /// runs the SessionStart that binds it.
+    #[test]
+    fn a_fresh_agy_launch_trusts_its_repo_and_opens_a_turn() {
+        let desc = desc_with(Tool::Agy, None);
+        let composed = compose_bootstrap_launch(Path::new("/repo"), &label("sky"), &desc).unwrap();
+        assert_eq!(composed.program, "agy");
+        assert_eq!(
+            composed.args,
+            [
+                "--settings",
+                r#"{"trustedWorkspaces":["/repo"]}"#,
+                "-i",
+                "repo · sky — Session started."
+            ]
+        );
+        assert_eq!(
+            composed
+                .env_overrides
+                .get("CLANK_AGENT")
+                .map(String::as_str),
+            Some("sky")
+        );
+    }
+
+    /// A bound agy agent resumes its own conversation by id.
+    #[test]
+    fn a_bound_agy_agent_resumes_its_conversation() {
+        let session = Session {
+            id: clank_core::ids::SessionId::parse("f9b52fea-2467-4537-8ab7-7397295b4980").unwrap(),
+            tool: Tool::Agy,
+            updated_at: String::new(),
+            transcript: None,
+        };
+        let prompt = resolve_initial_prompt(None, AutoMode::On, Tool::Agy).unwrap();
+        let composed = compose_launch(
+            Path::new("/repo"),
+            &label("sky"),
+            &session,
+            None,
+            Some(&prompt),
+        );
+        assert_eq!(
+            composed.args,
+            [
+                "--conversation",
+                "f9b52fea-2467-4537-8ab7-7397295b4980",
+                "--settings",
+                r#"{"trustedWorkspaces":["/repo"]}"#,
+                "-i",
+                "repo · sky — Session resumed."
+            ]
+        );
+    }
+
     /// Pinned: exact equality so a future wording tweak fails the
     /// test deliberately. The tools with a clank SessionStart hook
     /// bind themselves and are only asked to open a turn; the rest are
@@ -5715,7 +5791,7 @@ mod tests {
     #[test]
     fn bootstrap_prompt_is_pinned_per_tool() {
         let l = label("phantom");
-        for tool in [Tool::Claude, Tool::Codex, Tool::OpenCode] {
+        for tool in [Tool::Claude, Tool::Codex, Tool::OpenCode, Tool::Agy] {
             assert_eq!(bootstrap_prompt(tool, &l), "Session started.", "{tool:?}");
         }
         assert_eq!(
@@ -5989,6 +6065,11 @@ mod tests {
                 std::fs::create_dir_all(h.join(".grok/sessions/cwd-group").join(sid)).unwrap();
             }
             Tool::OpenCode => {}
+            Tool::Agy => {
+                let d = h.join(".gemini/antigravity-cli/conversations");
+                std::fs::create_dir_all(&d).unwrap();
+                std::fs::write(d.join(format!("{sid}.db")), "").unwrap();
+            }
         }
         home
     }

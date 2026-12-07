@@ -16,6 +16,7 @@ use crate::hook_io::{HOOK_OK_EXIT, HookInput, HookOutcome};
 use crate::turn_policy::DeadlineVerdict;
 use crate::vocab::Tool;
 
+pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod grok;
@@ -45,16 +46,12 @@ pub fn of(tool: Tool) -> &'static Adapter {
         Tool::Codex => &codex::ADAPTER,
         Tool::Grok => &grok::ADAPTER,
         Tool::OpenCode => &opencode::ADAPTER,
+        Tool::Agy => &agy::ADAPTER,
     }
 }
 
-pub fn all() -> [&'static Adapter; 4] {
-    [
-        &claude::ADAPTER,
-        &codex::ADAPTER,
-        &grok::ADAPTER,
-        &opencode::ADAPTER,
-    ]
+pub fn all() -> [&'static Adapter; 5] {
+    Tool::ALL.map(of)
 }
 
 /// Which wire a harness's hooks are written in.
@@ -65,6 +62,9 @@ pub enum Protocol {
     Common,
     /// Grok's native lifecycle events ([`grok::Event`]).
     GrokNative,
+    /// agy's native hook events ([`agy::Event`]), routed by event name and
+    /// answered on the Common wire's terms.
+    AgyNative,
 }
 
 /// What a harness does, as opposed to what its payloads look like. Each
@@ -209,6 +209,30 @@ impl Adapter {
         }
     }
 
+    /// A Stop's payload as clank's common hook input.
+    pub fn parse_stop(&self, raw: &str) -> Result<HookInput, String> {
+        match self.protocol {
+            Protocol::AgyNative => agy::parse(raw.as_bytes()).map(|e| e.stop_input()),
+            Protocol::Common | Protocol::GrokNative => parse_stop(raw),
+        }
+    }
+
+    /// A SessionStart's payload as clank's common session start.
+    pub fn parse_session_start(&self, raw: &str) -> Result<SessionStart, String> {
+        match self.protocol {
+            Protocol::AgyNative => agy::parse(raw.as_bytes()).map(|e| e.session_start()),
+            Protocol::Common | Protocol::GrokNative => parse_session_start(raw),
+        }
+    }
+
+    /// A SessionStart's answer adding `context` to the session.
+    pub fn session_start_answer(&self, context: &str) -> String {
+        match self.protocol {
+            Protocol::AgyNative => agy::session_start_answer(context),
+            Protocol::Common | Protocol::GrokNative => session_start_answer(context),
+        }
+    }
+
     /// The payloads recorded from this harness's real runs.
     pub fn manifest(&self) -> Result<Manifest, String> {
         serde_json::from_str(self.recorded)
@@ -290,6 +314,13 @@ pub const PROTOCOL_WORDS: &[&str] = &[
     "CODEX_THREAD_ID",
     "OPENCODE_SESSION_ID",
     "GROK_AGENT",
+    "injectSteps",
+    "conversationId",
+    "rootConversationId",
+    "terminationReason",
+    "continuationActive",
+    "executionNum",
+    agy::SESSION_ENV,
 ];
 
 /// The version a recording carries when the run that made it did not say.
@@ -450,6 +481,7 @@ mod tests {
     fn a_deadline_means_what_the_harness_s_stop_makes_it() {
         assert_eq!(of(Tool::Claude).deadline_verdict(), DeadlineVerdict::ReArm);
         assert_eq!(of(Tool::Codex).deadline_verdict(), DeadlineVerdict::ReArm);
+        assert_eq!(of(Tool::Agy).deadline_verdict(), DeadlineVerdict::ReArm);
         assert_eq!(
             of(Tool::OpenCode).deadline_verdict(),
             DeadlineVerdict::RenewWait
@@ -480,6 +512,7 @@ mod tests {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
         let source: String = [
             "harness.rs",
+            "harness/agy.rs",
             "harness/claude.rs",
             "harness/codex.rs",
             "harness/grok.rs",

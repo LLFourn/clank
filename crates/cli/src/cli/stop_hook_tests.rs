@@ -1673,8 +1673,11 @@ fn a_hand_started_session_is_identified_by_its_id_and_never_bound_here() {
 
 #[test]
 fn session_start_payload_carries_items_as_additional_context() {
-    let v: serde_json::Value =
-        serde_json::from_str(&session_start_answer("Clank wait returned work for `x`.")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&session_start_answer(
+        Tool::Claude,
+        "Clank wait returned work for `x`.",
+    ))
+    .unwrap();
     assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart");
     let ctx = v["hookSpecificOutput"]["additionalContext"]
         .as_str()
@@ -1702,8 +1705,11 @@ async fn a_session_starts_context_is_answered_after_its_flush() {
         writer.fail_flush = failure;
         emit_session_start(delivered(), &binding, answered.clone(), &mut writer).await;
         let value: serde_json::Value = serde_json::from_slice(&writer.bytes).unwrap();
-        let want: serde_json::Value =
-            serde_json::from_str(&session_start_answer("Clank wait returned work")).unwrap();
+        let want: serde_json::Value = serde_json::from_str(&session_start_answer(
+            Tool::Claude,
+            "Clank wait returned work",
+        ))
+        .unwrap();
         assert_eq!(value, want);
         match answered.got() {
             Some(Some(TurnResult::Delivered { .. })) => assert!(!failure),
@@ -2078,7 +2084,7 @@ async fn a_resumed_stop_carries_the_report_it_was_handed() {
         questions: Vec::new(),
     };
     let handoff = super::super::hook_handoff::Handoff::new(raw, report.clone());
-    let arrived = Arrived::resumed(handoff).unwrap();
+    let arrived = Arrived::resumed(handoff, Tool::Claude).unwrap();
     let until = arrived
         .deadline
         .expect("an older build's finite deadline is honoured")
@@ -2108,7 +2114,7 @@ async fn a_resumed_stop_carries_the_report_it_was_handed() {
             deadline: NO_DEADLINE,
         },
     );
-    let arrived = Arrived::resumed(unbounded).unwrap();
+    let arrived = Arrived::resumed(unbounded, Tool::Claude).unwrap();
     assert_eq!(arrived.deadline, None, "a park with no deadline keeps none");
 }
 
@@ -2478,4 +2484,139 @@ fn a_once_answered_presentation_is_delivered_only_by_its_write() {
     );
     let notice = Frame::text(WireVerdict::Notify, "arm".into());
     assert_eq!(result_of(&notice, Some(Ok(())), "unwritten"), None);
+}
+
+/// A payload recorded from agy 1.5.25 under `core/tests/fixtures/agy/`,
+/// moved into `repo` and onto `session`.
+fn agy_recorded(file: &str, repo: &Path, session: &str) -> String {
+    let path = format!(
+        "{}/../core/tests/fixtures/agy/{file}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    v["cwd"] = repo.to_string_lossy().into_owned().into();
+    v["conversationId"] = session.into();
+    v["rootConversationId"] = session.into();
+    v.to_string()
+}
+
+fn agy_args() -> StopHookArgs {
+    let crate::cli::command::Command::StopHook(args) =
+        <crate::cli::command::Cli as clap::Parser>::try_parse_from([
+            "clank",
+            "stop-hook",
+            "--tool",
+            "agy",
+        ])
+        .unwrap()
+        .command
+    else {
+        panic!("stop-hook");
+    };
+    args
+}
+
+const AGY_SESSION: &str = "795158a8-a08a-4892-8567-a20f154479c0";
+
+/// The command setup installs, fed agy's recorded turn end: the Stop is
+/// carried to the monitor as a turn end of the bound conversation, and
+/// the monitor's verdict comes back as agy's `continue` on stdout.
+#[tokio::test]
+async fn an_agy_turn_end_is_carried_and_its_verdict_framed_for_agy() {
+    let dir = init_repo();
+    let repo = dunce::canonicalize(dir.path()).unwrap();
+    bind_tool(&repo, "agy", AGY_SESSION, Tool::Agy);
+    let mut host = Fed::new(
+        agy_recorded("stop_turn_end.json", &repo, AGY_SESSION),
+        vec![Frame::text(WireVerdict::Notify, "work".into())],
+    );
+    run(agy_args(), &mut host).await.unwrap();
+    let carried = host.carried.borrow().clone();
+    let [Report::TurnEnd { stop, .. }] = carried.as_slice() else {
+        panic!("{carried:?}")
+    };
+    assert_eq!((stop.tool, stop.session.as_str()), (Tool::Agy, AGY_SESSION));
+    assert_eq!(stop.tasks, TaskSnapshot::Unavailable);
+    assert_eq!(
+        String::from_utf8_lossy(&host.stdout),
+        "{\"decision\":\"continue\",\"reason\":\"work\"}\n"
+    );
+    assert_eq!(host.exit, Some(HOOK_OK_EXIT));
+}
+
+/// A Stop a clank continuation led to is carried like any other: whether
+/// the agent goes on is the monitor's verdict, so one it answers with
+/// silence lets agy stop, and the hook never continues on its own.
+#[tokio::test]
+async fn a_continued_agy_stop_is_continued_only_by_the_monitor() {
+    let dir = init_repo();
+    let repo = dunce::canonicalize(dir.path()).unwrap();
+    bind_tool(&repo, "agy", AGY_SESSION, Tool::Agy);
+    let mut host = Fed::new(
+        agy_recorded("stop_continued.json", &repo, AGY_SESSION),
+        vec![Frame::bare(WireVerdict::Silent {
+            why: SilentReason::AutoOff,
+        })],
+    );
+    run(agy_args(), &mut host).await.unwrap();
+    assert!(
+        matches!(host.carried.borrow().as_slice(), [Report::TurnEnd { .. }]),
+        "{:?}",
+        host.carried.borrow()
+    );
+    assert!(host.stdout.is_empty(), "{:?}", host.stdout);
+    assert_eq!(host.exit, Some(HOOK_OK_EXIT));
+}
+
+/// agy runs the same command for events clank does not act on, a Stop
+/// the person cancelled, and a subagent's Stop: none is carried, nothing
+/// is written, and each exits 0.
+#[tokio::test]
+async fn agy_events_clank_leaves_alone_are_never_carried() {
+    let dir = init_repo();
+    let repo = dunce::canonicalize(dir.path()).unwrap();
+    bind_tool(&repo, "agy", AGY_SESSION, Tool::Agy);
+    let edited = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&agy_recorded("stop_turn_end.json", &repo, AGY_SESSION)).unwrap();
+        change(&mut v);
+        v.to_string()
+    };
+    for stdin in [
+        agy_recorded("pre_invocation.json", &repo, AGY_SESSION),
+        agy_recorded("post_tool_use.json", &repo, AGY_SESSION),
+        edited(&|v| v["terminationReason"] = "USER_CANCELED".into()),
+        edited(&|v| v["rootConversationId"] = "11111111-1111-4111-8111-111111111111".into()),
+    ] {
+        // A misrouted event must fail on what it carried, not park forever.
+        let mut host = Fed::new(
+            stdin.clone(),
+            vec![Frame::bare(WireVerdict::Silent {
+                why: SilentReason::AutoOff,
+            })],
+        );
+        run(agy_args(), &mut host).await.unwrap();
+        assert!(host.carried.borrow().is_empty(), "{stdin}");
+        assert!(host.stdout.is_empty() && host.stderr.is_empty(), "{stdin}");
+        assert_eq!(host.exit, Some(HOOK_OK_EXIT), "{stdin}");
+    }
+}
+
+/// agy's recorded SessionStart, launched as `agy`, binds its conversation
+/// to that label.
+#[test]
+fn an_agy_session_start_binds_its_conversation() {
+    let dir = init_repo();
+    let repo = dunce::canonicalize(dir.path()).unwrap();
+    let label = AgentLabel::parse("agy").unwrap();
+    roster_agent(&repo, &label, Tool::Agy);
+    let raw = agy_recorded("session_start.json", &repo, AGY_SESSION);
+    let input = harness::of(Tool::Agy).parse_session_start(&raw).unwrap();
+    let got = session_started(&repo, Tool::Agy, &input, Some(&label));
+    assert_eq!(got, Some((label, Tool::Agy)));
+    assert_eq!(
+        bound_session(&repo, "agy"),
+        Some((Tool::Agy, AGY_SESSION.to_string()))
+    );
 }

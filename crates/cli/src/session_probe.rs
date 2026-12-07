@@ -33,7 +33,17 @@ pub(crate) fn session_jsonl_exists(
         Tool::Codex => Some(codex_session_jsonl_exists(home, session_id)),
         Tool::Grok => Some(grok_session_dir_exists(home, session_id)),
         Tool::OpenCode => None, // unreachable; kept exhaustive
+        Tool::Agy => Some(agy_conversation_exists(home, session_id)),
     }
+}
+
+/// agy 1.5.25 keeps each conversation it creates as
+/// `~/.gemini/antigravity-cli/conversations/<id>.db`, and resumed one of
+/// those by `--conversation <id>`.
+fn agy_conversation_exists(home: &Path, session_id: &str) -> bool {
+    home.join(".gemini/antigravity-cli/conversations")
+        .join(format!("{session_id}.db"))
+        .is_file()
 }
 
 /// Grok stores sessions as `~/.grok/sessions/<encoded-cwd>/<id>/`
@@ -88,4 +98,26 @@ fn walk_for_session(dir: &Path, session_id: &str, depth: usize) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agy_conversation_is_resumable_while_its_store_holds_it() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "432e3230-0fe6-4203-8cbf-f9863b53e417";
+        assert_eq!(
+            session_jsonl_exists(&Tool::Agy, id, Some(home.path())),
+            Some(false)
+        );
+        let store = home.path().join(".gemini/antigravity-cli/conversations");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join(format!("{id}.db")), b"").unwrap();
+        assert_eq!(
+            session_jsonl_exists(&Tool::Agy, id, Some(home.path())),
+            Some(true)
+        );
+    }
 }

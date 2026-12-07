@@ -26,6 +26,7 @@ use syn::visit::Visit;
 const WAKE_PATH: &[&str] = &[
     "cli/src/cli/stop_hook.rs",
     "cli/src/cli/grok_hook.rs",
+    "cli/src/cli/agy_hook.rs",
     "cli/src/cli/question_hook.rs",
     "cli/src/cli/recovery_hook.rs",
     "cli/src/cli/turn_custody.rs",

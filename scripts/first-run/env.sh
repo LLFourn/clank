@@ -1,6 +1,6 @@
 #!/bin/sh
 # A clean first-run walk environment for one harness (docs/first-run-walk.md).
-# Usage: env.sh [--print] claude|codex|grok|opencode
+# Usage: env.sh [--print] claude|codex|grok|opencode|agy
 #
 # The shell it opens starts from `env -i`: only PATH, TERM, LANG and USER
 # survive, HOME is a new directory, and every provider root resolves under
@@ -13,7 +13,7 @@
 set -eu
 
 usage() {
-    echo "usage: $0 [--print] claude|codex|grok|opencode" >&2
+    echo "usage: $0 [--print] claude|codex|grok|opencode|agy" >&2
     exit 2
 }
 
@@ -25,7 +25,7 @@ fi
 [ $# -eq 1 ] || usage
 harness=$1
 case $harness in
-    claude | codex | grok | opencode) ;;
+    claude | codex | grok | opencode | agy) ;;
     *) usage ;;
 esac
 
@@ -59,7 +59,8 @@ echo "unset GROK_HOME resolves to $home/.grok"
 echo "unset OPENCODE_CONFIG_DIR resolves to $home/.config/opencode"
 echo "unset XDG_CONFIG_HOME resolves to $home/.config"
 for name in CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID \
-    GROK_AGENT GROK_SESSION_ID CLANK_AGENT CLANK_BOOTSTRAP_SESSION_ID; do
+    GROK_AGENT GROK_SESSION_ID ANTIGRAVITY_CONVERSATION_ID CLANK_AGENT \
+    CLANK_BOOTSTRAP_SESSION_ID; do
     echo "unset $name"
 done
 

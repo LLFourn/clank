@@ -5,8 +5,10 @@
 //! The hook is a messenger. The monitor decides everything about an
 //! agent's turn-ends ([`super::turn_custody`]); the hook carries the
 //! evidence in and the verdict out. Grok's native lifecycle dispatches to
-//! [`super::grok_hook`] first, and recovery's own modes to
-//! [`super::recovery_hook`].
+//! [`super::grok_hook`] first, recovery's own modes to
+//! [`super::recovery_hook`], and agy's native events to
+//! [`super::agy_hook`], which routes its turn ends back into the Stop turn
+//! below.
 //!
 //! # A Stop turn
 //!
@@ -99,6 +101,10 @@ pub(crate) async fn run(args: StopHookArgs, host: &mut impl Host) -> anyhow::Res
     if args.observe.is_some() || args.recovery_helper || args.recovery_reply.is_some() {
         return super::recovery_hook::run(args).await;
     }
+    // A handed-over park was a routed turn end already.
+    if protocol == Protocol::AgyNative && args.handoff.is_none() {
+        return super::agy_hook::run(args, host).await;
+    }
     if args.session_start {
         return run_session_start(args).await;
     }
@@ -114,11 +120,24 @@ pub(crate) async fn run(args: StopHookArgs, host: &mut impl Host) -> anyhow::Res
         return Ok(());
     }
     let arrived = match args.handoff.as_deref() {
-        Some(path) => super::hook_handoff::Handoff::take(path).and_then(Arrived::resumed),
+        Some(path) => super::hook_handoff::Handoff::take(path)
+            .and_then(|handoff| Arrived::resumed(handoff, tool)),
         None => host
             .input()
             .and_then(|raw| Arrived::fresh(raw, tool, started, hook_started)),
     };
+    answer_stop(&args, arrived, host).await;
+    Ok(())
+}
+
+/// Carry a Stop that `arrived` (or failed to) to its verdict, answer it on
+/// the tool's wire and exit.
+pub(super) async fn answer_stop(
+    args: &StopHookArgs,
+    arrived: Result<Arrived, String>,
+    host: &mut impl Host,
+) {
+    let tool: Tool = args.tool.into();
     let turn = match arrived {
         Ok(arrived) => {
             let repo = args.repo.as_deref();
@@ -129,7 +148,6 @@ pub(crate) async fn run(args: StopHookArgs, host: &mut impl Host) -> anyhow::Res
     let (mut stdout, mut stderr) = host.streams();
     let code = emit_turn(turn, tool, &mut stdout, &mut stderr).await;
     host.exit(code);
-    Ok(())
 }
 
 /// What a Stop or PostCompact reads, starts, writes and ends with.
@@ -150,7 +168,7 @@ pub(crate) trait Host {
 
 /// A Stop's input and how long its wait may be held: read from the
 /// harness, or handed over by the build this process replaced.
-struct Arrived {
+pub(super) struct Arrived {
     raw: String,
     input: HookInput,
     /// The report the replaced build armed its park with.
@@ -164,14 +182,14 @@ struct Arrived {
 }
 
 impl Arrived {
-    fn fresh(
+    pub(super) fn fresh(
         raw: String,
         tool: Tool,
         started: std::time::Instant,
         hook_started: Ms,
     ) -> Result<Self, String> {
         Ok(Arrived {
-            input: harness::parse_stop(&raw)?,
+            input: harness::of(tool).parse_stop(&raw)?,
             raw,
             resumed: None,
             deadline: stop_deadline(tool, started),
@@ -181,7 +199,7 @@ impl Arrived {
 
     /// The deadline is the report's own, as the build that armed it wrote
     /// it: that build's hook started under the same runner clock.
-    fn resumed(handoff: super::hook_handoff::Handoff) -> Result<Self, String> {
+    fn resumed(handoff: super::hook_handoff::Handoff, tool: Tool) -> Result<Self, String> {
         let now = std::time::Instant::now();
         let deadline = handoff.report.deadline().and_then(|at| {
             now.checked_add(std::time::Duration::from_millis(
@@ -189,7 +207,7 @@ impl Arrived {
             ))
         });
         Ok(Arrived {
-            input: harness::parse_stop(&handoff.input)?,
+            input: harness::of(tool).parse_stop(&handoff.input)?,
             raw: handoff.input,
             deadline,
             resumed: Some(handoff.report),
@@ -608,20 +626,26 @@ async fn run_session_start(args: StopHookArgs) -> anyhow::Result<()> {
     if std::io::stdin().read_to_string(&mut raw).is_err() {
         return Ok(());
     }
-    let Ok(input) = harness::parse_session_start(&raw) else {
-        return Ok(());
+    session_start(&args, &raw).await;
+    Ok(())
+}
+
+/// [`run_session_start`] on a payload already read.
+pub(super) async fn session_start(args: &StopHookArgs, raw: &str) {
+    let tool: Tool = args.tool.into();
+    let Ok(input) = harness::of(tool).parse_session_start(raw) else {
+        return;
     };
     let Ok(repo) = session_start_repo(args.repo.as_deref(), &input.cwd) else {
-        return Ok(());
+        return;
     };
-    let tool: Tool = args.tool.into();
     let launched_as = launch_label(tool, &Process, &super::hook_owner::Native);
     let Some((label, binding_tool)) = session_started(&repo, tool, &input, launched_as.as_ref())
     else {
-        return Ok(());
+        return;
     };
     let Ok(session) = clank_core::SessionId::parse(&input.session_id) else {
-        return Ok(());
+        return;
     };
     let started = std::time::Instant::now();
     let report = Report::SessionStart {
@@ -655,7 +679,6 @@ async fn run_session_start(args: StopHookArgs) -> anyhow::Result<()> {
     if let Ok((frame, wait)) = carried {
         emit_session_start(frame, &binding, wait, &mut std::io::stdout()).await;
     }
-    Ok(())
 }
 
 /// Carry `report`, which never parks, to the monitor through a child
@@ -739,7 +762,7 @@ async fn emit_session_start(
         return;
     };
     let emitted = binding.current().then(|| {
-        stdout.write_all(session_start_answer(text).as_bytes())?;
+        stdout.write_all(session_start_answer(binding.tool, text).as_bytes())?;
         stdout.write_all(b"\n")?;
         stdout.flush()
     });
@@ -748,8 +771,8 @@ async fn emit_session_start(
 }
 
 /// What a SessionStart answers when work is pending at the start.
-fn session_start_answer(items_text: &str) -> String {
-    harness::session_start_answer(&format!(
+fn session_start_answer(tool: Tool, items_text: &str) -> String {
+    harness::of(tool).session_start_answer(&format!(
         "Pending clank work found at session start.\n{items_text}"
     ))
 }

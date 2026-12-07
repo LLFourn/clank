@@ -184,6 +184,22 @@ const WORK_LOOP_OPENCODE: WorkLoop = WorkLoop {
   turn; work finds you.",
 };
 
+/// agy's Stop hook holds its loop like Codex's, and a `continue` from it is
+/// injected as a system message before the loop runs again.
+const WORK_LOOP_AGY: WorkLoop = WorkLoop {
+    arrival: "\
+- **Act on Stop-hook work IMMEDIATELY, then end your turn.** When you
+  end a turn, clank holds agy's Stop hook until there is work, then
+  continues you with the items as a system message. Run `clank status`
+  if you need more than the hint carries (short SHAs resolve wherever a
+  `<sha>` is wanted).
+  Each item is a one-line hint: kind, plan, short sha.",
+    prohibition: "\
+- **NEVER poll.** Do not run `clank wait` yourself or re-run `clank
+  status` waiting for state to change. End your turn; the Stop hook owns
+  the wait and continues you when there is work.",
+};
+
 /// How a tool starts `clank run` without blocking its own turn: the run
 /// must outlive the tool call, or ending the turn would wait on it.
 /// Exhaustive over `Tool`, so a new tool must say how, or that it can't.
@@ -196,6 +212,7 @@ pub(crate) fn background_run(tool: Tool) -> &'static str {
         }
         Tool::Grok => "via `run_terminal_command` with `block_until_ms: 0`",
         Tool::OpenCode => "via `shell` with `background: true`",
+        Tool::Agy => "via `run_command` with `WaitMsBeforeAsync: 0`",
     }
 }
 
@@ -237,6 +254,7 @@ pub(crate) fn work_loop(tool: Tool, claude_async: bool) -> WorkLoop {
         Tool::Codex => WORK_LOOP_CODEX,
         Tool::Grok => WORK_LOOP_GROK,
         Tool::OpenCode => WORK_LOOP_OPENCODE,
+        Tool::Agy => WORK_LOOP_AGY,
     }
 }
 
@@ -288,6 +306,7 @@ pub fn compose_skill_with(role: Role, tool: Tool, claude_async: bool) -> String 
         Tool::Codex => "shell",
         Tool::Grok => "run_terminal_command",
         Tool::OpenCode => "shell",
+        Tool::Agy => "run_command",
     };
     let teaching = work_loop(tool, claude_async);
     out.replace("{{SHELL}}", shell)
@@ -337,11 +356,14 @@ pub(crate) const HOOK_TIMEOUT_SECS: u64 = 2_147_483;
 /// (OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1) and the native copies are
 /// what its agents see — every tool ends up on the same per-tool
 /// skill model.
-pub const TOOL_SKILL_DIRS: [(Tool, &str); 4] = [
+pub const TOOL_SKILL_DIRS: [(Tool, &str); 5] = [
     (Tool::Claude, ".claude"),
     (Tool::Codex, ".codex"),
     (Tool::Grok, ".grok"),
     (Tool::OpenCode, ".config/opencode"),
+    // agy's global customization root: 1.5.25 loaded a skill from
+    // `skills/<name>/SKILL.md` and hooks from `hooks.json` there (observed).
+    (Tool::Agy, ".gemini/config"),
 ];
 
 /// Every user-scope file clank owns under `$HOME`, as
@@ -496,12 +518,15 @@ pub(super) fn resolve_provider_root(
     env: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> PathBuf {
     let override_key = match tool {
-        Tool::Claude => "CLAUDE_CONFIG_DIR",
-        Tool::Codex => "CODEX_HOME",
-        Tool::Grok => "GROK_HOME",
-        Tool::OpenCode => "OPENCODE_CONFIG_DIR",
+        Tool::Claude => Some("CLAUDE_CONFIG_DIR"),
+        Tool::Codex => Some("CODEX_HOME"),
+        Tool::Grok => Some("GROK_HOME"),
+        Tool::OpenCode => Some("OPENCODE_CONFIG_DIR"),
+        // agy 1.5.25 documents no variable that moves its customization root.
+        Tool::Agy => None,
     };
-    let path = env(override_key)
+    let path = override_key
+        .and_then(&env)
         .filter(|value| tool != Tool::Claude || !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -828,6 +853,9 @@ pub(super) fn install_provider(
             install_grok_hooks(&provider_root.join("hooks/clank.json"), dry_run, summary)?
         }
         Tool::OpenCode => {}
+        Tool::Agy => {
+            super::agy_setup::install_hooks(&provider_root.join("hooks.json"), dry_run, summary)?
+        }
     }
     Ok(())
 }
@@ -938,6 +966,7 @@ pub(super) fn inspect_provider(
                 .collect(),
         ),
         Tool::OpenCode => return Ok(ready),
+        Tool::Agy => return Ok(ready && super::agy_setup::ready(&root.join("hooks.json"))?),
     };
     let path = root.join(file);
     let mut value: serde_json::Value = match std::fs::read_to_string(&path) {
@@ -1191,7 +1220,7 @@ fn install_skill(
 }
 
 /// Atomic publication keeps a killed setup from leaving a partial asset.
-pub(super) fn publish_asset(path: &Path, content: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn publish_asset(path: &Path, content: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
     // Match the old write-through behavior for user-config symlinks rather
     // than replacing the link itself with an unrelated regular file.
@@ -2451,7 +2480,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2 * TOOL_SKILL_DIRS.len()));
         let mut threads = vec![];
         for _ in 0..2 {
             for (tool, dir) in TOOL_SKILL_DIRS {

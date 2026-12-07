@@ -18,6 +18,7 @@ use crate::common::{Production, crates_dir, rs_files, strip_test_code};
 const HOOK_FILES: &[&str] = &[
     "stop_hook.rs",
     "grok_hook.rs",
+    "agy_hook.rs",
     "recovery_hook.rs",
     "hook_owner.rs",
     "hook_handoff.rs",
