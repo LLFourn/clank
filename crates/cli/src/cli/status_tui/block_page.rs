@@ -94,15 +94,6 @@ pub(super) fn standing(ask: &Ask, live: &[BlockEntry]) -> Standing {
     }
 }
 
-/// Where Back lands: the surface the page was opened from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Origin {
-    Log,
-    /// Resolved by label on the way back, since the panel can reorder
-    /// while the page is open.
-    Agent(String),
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Button {
     Answer,
@@ -114,7 +105,6 @@ pub(super) const BUTTONS: [Button; 2] = [Button::Answer, Button::Back];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct BlockPage {
     pub(super) ask: Ask,
-    pub(super) origin: Origin,
     /// Index into [`BUTTONS`].
     pub(super) sel: usize,
     pub(super) typing: bool,
@@ -137,7 +127,7 @@ pub(super) enum Nav {
 impl BlockPage {
     /// A permission block's draft starts as its suggestion: the person
     /// edits or confirms it, and nothing is sent until they do.
-    pub(super) fn open(ask: Ask, origin: Origin) -> Self {
+    pub(super) fn open(ask: Ask) -> Self {
         let draft = ask
             .kind
             .valid()
@@ -146,7 +136,6 @@ impl BlockPage {
             .unwrap_or_default();
         Self {
             ask,
-            origin,
             sel: 0,
             typing: false,
             draft,
@@ -251,19 +240,9 @@ pub(super) fn from_log(seq: &[super::scroll::Seg<'_>], cursor: usize) -> Option<
         Some(super::scroll::Seg::Ask(line)) => line
             .block
             .as_ref()
-            .map(|ask| BlockPage::open(Ask::clone(ask), Origin::Log)),
+            .map(|ask| BlockPage::open(Ask::clone(ask))),
         _ => None,
     }
-}
-
-/// The page Enter on `label`'s agent row opens while that agent is
-/// asking. The repo pause is the human's own question, authored under
-/// the master only because blocks live in agent dirs, so it does not
-/// make the master an asking agent.
-pub(super) fn from_agent(label: &str, live: &[BlockEntry]) -> Option<BlockPage> {
-    live.iter()
-        .find(|b| b.creator == label && b.pending() && b.name != PAUSE)
-        .map(|b| BlockPage::open(Ask::of(b), Origin::Agent(label.to_owned())))
 }
 
 /// Answer exactly `ask` with `text`: the store refuses it if the name has
@@ -378,7 +357,6 @@ mod tests {
         for continuation in 1..lines.len() - 1 {
             let page = opened_from_log(&s, continuation).expect("every question line opens");
             assert_eq!(page.ask, Ask::of(&s.blocks[1]), "line {continuation}");
-            assert_eq!(page.origin, Origin::Log);
         }
         assert_eq!(
             opened_from_log(&s, lines.len() - 1),
@@ -388,33 +366,20 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_an_asking_agents_row_opens_its_question() {
+    fn enter_on_an_asking_agents_row_opens_the_agent() {
         let mut s = two_agent_snap();
-        s.blocks = vec![
-            entry("claude", PAUSE, "01", "held for the release"),
-            entry("codex", "scope", "02", "Ship it?"),
-        ];
+        s.blocks = vec![entry("codex", "scope", "02", "Ship it?")];
         let rows = panel_row_list(&s, 80);
-        let enter = |label: &str| {
-            let sel = rows
-                .iter()
-                .position(|r| matches!(r, super::super::input::PanelRow::Agent(i) if s.agents[*i].label == label))
-                .unwrap();
-            match agent_panel_action(sel, &rows, Key::Enter) {
-                PanelAction::OpenDetail(i) => agent_row_enter(i, &s),
-                other => panic!("{other:?}"),
+        let sel = rows
+            .iter()
+            .position(|r| *r == super::super::input::PanelRow::Agent(1))
+            .unwrap();
+        match agent_panel_action(sel, &rows, Key::Enter) {
+            PanelAction::OpenDetail(i) => {
+                assert_eq!(agent_row_enter(i), Mode::AgentDetail { idx: 1, sel: 0 })
             }
-        };
-        let (mode, page) = enter("codex");
-        assert_eq!(mode, Mode::BlockPage);
-        let page = page.unwrap();
-        assert_eq!(page.ask, Ask::of(&s.blocks[1]));
-        assert_eq!(page.origin, Origin::Agent("codex".into()));
-        assert_eq!(
-            enter("claude"),
-            (Mode::AgentDetail { idx: 0, sel: 0 }, None),
-            "the repo pause is the human's question, not the master's"
-        );
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -548,12 +513,7 @@ mod tests {
     fn esc_returns_to_the_buttons_keeping_the_draft_then_leaves() {
         let mut s = two_agent_snap();
         s.blocks = vec![entry("codex", "scope", "02", "Ship it?")];
-        let rows = panel_row_list(&s, 80);
-        let codex_row = rows
-            .iter()
-            .position(|r| *r == super::super::input::PanelRow::Agent(1))
-            .unwrap();
-        let mut slot = agent_row_enter(1, &s).1;
+        let mut slot = opened_from_log(&s, 0);
         let mut calls = Vec::new();
         let mut keys = typed("draft");
         keys.push(AnyKey::Text(TextKey::Esc));
@@ -571,8 +531,8 @@ mod tests {
                 &[AnyKey::Cmd(Key::Escape)],
                 &mut recorder(&mut calls)
             ),
-            PageStep::To(Mode::AgentPanel { sel: codex_row }),
-            "back to the row it was opened from"
+            PageStep::To(Mode::LogScroll),
+            "back to the log it was opened from"
         );
         assert_eq!(slot, None);
         assert!(calls.is_empty());

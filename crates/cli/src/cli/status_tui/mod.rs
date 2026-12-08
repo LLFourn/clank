@@ -742,51 +742,25 @@ fn drive_block_page(
         layout.viewport.max(1),
         answer,
     );
-    let back = |slot: &mut Option<block_page::BlockPage>| {
-        let origin = slot.take().map(|p| p.origin);
-        origin_mode(origin.as_ref(), snapshot, cols)
-    };
     match nav {
         block_page::Nav::Stay => PageStep::To(Mode::BlockPage),
         block_page::Nav::Quit => PageStep::Quit,
-        block_page::Nav::Leave => PageStep::To(back(slot)),
-        block_page::Nav::Answered => PageStep::Answered(back(slot)),
-    }
-}
-
-/// The surface a block page was opened from, as it stands now.
-fn origin_mode(
-    origin: Option<&block_page::Origin>,
-    snapshot: &StatusSnapshot,
-    cols: usize,
-) -> Mode {
-    match origin {
-        Some(block_page::Origin::Agent(label)) if !snapshot.agents.is_empty() => {
-            let rows = panel_row_list(snapshot, cols);
-            let sel = rows
-                .iter()
-                .position(|r| {
-                    matches!(r, PanelRow::Agent(i)
-                        if snapshot.agents.get(*i).is_some_and(|a| &a.label == label))
-                })
-                .unwrap_or(0);
-            Mode::AgentPanel { sel }
+        block_page::Nav::Leave => {
+            *slot = None;
+            PageStep::To(Mode::LogScroll)
         }
-        _ => Mode::LogScroll,
+        block_page::Nav::Answered => {
+            *slot = None;
+            PageStep::Answered(Mode::LogScroll)
+        }
     }
 }
 
-/// What Enter on agent `idx`'s panel row opens: its question while it
-/// is asking one, its own page otherwise.
-fn agent_row_enter(idx: usize, snapshot: &StatusSnapshot) -> (Mode, Option<block_page::BlockPage>) {
-    match snapshot
-        .agents
-        .get(idx)
-        .and_then(|a| block_page::from_agent(&a.label, &snapshot.blocks))
-    {
-        Some(page) => (Mode::BlockPage, Some(page)),
-        None => (Mode::AgentDetail { idx, sel: 0 }, None),
-    }
+/// What Enter on agent `idx`'s panel row opens: always its own page. A
+/// pending question is answered from its line in the log, so the row
+/// never consults the blocks.
+fn agent_row_enter(idx: usize) -> Mode {
+    Mode::AgentDetail { idx, sel: 0 }
 }
 
 /// Answer the TUI's own `pause` block — the one this screen created.
@@ -4748,7 +4722,7 @@ pub(crate) async fn run_tui(
                                     mode = Mode::AddPicker { sel: 0 };
                                 }
                                 PanelAction::OpenDetail(i) => {
-                                    (mode, block_page) = agent_row_enter(i, &snapshot);
+                                    mode = agent_row_enter(i);
                                 }
                                 PanelAction::OpenQueueItem(q) => {
                                     if let Some(item) = snapshot.queue.get(q) {
