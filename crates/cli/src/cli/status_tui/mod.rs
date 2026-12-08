@@ -1487,21 +1487,22 @@ fn apply_detail_action(
     }
 }
 
-/// Release the session the clear confirm named, and return to that
-/// agent's page whatever happened.
+/// Discard the binding and pending fork the clear confirm named, and
+/// return to that agent's page whatever happened.
 ///
-/// Compare-and-clear through [`crate::agent_store::release_binding`]
-/// against the target captured when the confirm opened, so a binding
-/// that changed after it was shown is left alone, and the page says so.
+/// Compare-and-clear through [`crate::agent_store::clear_launch_state`]
+/// against the target captured when the confirm opened, so state that
+/// changed after it was shown is left alone, and the page says so.
 fn clear_target_session(
     repo: &std::path::Path,
     snapshot: &mut StatusSnapshot,
     target: Option<&crate::cli::status_tui::input::ClearTarget>,
     open: &mut Option<Overlay>,
 ) -> Mode {
+    use crate::agent_store::ClearOutcome;
     let not_cleared = |why: String| Some(Overlay::error("nothing was cleared".to_string(), why));
     let Some(target) = target else {
-        *open = not_cleared("the confirm had no session to clear".to_string());
+        *open = not_cleared("the confirm had nothing to clear".to_string());
         return Mode::AgentPanel { sel: 0 };
     };
     let Some(idx) = relocate_detail(&target.label, &snapshot.agents) else {
@@ -1516,14 +1517,26 @@ fn clear_target_session(
             return page;
         }
     };
-    let id = &target.session.id;
-    match crate::agent_store::release_binding(repo, &label, id) {
-        Ok(true) => snapshot.agents[idx].session = None,
-        Ok(false) => {
+    let session = target.session.as_ref().map(|s| &s.id);
+    match crate::agent_store::clear_launch_state(repo, &label, session, target.fork.as_ref()) {
+        Ok(ClearOutcome::Cleared) => {
+            snapshot.agents[idx].session = None;
+            snapshot.agents[idx].pending_fork = None;
+        }
+        Ok(ClearOutcome::BindingChanged) => {
+            *open = not_cleared(match session {
+                Some(id) => format!(
+                    "`{label}` is no longer bound to {}: its binding changed after the \
+                     confirm showed it",
+                    id.as_str()
+                ),
+                None => format!("`{label}` was bound after the confirm showed it unbound"),
+            })
+        }
+        Ok(ClearOutcome::Stale(stale)) => *open = not_cleared(stale.to_string()),
+        Ok(ClearOutcome::ForkChanged) => {
             *open = not_cleared(format!(
-                "`{label}` is no longer bound to {}: its binding changed after the confirm \
-                 showed it",
-                id.as_str()
+                "`{label}`'s pending fork changed after the confirm showed it"
             ))
         }
         Err(e) => {
@@ -4780,7 +4793,7 @@ pub(crate) async fn run_tui(
                                     detail_actions(
                                         a.role,
                                         reconcile_worker.session_found() == Some(true),
-                                        a.session.is_some(),
+                                        a.clearable(),
                                     )
                                 })
                                 .unwrap_or_default();
@@ -11464,7 +11477,8 @@ pub(crate) mod tests {
     fn target(label: &str, id: &str) -> crate::cli::status_tui::input::ClearTarget {
         crate::cli::status_tui::input::ClearTarget {
             label: label.to_string(),
-            session: bound(clank_core::vocab::Tool::Codex, id),
+            session: Some(bound(clank_core::vocab::Tool::Codex, id)),
+            fork: None,
         }
     }
 
@@ -11485,11 +11499,7 @@ pub(crate) mod tests {
 
         assert_eq!(next, Mode::AgentDetail { idx: 1, sel: 0 });
         assert_eq!(bound_id(repo.path(), "codex").as_deref(), Some("session-b"));
-        let said = open.expect("the page says nothing was cleared");
-        let OverlayData::Error { title, message } = &said.data else {
-            panic!("a refusal is an error overlay");
-        };
-        assert_eq!(title, "nothing was cleared");
+        let message = refusal(open);
         assert!(message.contains("changed"), "{message}");
     }
 
@@ -11522,7 +11532,8 @@ pub(crate) mod tests {
             target,
             ClearTarget {
                 label: "codex".to_string(),
-                session: bound(clank_core::vocab::Tool::Codex, "session-a"),
+                session: Some(bound(clank_core::vocab::Tool::Codex, "session-a")),
+                fork: None,
             }
         );
         let mut open = None;
@@ -11554,8 +11565,11 @@ pub(crate) mod tests {
 
         let (_, target) = open_clear_confirm(&s.agents[1]).expect("codex is bound");
         assert_eq!(
-            (target.label.as_str(), target.session.id.as_str()),
-            ("codex", "session-b")
+            (
+                target.label.as_str(),
+                target.session.as_ref().map(|s| s.id.as_str())
+            ),
+            ("codex", Some("session-b"))
         );
         let mut open = None;
         clear_target_session(repo.path(), &mut s, Some(&target), &mut open);
@@ -11565,6 +11579,173 @@ pub(crate) mod tests {
             Some("session-a"),
             "the page painted last is untouched"
         );
+    }
+
+    fn seed_fork(repo: &std::path::Path, label: &str, child: Option<&str>) {
+        let mut spec = crate::cli::opencode_fork::tests::opencode_spec();
+        spec.opencode = Some(crate::cli::fork::OpenCodeForkIntent {
+            child_id: child.map(String::from),
+        });
+        crate::cli::fork::save_fork_spec(
+            repo,
+            &clank_core::ids::AgentLabel::parse(label).unwrap(),
+            &spec,
+        )
+        .unwrap();
+    }
+
+    fn shown_fork(repo: &std::path::Path, label: &str) -> Option<crate::cli::fork::PendingFork> {
+        crate::cli::fork::pending_fork(repo, &clank_core::ids::AgentLabel::parse(label).unwrap())
+            .unwrap()
+    }
+
+    fn fork_kept(repo: &std::path::Path, label: &str) -> bool {
+        crate::cli::fork::fork_spec_path(repo, &clank_core::ids::AgentLabel::parse(label).unwrap())
+            .exists()
+    }
+
+    fn refusal(open: Option<Overlay>) -> String {
+        let said = open.expect("the page says nothing was cleared");
+        let OverlayData::Error { title, message } = &said.data else {
+            panic!("a refusal is an error overlay");
+        };
+        assert_eq!(title, "nothing was cleared");
+        message.clone()
+    }
+
+    /// A fork whose preparation failed leaves the agent unbound with an
+    /// intent every start retries: the page offers to discard it.
+    #[test]
+    fn an_unbound_agent_with_a_pending_fork_clears_it() {
+        use crate::cli::status_tui::input::{
+            DetailNav, agent_detail_nav, detail_actions, open_clear_confirm,
+        };
+        let repo = detail_repo();
+        seed_fork(repo.path(), "codex", None);
+        let mut s = two_agent_snap();
+        s.agents[1].pending_fork = shown_fork(repo.path(), "codex");
+
+        let actions = detail_actions(s.agents[1].role, false, s.agents[1].clearable());
+        let nav = agent_detail_nav(0, &actions, Key::Char(b'u'));
+        assert_eq!(nav, DetailNav::Activate(DetailAction::ClearSession));
+        let (_, target) = open_clear_confirm(&s.agents[1]).expect("codex has a pending fork");
+        assert_eq!(target.session, None);
+        let mut open = None;
+        clear_target_session(repo.path(), &mut s, Some(&target), &mut open);
+
+        assert!(open.is_none(), "the confirm clears what it named");
+        assert!(!fork_kept(repo.path(), "codex"));
+        assert_eq!(s.agents[1].pending_fork, None);
+        assert!(!s.agents[1].clearable());
+    }
+
+    #[test]
+    fn a_bound_agent_with_a_pending_fork_clears_both() {
+        let repo = detail_repo();
+        bind(repo.path(), "codex", "session-a");
+        seed_fork(repo.path(), "codex", Some("session-a"));
+        let mut s = two_agent_snap();
+        s.agents[1].session = Some(bound(clank_core::vocab::Tool::Codex, "session-a"));
+        s.agents[1].pending_fork = shown_fork(repo.path(), "codex");
+        let (_, target) = crate::cli::status_tui::input::open_clear_confirm(&s.agents[1]).unwrap();
+
+        let mut open = None;
+        clear_target_session(repo.path(), &mut s, Some(&target), &mut open);
+
+        assert!(open.is_none(), "the confirm clears what it named");
+        assert_eq!(bound_id(repo.path(), "codex"), None);
+        assert!(!fork_kept(repo.path(), "codex"));
+    }
+
+    /// The confirm authorises discarding what it showed, and nothing
+    /// newer: a fork re-requested, a binding made, or an intent that
+    /// appeared since it opened leaves both binding and intent as they are.
+    #[test]
+    fn launch_state_that_changed_after_the_confirm_showed_it_is_not_cleared() {
+        use crate::cli::status_tui::input::open_clear_confirm;
+
+        let repo = detail_repo();
+        seed_fork(repo.path(), "codex", None);
+        let mut s = two_agent_snap();
+        s.agents[1].pending_fork = shown_fork(repo.path(), "codex");
+        let (_, target) = open_clear_confirm(&s.agents[1]).unwrap();
+        seed_fork(repo.path(), "codex", Some("ses_1a2b3c4d5e6eOtherCCCCCCCCC"));
+        let mut open = None;
+        clear_target_session(repo.path(), &mut s, Some(&target), &mut open);
+        assert!(refusal(open).contains("pending fork changed"));
+        assert!(fork_kept(repo.path(), "codex"));
+
+        let repo = detail_repo();
+        seed_fork(repo.path(), "codex", None);
+        let mut s = two_agent_snap();
+        s.agents[1].pending_fork = shown_fork(repo.path(), "codex");
+        let (_, target) = open_clear_confirm(&s.agents[1]).unwrap();
+        bind(repo.path(), "codex", "session-b");
+        let mut open = None;
+        clear_target_session(repo.path(), &mut s, Some(&target), &mut open);
+        assert!(refusal(open).contains("was bound after"));
+        assert!(fork_kept(repo.path(), "codex"));
+        assert_eq!(bound_id(repo.path(), "codex").as_deref(), Some("session-b"));
+
+        let repo = detail_repo();
+        bind(repo.path(), "codex", "session-a");
+        let mut s = two_agent_snap();
+        s.agents[1].session = Some(bound(clank_core::vocab::Tool::Codex, "session-a"));
+        let (_, target) = open_clear_confirm(&s.agents[1]).unwrap();
+        seed_fork(repo.path(), "codex", None);
+        let mut open = None;
+        clear_target_session(repo.path(), &mut s, Some(&target), &mut open);
+        assert!(refusal(open).contains("pending fork changed"));
+        assert!(fork_kept(repo.path(), "codex"));
+        assert_eq!(bound_id(repo.path(), "codex").as_deref(), Some("session-a"));
+    }
+
+    /// A TUI kept up on a replaced build begins no clear: neither the
+    /// intent nor the binding is touched, and the page says why. The same
+    /// confirm on the installed build clears what it showed.
+    #[test]
+    fn a_stale_build_clears_nothing_and_a_current_one_clears_what_it_showed() {
+        use crate::upgrade::tests::{AsProcess, Installed};
+        for with_binding in [false, true] {
+            for stale in [true, false] {
+                let repo = detail_repo();
+                if with_binding {
+                    bind(repo.path(), "codex", "session-a");
+                }
+                seed_fork(repo.path(), "codex", Some("ses_1a2b3c4d5e6eOtherCCCCCCCCC"));
+                let mut s = two_agent_snap();
+                if with_binding {
+                    s.agents[1].session = Some(bound(clank_core::vocab::Tool::Codex, "session-a"));
+                }
+                s.agents[1].pending_fork = shown_fork(repo.path(), "codex");
+                let (_, target) =
+                    crate::cli::status_tui::input::open_clear_confirm(&s.agents[1]).unwrap();
+                let dir = repo.path().join(".clank/agents/codex");
+                let files = || ["fork.json", "state.json"].map(|f| std::fs::read(dir.join(f)).ok());
+                let before = files();
+
+                let installed = Installed::current();
+                let authority = installed.authority();
+                let _as = AsProcess::of(&authority);
+                if stale {
+                    installed.replace(1);
+                }
+                let mut open = None;
+                clear_target_session(repo.path(), &mut s, Some(&target), &mut open);
+
+                let case = format!("binding: {with_binding}, stale: {stale}");
+                if stale {
+                    let message = refusal(open);
+                    assert!(message.contains("no longer writes"), "{case}: {message}");
+                    assert_eq!(files(), before, "{case}");
+                    assert!(s.agents[1].pending_fork.is_some(), "{case}");
+                } else {
+                    assert!(open.is_none(), "{case}: the confirm clears what it named");
+                    assert!(!fork_kept(repo.path(), "codex"), "{case}");
+                    assert_eq!(bound_id(repo.path(), "codex"), None, "{case}");
+                }
+            }
+        }
     }
 
     #[test]

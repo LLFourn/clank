@@ -78,6 +78,24 @@ pub(super) fn mutate<T>(
     guard: &StateGuard,
     edit: impl FnOnce(&mut Identity) -> T,
 ) -> anyhow::Result<T> {
+    mutate_as(guard, None, edit)
+}
+
+/// [`mutate`] under a permit the caller already holds, for a write that
+/// must not be refused after the caller's earlier ones were made.
+pub(super) fn mutate_permitted<T>(
+    guard: &StateGuard,
+    permit: &crate::upgrade::Permit,
+    edit: impl FnOnce(&mut Identity) -> T,
+) -> anyhow::Result<T> {
+    mutate_as(guard, Some(permit), edit)
+}
+
+fn mutate_as<T>(
+    guard: &StateGuard,
+    held: Option<&crate::upgrade::Permit>,
+    edit: impl FnOnce(&mut Identity) -> T,
+) -> anyhow::Result<T> {
     let path = state::path(guard.agent_dir());
     let mut doc = match versioned::read_stored(&path, state::VERSION)? {
         Some(stored) if stored.versioned => stored.doc,
@@ -103,7 +121,10 @@ pub(super) fn mutate<T>(
                 doc.insert(key.into(), after[key].clone());
             }
         }
-        let _permit = crate::upgrade::writing()?;
+        let _asked = match held {
+            Some(_) => None,
+            None => Some(crate::upgrade::writing()?),
+        };
         versioned::write(&path, &doc, state::VERSION)?;
     }
     Ok(result)

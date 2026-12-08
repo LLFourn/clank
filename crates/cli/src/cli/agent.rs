@@ -397,7 +397,6 @@ async fn start_with(
                     )
                 }
                 Some(spec) if spec.prepares_opencode_child() => {
-                    super::opencode_fork::validate_profile(desc.launch.as_ref())?;
                     if print {
                         eprintln!(
                             "OpenCode fork: fork {} with session.fork, move the child into {} \
@@ -1272,7 +1271,6 @@ fn compose_prepared_opencode(
     api: &dyn super::opencode_fork::Api,
 ) -> anyhow::Result<ComposedLaunch> {
     let launch = desc.launch.as_ref();
-    super::opencode_fork::validate_profile(launch)?;
     let backend = opencode_backend(repo, launch);
     let session = super::opencode_fork::prepare(repo, label, &backend, superseded, api)?;
     Ok(compose_launch(
@@ -5430,26 +5428,114 @@ mod tests {
         }
     }
 
+    /// A profile that selects OpenCode's server prepares its fork through
+    /// that server and launches the child on it: every `opencode api` call
+    /// the real composer runs, and the launch itself, carry the profile's
+    /// server args and environment.
     #[test]
-    fn a_backend_selecting_profile_is_refused_before_any_call_or_write() {
-        let (_d, repo) = opencode_fork_repo();
-        let path = crate::cli::fork::fork_spec_path(&repo, &lbl("tester"));
-        let before = std::fs::read(&path).unwrap();
-        let spec = crate::cli::fork::load_fork_spec(&repo, &lbl("tester"))
-            .unwrap()
-            .unwrap();
-        for args in [
-            &["--server", "http://h:1"][..],
+    fn an_opencode_fork_prepares_and_launches_on_the_profiles_server() {
+        use crate::cli::opencode_fork::tests::{CHILD, opencode_spec};
+        use std::os::unix::fs::PermissionsExt;
+        for server in [
+            &["--standalone"][..],
+            &["--server", "http://h:1"],
             &["--server=http://h:1"],
-            &["--standalone"],
         ] {
-            let desc = opencode_profile(args);
-            let err =
-                compose_prepared_opencode(&repo, &lbl("tester"), &desc, None, &spec, &NoApiCalls)
-                    .unwrap_err();
-            assert!(format!("{err:#}").contains("--s"), "{err:#}");
-            assert_eq!(std::fs::read(&path).unwrap(), before);
-            assert_eq!(binding(&repo, "tester"), None);
+            let bin = tempfile::tempdir().unwrap();
+            let program = bin.path().join("opencode");
+            std::fs::write(
+                &program,
+                format!(
+                    "#!/bin/sh\n\
+                     method=\n\
+                     for a in \"$@\"; do case \"$a\" in session.*) method=\"$a\";; esac; done\n\
+                     {{ printf '%s\\n' \"$@\"; printf 'env %s %s\\n----\\n' \"$PROFILE_MARK\" \
+                     \"$OPENCODE_DISABLE_CLAUDE_CODE_SKILLS\"; }} >> \"$0.log\"\n\
+                     case \"$method\" in\n\
+                     session.fork) printf '{{\"data\":{{\"id\":\"{CHILD}\"}}}}' ;;\n\
+                     session.get) printf '{{\"data\":{{\"id\":\"{CHILD}\",\"location\":\
+                     {{\"directory\":\"%s\"}}}}}}' \"$(pwd -P)\" ;;\n\
+                     esac\n"
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let repo = dir.path().canonicalize().unwrap();
+            let label = lbl("tester");
+            let spec = opencode_spec();
+            crate::cli::fork::save_fork_spec(&repo, &label, &spec).unwrap();
+            let server: Vec<String> = server.iter().map(|a| a.to_string()).collect();
+            let desc = AgentDescription {
+                tool: Tool::OpenCode,
+                launch: Some(LaunchConfig {
+                    command: Some(program.to_string_lossy().into_owned()),
+                    args: ["--model".to_string(), "m".to_string()]
+                        .into_iter()
+                        .chain(server.iter().cloned())
+                        .collect(),
+                    env: [("PROFILE_MARK".to_string(), "p".to_string())].into(),
+                }),
+                initial_prompt: None,
+            };
+
+            let composed = compose_prepared_opencode(
+                &repo,
+                &label,
+                &desc,
+                None,
+                &spec,
+                &crate::cli::opencode_fork::Cli,
+            )
+            .unwrap_or_else(|e| panic!("{server:?}: {e:#}"));
+
+            let log = std::fs::read_to_string(bin.path().join("opencode.log")).unwrap();
+            let calls: Vec<Vec<&str>> = log
+                .split_terminator("----\n")
+                .map(|c| c.lines().collect())
+                .collect();
+            let methods: Vec<&str> = calls.iter().map(|c| c[1 + server.len()]).collect();
+            let announced: &[&str] = if server[0] == "--standalone" {
+                &[]
+            } else {
+                &["session.get", "session.update"]
+            };
+            assert_eq!(
+                methods,
+                [
+                    &["session.fork", "session.move", "session.get"][..],
+                    announced
+                ]
+                .concat(),
+                "{server:?}"
+            );
+            for call in &calls {
+                assert_eq!(call[0], "api", "{server:?}: {call:?}");
+                assert_eq!(&call[1..=server.len()], server.as_slice(), "{call:?}");
+                assert_eq!(*call.last().unwrap(), "env p 1", "{server:?}: {call:?}");
+            }
+            assert!(
+                composed
+                    .args
+                    .windows(server.len())
+                    .any(|w| w == server.as_slice()),
+                "{server:?}: {:?}",
+                composed.args
+            );
+            assert_eq!(
+                composed
+                    .env_overrides
+                    .get("PROFILE_MARK")
+                    .map(String::as_str),
+                Some("p")
+            );
+            assert_eq!(
+                crate::agent_store::binding(&repo, &label)
+                    .unwrap()
+                    .map(|s| s.id.as_str().to_string())
+                    .as_deref(),
+                Some(CHILD)
+            );
         }
     }
 

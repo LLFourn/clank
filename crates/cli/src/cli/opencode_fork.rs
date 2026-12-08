@@ -47,21 +47,6 @@ pub(crate) fn server_args(launch: Option<&LaunchConfig>) -> Vec<String> {
     out
 }
 
-/// `opencode api` cannot be pointed at the server a profile's
-/// `--server`/`--standalone` selects, so such a profile cannot be prepared.
-pub(crate) fn validate_profile(launch: Option<&LaunchConfig>) -> anyhow::Result<()> {
-    for arg in launch.into_iter().flat_map(|l| &l.args) {
-        let flag = arg.split('=').next().unwrap_or(arg);
-        anyhow::ensure!(
-            !["--server", "--standalone"].contains(&flag),
-            "an OpenCode fork cannot be prepared under a launch profile with `{flag}`: \
-             `opencode api` would fork in a different session store than the one the \
-             pane opens. Change the profile with `clank agent config`"
-        );
-    }
-    Ok(())
-}
-
 pub(crate) enum CallError {
     /// OpenCode never acted: it did not start, or refused before acting.
     Refused(anyhow::Error),

@@ -493,24 +493,6 @@ fn recovery_refuses_what_it_cannot_settle() {
 }
 
 #[test]
-fn backend_selecting_profiles_are_refused() {
-    let with = |args: &[&str]| LaunchConfig {
-        command: None,
-        args: args.iter().map(|a| a.to_string()).collect(),
-        env: BTreeMap::new(),
-    };
-    for args in [
-        &["--server", "http://h:1"][..],
-        &["--server=http://h:1"],
-        &["--standalone"],
-    ] {
-        assert!(validate_profile(Some(&with(args))).is_err(), "{args:?}");
-    }
-    validate_profile(Some(&with(&["--model", "m", "--agent", "a"]))).unwrap();
-    validate_profile(None).unwrap();
-}
-
-#[test]
 fn only_a_missing_session_reads_as_a_refusal() {
     assert!(names_missing_session(
         &json!({ "_tag": "SessionNotFoundError", "sessionID": SOURCE })

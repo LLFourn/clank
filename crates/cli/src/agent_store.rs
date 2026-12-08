@@ -512,6 +512,71 @@ pub fn release_binding(
     })
 }
 
+/// What [`clear_launch_state`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ClearOutcome {
+    Cleared,
+    /// Nothing was discarded: the binding is not the one shown.
+    BindingChanged,
+    /// Nothing was discarded: the fork intent is not the one shown.
+    ForkChanged,
+    /// Nothing was discarded: this process's build has been replaced.
+    Stale(crate::upgrade::Stale),
+}
+
+/// Discard everything a start of `label` would resume — its binding and
+/// its pending fork intent — only while both are exactly what was shown,
+/// absence included. The intent goes first: a binding left behind by a
+/// failed unbind resumes, but an intent left behind forks again. One
+/// permit covers both, so a build replaced between them cannot leave the
+/// clear half done.
+pub(crate) fn clear_launch_state(
+    repo: &Path,
+    label: &AgentLabel,
+    session: Option<&SessionId>,
+    fork: Option<&crate::cli::fork::PendingFork>,
+) -> anyhow::Result<ClearOutcome> {
+    let guard = StateGuard::acquire(repo, label)?;
+    let permit = match crate::upgrade::writing() {
+        Ok(permit) => permit,
+        Err(stale) => return Ok(ClearOutcome::Stale(stale)),
+    };
+    if binding(repo, label)?.map(|s| s.id).as_ref() != session {
+        return Ok(ClearOutcome::BindingChanged);
+    }
+    match fork {
+        Some(shown) => {
+            if !crate::cli::fork::discard_fork_locked(&guard, &permit, shown)? {
+                return Ok(ClearOutcome::ForkChanged);
+            }
+        }
+        None => {
+            if crate::cli::fork::pending_fork(repo, label)?.is_some() {
+                return Ok(ClearOutcome::ForkChanged);
+            }
+        }
+    }
+    if let Some(session) = session {
+        identity::mutate_permitted(&guard, &permit, |id| {
+            if id.binding.as_ref().is_some_and(|s| &s.id == session) {
+                id.binding = None;
+            }
+        })
+        .with_context(|| {
+            format!(
+                "`{label}` is still bound to {}{}",
+                session.as_str(),
+                if fork.is_some() {
+                    ", though its pending fork was discarded"
+                } else {
+                    ""
+                }
+            )
+        })?;
+    }
+    Ok(ClearOutcome::Cleared)
+}
+
 /// Serializes every write of ONE agent's `state.json` and `config.json`:
 /// its binding's transitions and every other part.
 ///

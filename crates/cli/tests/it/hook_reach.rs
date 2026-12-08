@@ -124,7 +124,7 @@ const EXCEPTIONS: &[Exception] = &[
         why: "the session an agent's state binds, parsed as identity alone",
     },
     Exception {
-        at: "crate::agent_store::identity::mutate",
+        at: "crate::agent_store::identity::mutate_as",
         may: &["clank_user_config::versioned::read_stored"],
         keys: &["binding", "resume_pending", "bound"],
         targets: &["Identity"],

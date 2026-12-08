@@ -220,8 +220,8 @@ pub(super) enum DetailAction {
     /// picker: unlike every sibling action it needs a SECOND operand,
     /// since it acts on this agent AND an incoming one.
     Swap,
-    /// Forget the agent's bound session (behind the confirm) — offered
-    /// only while one is bound.
+    /// Discard the agent's bound session and pending fork (behind the
+    /// confirm) — offered only while it has either.
     ClearSession,
     /// Bring back this agent's pane — offered only when the worker's
     /// last listing found no live one.
@@ -235,12 +235,12 @@ pub(super) enum DetailAction {
 /// The detail-page actions for `role`, in display order. Master gets a
 /// reduced set (no review checkboxes / promote / remove): the UI hide is
 /// primary, and the cores refuse anyway (defense in depth). Clearing the
-/// session is there only while one is `bound`; Reopen whenever the
+/// session is there only while the agent is `clearable`; Reopen whenever the
 /// workspace session has been found, independently of pane presence.
 pub(super) fn detail_actions(
     role: crate::cli::teams_config::RosterRole,
     session_found: bool,
-    bound: bool,
+    clearable: bool,
 ) -> Vec<DetailAction> {
     use crate::cli::teams_config::RosterRole;
     use DetailAction::*;
@@ -257,7 +257,7 @@ pub(super) fn detail_actions(
         actions.push(PromoteToMaster);
     }
     actions.push(Swap);
-    if bound {
+    if clearable {
         actions.push(ClearSession);
     }
     if session_found {
@@ -2002,7 +2002,7 @@ pub(super) fn settle_detail_cursor(
         *shown = None;
         return mode;
     };
-    let now = detail_actions(agent.role, session_found, agent.session.is_some());
+    let now = detail_actions(agent.role, session_found, agent.clearable());
     let sel = match shown {
         Some(last) if *last != now => rebind_detail_sel(last, sel, &now),
         Some(_) => sel,
@@ -2030,8 +2030,9 @@ impl SeenSession {
     }
 }
 
-/// What the clear confirm will release: an agent and the session it was
-/// bound to when the confirm opened.
+/// What the clear confirm will discard: an agent's binding and pending
+/// fork as they stood when the confirm opened, at least one of them
+/// present.
 ///
 /// Captured from the roster row in the SAME keystroke that opens the
 /// confirm, never from a painted frame: keys arrive in batches, and a
@@ -2040,20 +2041,22 @@ impl SeenSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ClearTarget {
     pub(super) label: String,
-    pub(super) session: clank_core::Session,
+    pub(super) session: Option<clank_core::Session>,
+    pub(super) fork: Option<crate::cli::fork::PendingFork>,
 }
 
 impl ClearTarget {
     pub(super) fn of(agent: &crate::cli::status::AgentAutoRow) -> Option<Self> {
-        Some(Self {
+        agent.clearable().then(|| Self {
             label: agent.label.clone(),
-            session: agent.session.clone()?,
+            session: agent.session.clone(),
+            fork: agent.pending_fork.clone(),
         })
     }
 }
 
 /// Open the clear confirm on `agent`: the confirm and what it will
-/// release, taken together, or `None` when the agent is not bound.
+/// discard, taken together, or `None` when it has nothing to discard.
 pub(super) fn open_clear_confirm(
     agent: &crate::cli::status::AgentAutoRow,
 ) -> Option<(Mode, ClearTarget)> {
@@ -3942,16 +3945,16 @@ mod tests {
     }
 
     #[test]
-    fn clearing_the_session_is_offered_only_while_one_is_bound() {
+    fn clearing_the_session_is_offered_only_while_there_is_something_to_clear() {
         use crate::cli::teams_config::RosterRole;
         for role in [RosterRole::Master, RosterRole::Commit] {
             assert!(
                 detail_actions(role, false, true).contains(&DetailAction::ClearSession),
-                "{role:?}, bound"
+                "{role:?}, clearable"
             );
             assert!(
                 !detail_actions(role, false, false).contains(&DetailAction::ClearSession),
-                "{role:?}, unbound"
+                "{role:?}, nothing to clear"
             );
         }
     }
@@ -4092,6 +4095,7 @@ mod tests {
             tool: "codex".into(),
             invocation: "codex".into(),
             session: None,
+            pending_fork: None,
             waiting_for_you: None,
             state: None,
             asking: None,
@@ -4935,6 +4939,7 @@ mod tests {
                 tool: "claude".to_string(),
                 invocation: "claude".to_string(),
                 session: None,
+                pending_fork: None,
                 waiting_for_you: None,
                 state: None,
                 asking: None,

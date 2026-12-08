@@ -374,9 +374,10 @@ child session is prepared before it launches: `opencode api session.fork`
 copies the source, `session.move` places the child in the fork, and
 `session.get` must confirm it is stored there before clank binds it and
 launches `opencode --session <child>`. Preparation uses the profile's
-executable and `launch.env` in the fork; a profile selecting a server
-(`--server`, `--standalone`) is refused, since `opencode api` would fork in
-another store. A forked OpenCode agent with no source session starts fresh
+executable, `launch.env` and `--standalone`/`--server` in the fork, so every
+call reaches the server the pane will open; `session.get`'s answer, not a
+read of the store, confirms the child, so a `--server` fork prepares too. A
+forked OpenCode agent with no source session starts fresh
 and is asked to bind itself. agy's SessionStart runs at a new conversation's
 first prompt, so clank launches it with one (`-i`), trusts the workspace for
 that session only (`--settings '{"trustedWorkspaces":[…]}'`), and resumes it
@@ -1980,6 +1981,14 @@ the next start moves it into the fork and confirms it there before binding it.
 Or delete any stray child and run `clank fork recover <agent> --forget`, and
 the next start forks afresh. Either refuses an agent that is already bound or
 already has a recorded child, and touches no other agent.
+
+**A forked agent fails every start the same way:** a fork whose preparation
+failed leaves the agent unbound with its fork pending, and each start retries
+it. In `clank tui`, the agent's page offers **clear session** while the agent
+is bound or has a pending fork; it discards both, after a confirm that names
+what it discards, so the next start is fresh. It refuses if either changed
+after the confirm showed it. Discarding a pending OpenCode fork does not
+delete a child session OpenCode may already have made; the confirm says so.
 
 **Building takes minutes and `cargo test` seems to hang before any
 test runs** — on macOS, that is Gatekeeper. `syspolicyd` assesses
