@@ -5953,7 +5953,7 @@ mod tests {
         rows: u16,
         cols: u16,
     ) -> Vec<String> {
-        use crate::cli::status_tui::block_page::{Ask, BlockPage, Origin};
+        use crate::cli::status_tui::block_page::{Ask, BlockPage};
         let mut s = snap(None, vec![]);
         s.blocks = vec![crate::cli::block::BlockEntry {
             creator: "codex".into(),
@@ -5965,7 +5965,7 @@ mod tests {
             nudge: None,
             unreadable: None,
         }];
-        let mut open = BlockPage::open(Ask::of(&s.blocks[0]), Origin::Log);
+        let mut open = BlockPage::open(Ask::of(&s.blocks[0]));
         page(&mut open);
         let mut view = PanelView::just(Mode::BlockPage);
         view.block_page = Some(&open);
