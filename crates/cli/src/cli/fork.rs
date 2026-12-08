@@ -318,8 +318,10 @@ fn linked_worktree_on_branch(repo: &Path, name: &str) -> anyhow::Result<Option<P
         .map(|(path, _)| PathBuf::from(path)))
 }
 
+const FORK_SPEC_FILE: &str = "fork.json";
+
 pub fn fork_spec_path(repo: &Path, label: &AgentLabel) -> PathBuf {
-    repo.join(format!(".clank/agents/{}/fork.json", label.as_str()))
+    repo.join(format!(".clank/agents/{}/{FORK_SPEC_FILE}", label.as_str()))
 }
 
 pub fn load_fork_spec(repo: &Path, label: &AgentLabel) -> anyhow::Result<Option<ForkSpec>> {
@@ -369,6 +371,61 @@ pub fn take_fork_spec(repo: &Path, label: &AgentLabel) -> anyhow::Result<Option<
         let _ = std::fs::remove_file(fork_spec_path(repo, label));
     }
     Ok(spec)
+}
+
+/// A fork intent a start would act on, as it was read: what a person is
+/// shown before discarding it, and the record that discard compares
+/// against.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct PendingFork {
+    pub(crate) tool: clank_core::vocab::Tool,
+    pub(crate) from_session: Option<String>,
+    /// Present once OpenCode was asked to fork: an OpenCode session may
+    /// exist for it, which discarding the intent leaves in place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) opencode: Option<OpenCodeForkIntent>,
+    /// Two reads that parse alike can still differ, and a discard must
+    /// remove only the intent that was shown.
+    #[serde(skip)]
+    record: Vec<u8>,
+}
+
+pub(crate) fn pending_fork(repo: &Path, label: &AgentLabel) -> anyhow::Result<Option<PendingFork>> {
+    pending_at(&fork_spec_path(repo, label))
+}
+
+fn pending_at(path: &Path) -> anyhow::Result<Option<PendingFork>> {
+    let record = match std::fs::read(path) {
+        Ok(record) => record,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(anyhow::Error::from(e).context(format!("reading `{}`", path.display())));
+        }
+    };
+    let spec: ForkSpec =
+        serde_json::from_slice(&record).with_context(|| format!("parsing `{}`", path.display()))?;
+    Ok(Some(PendingFork {
+        tool: spec.tool,
+        from_session: spec.from_session,
+        opencode: spec.opencode,
+        record,
+    }))
+}
+
+/// Remove the guarded agent's fork intent only while it is still `shown`.
+/// Every preparation holds that lock while it rewrites the intent. A
+/// long-lived TUI reaches this, so it takes the upgrade permit.
+pub(crate) fn discard_fork_locked(
+    guard: &crate::agent_store::StateGuard,
+    _permit: &crate::upgrade::Permit,
+    shown: &PendingFork,
+) -> anyhow::Result<bool> {
+    let path = guard.agent_dir().join(FORK_SPEC_FILE);
+    if pending_at(&path)?.as_ref() != Some(shown) {
+        return Ok(false);
+    }
+    std::fs::remove_file(&path).with_context(|| format!("removing `{}`", path.display()))?;
+    Ok(true)
 }
 
 /// THE open decision, pure (ruthless 84fb046: the spawn itself is

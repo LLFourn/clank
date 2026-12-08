@@ -195,6 +195,9 @@ pub(crate) struct AgentAutoRow {
     /// unbound — surfaced as a problem on the detail page, since an
     /// unbound agent can't receive work.
     pub(crate) session: Option<clank_core::Session>,
+    /// The fork intent its next start would act on, bound or not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_fork: Option<crate::cli::fork::PendingFork>,
     /// Every piece of background work the agent attends, as its monitor
     /// last published them. Reported, never acted on.
     pub(crate) attending: Vec<crate::cli::agent_state::Attended>,
@@ -224,6 +227,12 @@ impl AgentAutoRow {
     /// Its config was read and binds no session.
     pub(crate) fn unbound(&self) -> bool {
         self.session.is_none() && self.unreadable.is_none()
+    }
+
+    /// It holds launch state a person can discard: a binding, or a
+    /// pending fork intent.
+    pub(crate) fn clearable(&self) -> bool {
+        self.session.is_some() || self.pending_fork.is_some()
     }
 
     /// The bound session the roster's tool has moved away from.
@@ -343,6 +352,10 @@ fn roster_auto_rows(
             config_failed(config_errors, e);
             None
         });
+        let pending_fork = crate::cli::fork::pending_fork(repo, label).unwrap_or_else(|e| {
+            config_failed(config_errors, e);
+            None
+        });
         if let Err(why) = crate::cli::agent_state::read(
             &crate::agent_store::agents_root(repo).join(label.as_str()),
         ) {
@@ -366,6 +379,7 @@ fn roster_auto_rows(
             tool: desc.tool.as_str().to_string(),
             invocation: agent_invocation(desc),
             session,
+            pending_fork,
             attending,
             waiting_for_you: crate::cli::recovery::waiting_for_you(
                 &crate::agent_store::agents_root(repo).join(label.as_str()),
@@ -4728,6 +4742,7 @@ pub(crate) mod dirty_and_wake_tests {
             tool: "claude".to_string(),
             invocation: "claude".to_string(),
             session: None,
+            pending_fork: None,
             waiting_for_you: None,
             state: None,
             asking: None,
@@ -4947,6 +4962,33 @@ pub(crate) mod dirty_and_wake_tests {
             (None, None),
             "another session's count and question"
         );
+    }
+
+    #[test]
+    fn an_unbound_row_carries_the_fork_its_next_start_would_prepare() {
+        let repo = fixture_repo();
+        let label = clank_core::ids::AgentLabel::parse("claude").unwrap();
+        let set = crate::cli::teams_config::RegisteredSet {
+            master: label.clone(),
+            master_desc: crate::cli::teams_config::AgentDescription {
+                tool: clank_core::Tool::OpenCode,
+                launch: None,
+                initial_prompt: None,
+            },
+            members: Vec::new(),
+        };
+        let row = roster_auto_rows(repo.path(), None, &set, &mut Vec::new()).remove(0);
+        assert!(!row.clearable(), "nothing to clear");
+
+        let mut spec = crate::cli::opencode_fork::tests::opencode_spec();
+        spec.opencode = Some(crate::cli::fork::OpenCodeForkIntent { child_id: None });
+        crate::cli::fork::save_fork_spec(repo.path(), &label, &spec).unwrap();
+        let row = roster_auto_rows(repo.path(), None, &set, &mut Vec::new()).remove(0);
+        assert_eq!(row.session, None);
+        let fork = row.pending_fork.as_ref().expect("the intent is on the row");
+        assert_eq!(fork.from_session, spec.from_session);
+        assert_eq!(fork.opencode, spec.opencode);
+        assert!(row.clearable());
     }
 
     /// The invisible attendance of 10 Nov: a state a newer build wrote,

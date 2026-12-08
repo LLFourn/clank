@@ -196,7 +196,7 @@ pub(super) fn render_at(
         let actions = detail_actions(
             agent.role,
             view.session_found == Some(true),
-            agent.session.is_some(),
+            agent.clearable(),
         );
         // The loop settles the cursor by action before every frame;
         // this is only the guard against an index past the end.
@@ -3271,7 +3271,7 @@ pub(super) fn render_agent_detail(
                     key,
                     label: "clear session",
                     value: None,
-                    desc: "forget the bound session, so the next start is fresh",
+                    desc: "forget the bound session and any pending fork, so the next start is fresh",
                     danger: true,
                 },
                 DetailAction::Reopen => MenuRow::Action {
@@ -4598,8 +4598,9 @@ pub(super) fn render_roster_confirm(
 }
 
 /// The clear confirm's body at `cols`, one entry per line: what it
-/// releases, what that does, and — unless the pane is known to be gone —
-/// what it does not. A launched agent carries `CLANK_AGENT`, which names
+/// discards, what that does, and what it does not: an OpenCode child a
+/// fork request may already have made stays in OpenCode, and — unless the
+/// pane is known to be gone — a running session keeps running. A launched agent carries `CLANK_AGENT`, which names
 /// its label before any binding is read, so a process still running
 /// resolves the label again at its next turn.
 fn clear_confirm_body(
@@ -4608,20 +4609,64 @@ fn clear_confirm_body(
     cols: usize,
 ) -> Vec<String> {
     let label = &target.label;
+    let forgets = target.session.as_ref().map(|s| {
+        format!(
+            "Forgets {} session {} and ends the wait it has parked",
+            s.tool.as_str(),
+            s.id.as_str()
+        )
+    });
+    let discards = target.fork.as_ref().map(|f| {
+        format!(
+            "{} {label}'s pending {} fork{}",
+            if forgets.is_some() {
+                "discards"
+            } else {
+                "Discards"
+            },
+            f.tool.as_str(),
+            f.from_session
+                .as_deref()
+                .map(|s| format!(" of session {s}"))
+                .unwrap_or_default()
+        )
+    });
+    let what = match (forgets, discards) {
+        (Some(forgets), Some(discards)) => format!("{forgets}, and {discards}"),
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => "Discards nothing".to_string(),
+    };
     let mut says = vec![format!(
-        "Forgets {} session {} and ends the wait it has parked, so {label}'s next start is a \
-         fresh session.",
-        target.session.tool.as_str(),
-        target.session.id.as_str()
+        "{what}, so {label}'s next start is a fresh session."
     )];
+    match target.fork.as_ref().and_then(|f| f.opencode.as_ref()) {
+        Some(crate::cli::fork::OpenCodeForkIntent {
+            child_id: Some(child),
+        }) => says.push(format!(
+            "OpenCode already made child session {child} for that fork. Discarding the \
+                 fork does not delete it; delete it in OpenCode if it is unwanted."
+        )),
+        Some(crate::cli::fork::OpenCodeForkIntent { child_id: None }) => says.push(
+            "OpenCode was asked to fork and its reply was lost, so a child session may \
+             exist. Discarding the fork does not delete one; look for it with `opencode \
+             session list` in the source repo."
+                .to_string(),
+        ),
+        None => {}
+    }
     if presence != super::input::Presence::Missing {
         says.push(format!(
             "It does not stop a session that is still running: close {label}'s pane before \
              starting it fresh."
         ));
     }
+    let title = match (&target.session, &target.fork) {
+        (Some(_), Some(_)) => "session and pending fork",
+        (None, Some(_)) => "pending fork",
+        _ => "session",
+    };
     let mut body = vec![emit(
-        &[highlight(format!(" clear `{label}`'s session? "))],
+        &[highlight(format!(" clear `{label}`'s {title}? "))],
         "",
         cols,
     )];
@@ -14033,10 +14078,11 @@ mod tests {
     fn grok_target() -> crate::cli::status_tui::input::ClearTarget {
         crate::cli::status_tui::input::ClearTarget {
             label: "grok".to_string(),
-            session: crate::cli::status_tui::fixtures::bound(
+            session: Some(crate::cli::status_tui::fixtures::bound(
                 clank_core::vocab::Tool::Grok,
                 "019f5eed-8d98-7bc3-8c8b-2f84f27e35a3",
-            ),
+            )),
+            fork: None,
         }
     }
 
@@ -14079,7 +14125,7 @@ mod tests {
     /// what it does is reachable by scrolling.
     #[test]
     fn the_clear_confirm_says_what_clearing_does_and_does_not_do_at_any_size() {
-        let id = grok_target().session.id.as_str().to_string();
+        let id = grok_target().session.unwrap().id.as_str().to_string();
         for (rows, cols) in [(8, 40), (12, 40), (40, 80)] {
             for presence in [Presence::Missing, Presence::Live, Presence::Unknown] {
                 let (frames, text) = clear_confirm_frames(presence, rows, cols);
@@ -14104,6 +14150,83 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The confirm names what it discards, and that discarding a fork
+    /// OpenCode was already asked for leaves any child it made in OpenCode.
+    #[test]
+    fn the_clear_confirm_names_the_session_the_pending_fork_or_both() {
+        use crate::cli::opencode_fork::tests::{CHILD, SOURCE, opencode_spec};
+        let repo = tempfile::tempdir().unwrap();
+        let label = clank_core::ids::AgentLabel::parse("grok").unwrap();
+        let fork = |child: Option<Option<&str>>| {
+            let mut spec = opencode_spec();
+            spec.opencode = child.map(|c| crate::cli::fork::OpenCodeForkIntent {
+                child_id: c.map(String::from),
+            });
+            crate::cli::fork::save_fork_spec(repo.path(), &label, &spec).unwrap();
+            crate::cli::fork::pending_fork(repo.path(), &label).unwrap()
+        };
+        let text = |target: &crate::cli::status_tui::input::ClearTarget| {
+            clear_confirm_body(target, Presence::Missing, 400)
+                .iter()
+                .map(|l| visible(l))
+                .collect::<Vec<_>>()
+                .join(" ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let session = grok_target().session;
+        let id = session.as_ref().unwrap().id.as_str().to_string();
+
+        let only_fork = crate::cli::status_tui::input::ClearTarget {
+            label: "grok".into(),
+            session: None,
+            fork: fork(None),
+        };
+        let said = text(&only_fork);
+        assert!(said.contains("clear `grok`'s pending fork?"), "{said}");
+        assert!(
+            said.contains(&format!(
+                "Discards grok's pending opencode fork of session {SOURCE}"
+            )),
+            "{said}"
+        );
+        assert!(!said.contains("Forgets"), "{said}");
+        assert!(
+            !said.contains("OpenCode"),
+            "nothing was asked of OpenCode: {said}"
+        );
+
+        let both = crate::cli::status_tui::input::ClearTarget {
+            fork: fork(Some(Some(CHILD))),
+            session: session.clone(),
+            ..only_fork.clone()
+        };
+        let said = text(&both);
+        assert!(
+            said.contains("clear `grok`'s session and pending fork?"),
+            "{said}"
+        );
+        assert!(
+            said.contains(&id) && said.contains("discards grok's pending"),
+            "{said}"
+        );
+        assert!(
+            said.contains(&format!("child session {CHILD}")) && said.contains("does not delete it"),
+            "{said}"
+        );
+
+        let lost = crate::cli::status_tui::input::ClearTarget {
+            fork: fork(Some(None)),
+            ..only_fork
+        };
+        let said = text(&lost);
+        assert!(
+            said.contains("may exist") && said.contains("opencode session list"),
+            "{said}"
+        );
     }
 
     /// The binding is the page's one fact: a short or narrow pane keeps

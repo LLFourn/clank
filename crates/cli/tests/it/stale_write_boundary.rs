@@ -91,10 +91,18 @@ const UNGATED: &[(&str, &str, &str)] = &[
         "ONE-SHOT: `clank feedback write`",
     ),
     ("cli/finish.rs", "*", "ONE-SHOT: `clank finish`"),
+    ("cli/fork.rs", "run_fork", "ONE-SHOT: `clank fork create`"),
+    ("cli/fork.rs", "run_remove", "ONE-SHOT: `clank fork remove`"),
     (
         "cli/fork.rs",
-        "*",
-        "ONE-SHOT: `clank fork`, and the launch that takes its spec",
+        "save_fork_spec",
+        "ONE-SHOT: `clank fork` seeds the spec, `clank agent start` and `clank fork recover` rewrite it; \
+         the TUI only discards one, through discard_fork_locked, which takes a Permit",
+    ),
+    (
+        "cli/fork.rs",
+        "take_fork_spec",
+        "ONE-SHOT: the launch that consumes its spec",
     ),
     (
         "cli/github/log.rs",
