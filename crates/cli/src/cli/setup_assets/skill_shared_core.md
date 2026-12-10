@@ -26,8 +26,7 @@ Clank is a peer-review workflow for multi-agent development. Each repo's
   its output and exit status are where you launched it. {{DECLARED_ENDS}} It checks in once at
   `--expect` (5m); messages don't end it. Never poll it or start a wait.
 - **clank detects no background work**: what you don't mark isn't
-  tracked; messages wait for your turn to end. A turn silent 45m while
-  owing work is nudged, which interrupts it.
+  tracked; messages wait for your turn to end. {{STALL_NUDGE}}
 
 ## Core commands (run via {{SHELL}})
 

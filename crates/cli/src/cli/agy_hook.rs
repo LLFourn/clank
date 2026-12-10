@@ -3,8 +3,9 @@
 //! the conversation clank launched, and the agent's own Stop of a turn the
 //! model ended is carried to the monitor like Codex's, parked in the hook
 //! that holds agy's loop until the verdict, then framed on agy's wire by
-//! [`clank_core::harness::agy`]. Every other event, a subagent's, and a
-//! Stop the person or the harness cut short are left alone.
+//! [`clank_core::harness::agy`]. Every other event, a subagent's, a Stop
+//! the person or the harness cut short, and a Stop past agy's
+//! continuation cap, which no `continue` would leave, are left alone.
 
 use clank_core::HOOK_OK_EXIT;
 use clank_core::harness::agy::{self, Kind};
@@ -24,7 +25,7 @@ pub(super) fn route(raw: &str) -> Result<Route, String> {
     Ok(match agy::parse(raw.as_bytes())?.kind() {
         Kind::SessionStart => Route::SessionStart,
         Kind::TurnEnd => Route::TurnEnd,
-        Kind::Subagent | Kind::Other => Route::Ignore,
+        Kind::Subagent | Kind::Capped | Kind::Other => Route::Ignore,
     })
 }
 

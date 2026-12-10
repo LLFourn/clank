@@ -2,7 +2,8 @@
 //! entry per event, a camelCase payload naming the `conversationId` on
 //! stdin, and JSON on stdout. Its Stop hook runs synchronously and holds
 //! the agent loop until it answers; `{"decision":"continue","reason":…}`
-//! re-enters the loop with the reason injected as a system message.
+//! re-enters the loop with the reason injected as a system message, at
+//! most [`MAX_CONTINUATIONS`] times before a person's next message.
 //!
 //! What clank reads of a payload is only what [`Event`] names: the
 //! conversation, its root, the cwd, and on a Stop why the loop ended and
@@ -47,6 +48,13 @@ pub const SESSION_ENV: &str = "ANTIGRAVITY_CONVERSATION_ID";
 /// reason (`USER_CANCELED`, `ERROR`, `MAX_INVOCATIONS`, …) is a loop the
 /// person or the harness cut short.
 const TURN_ENDED: &str = "NO_TOOL_CALL";
+
+/// How many times agy 1.5.27 lets Stop hooks continue one turn (observed,
+/// `docs/harness-support.toml`). The Stop after the last of them still
+/// reads [`TURN_ENDED`], and agy drops a `continue` from it unseen: no
+/// system message, no model call, no further Stop. A person's next
+/// message starts the count again.
+pub const MAX_CONTINUATIONS: u64 = 10;
 
 fn answer(outcome: &HookOutcome) -> Answer {
     match outcome {
@@ -104,6 +112,10 @@ pub enum Kind {
     SessionStart,
     /// The agent's own Stop of a turn the model ended.
     TurnEnd,
+    /// A turn end Stop hooks have already continued
+    /// [`MAX_CONTINUATIONS`] times: a continuation from it would never
+    /// reach the model.
+    Capped,
     Other,
 }
 
@@ -118,7 +130,12 @@ impl Event {
         }
         match self.hook_event_name.as_str() {
             "SessionStart" => Kind::SessionStart,
-            "Stop" if self.termination_reason.as_deref() == Some(TURN_ENDED) => Kind::TurnEnd,
+            "Stop" if self.termination_reason.as_deref() == Some(TURN_ENDED) => {
+                match self.execution_num >= MAX_CONTINUATIONS {
+                    true => Kind::Capped,
+                    false => Kind::TurnEnd,
+                }
+            }
             _ => Kind::Other,
         }
     }
@@ -221,6 +238,25 @@ mod tests {
         for file in ["pre_invocation.json", "post_tool_use.json"] {
             assert_eq!(event(file).kind(), Kind::Other, "{file}");
         }
+    }
+
+    /// agy ignored a continuation from the Stop after its tenth, so that
+    /// Stop is no turn end clank may answer; the next message's Stop is.
+    #[test]
+    fn a_recorded_stop_at_the_continuation_cap_is_capped() {
+        let capped = event("stop_continuation_capped.json");
+        assert_eq!(capped.execution_num, MAX_CONTINUATIONS);
+        assert_eq!(capped.kind(), Kind::Capped);
+        let mut below: serde_json::Value =
+            serde_json::from_str(&recorded("agy", "stop_continuation_capped.json")).unwrap();
+        below["executionNum"] = (MAX_CONTINUATIONS - 1).into();
+        assert_eq!(
+            parse(below.to_string().as_bytes()).unwrap().kind(),
+            Kind::TurnEnd
+        );
+        let reset = event("stop_after_cap_user_message.json");
+        assert_eq!(reset.execution_num, 0);
+        assert_eq!(reset.kind(), Kind::TurnEnd);
     }
 
     /// Synthetic: no canceled Stop has been recorded. The reasons are the
