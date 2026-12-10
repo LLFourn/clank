@@ -1,0 +1,18 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/50240722-0e11-41c3-9798-c469f07a441e",
+  "continuationActive": false,
+  "conversationId": "50240722-0e11-41c3-9798-c469f07a441e",
+  "cwd": "/scratch/agy-lab/ws",
+  "error": "",
+  "executionNum": 10,
+  "fullyIdle": true,
+  "hookEventName": "Stop",
+  "lastUserInput": "Reply with exactly the text START and nothing else.",
+  "modelName": "gemini-4-neon-low",
+  "rootConversationId": "50240722-0e11-41c3-9798-c469f07a441e",
+  "terminationReason": "NO_TOOL_CALL",
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/50240722-0e11-41c3-9798-c469f07a441e/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/scratch/agy-lab/ws"
+  ]
+}

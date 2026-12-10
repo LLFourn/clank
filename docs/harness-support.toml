@@ -48,7 +48,7 @@ acceptance = []
 version = "2.1.223"
 readme = "2.1.223 or later for the async loop; older versions get the legacy loop"
 file = "crates/cli/src/cli/setup.rs"
-line = 1742
+line = 1755
 
 [[harness.behaviour]]
 capability = "stop"
@@ -212,7 +212,7 @@ acceptance = []
 version = "2"
 readme = "2.x"
 file = "crates/cli/src/cli/setup.rs"
-line = 431
+line = 444
 
 [[harness.behaviour]]
 capability = "stop"
@@ -271,7 +271,7 @@ status = "observed"
 version = "1.5.25"
 conditions = "Interactive agy in its own pty in a scratch workspace whose .agents/hooks.json Stop hook slept 40s under a `timeout` of 2147483 (2026-12-07). The turn had started `sleep 15` as a background run_command. While the hook ran the TUI showed Loading; the command's exit (its PostToolUse hook ran at once) and a line typed and submitted during the hook reached the model only after the hook answered `{}`. A second run pressed Esc during the hook: the hook was killed, no signal trap of it ran, and agy returned to its prompt."
 evidence = "agy 1.5.25's embedded hook documentation (\"Hooks run synchronously and block the agent loop\"). In print mode a Stop hook answering `{\"decision\":\"continue\",\"reason\":…}` re-entered the loop with the reason, four times in a row; the payloads are crates/core/tests/fixtures/agy/."
-uncertain = "One version on one machine. A person's Esc kills a parked hook, which clank reads as a failed emit, not a delivery. Whether agy bounds consecutive continuations (MAX_FORCED_INVOCATIONS in its documentation) was not reached."
+uncertain = "One version on one machine. A person's Esc kills a parked hook, which clank reads as a failed emit, not a delivery. agy 1.5.27 (its log named language server 1.5.27) caps continuations at ten a turn, observed 2026-12-10 in a scratch workspace whose .agents/hooks.json Stop hook answered continue to every NO_TOOL_CALL Stop, with the user-wide clank hook answered by a PATH shim: in print mode with gemini-4-neon-low and with gemini-4-carbon-low, and interactively in a pty, the Stop after the tenth continuation read NO_TOOL_CALL with executionNum 10, and agy dropped a continue from it unseen: its reason never reached the transcript, the model was not called, and no further Stop (no MAX_FORCED_INVOCATIONS) fired; up to a hundred were offered. In the pty a line typed afterwards reset executionNum to 0 and allowed ten more. clank therefore leaves that Stop alone (crates/core/tests/fixtures/agy/stop_continuation_capped.json): an agy agent woken ten times since a person last typed to it is left unparked, and clank nudges no agy turn, so it waits for a person. MAX_FORCED_INVOCATIONS, which the documentation lists, was never seen."
 
 [[harness.behaviour]]
 capability = "deadline"

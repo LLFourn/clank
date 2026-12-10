@@ -1120,6 +1120,24 @@ auto-mode drives it:
   shows its turns as unknown. What was observed, and on which version, is in
   `docs/harness-support.toml`.
 
+  agy 1.5.27 lets Stop hooks continue a turn ten times; from the Stop after
+  the tenth it drops a `continue` without telling the model. clank leaves
+  that Stop alone rather than hand it work nobody would see, so an agy agent
+  clank has woken ten times since you last typed to it stops being woken,
+  and since clank never types into an agy pane, it waits for you: type
+  anything into it and the count starts again.
+
+  agy's Auto mode, its default, runs the agent's commands in its terminal
+  sandbox. Commands that only read and write the repo's `.clank/` work
+  there, but two kinds fail with `Operation not permitted`: whatever reads
+  clank's user-wide state in `~/.clank/` (`clank status` failed reading
+  `~/.clank/config.json`; the agent library; `clank send --repo` into
+  another repository), and whatever talks to the repo's monitor over its
+  socket under `/tmp/clank-socks/`, which includes `clank attend` and
+  `clank run`, the commands every skill uses to mark background work. No
+  sandbox rule has been shown to let either through, so approve those
+  commands to run outside agy's sandbox when it asks.
+
 ### An agent's launch
 
 Everything after `--` on `clank agent add` is the tool's own arguments, typed

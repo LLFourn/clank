@@ -20,13 +20,22 @@ pub(super) fn resume_args(conversation: &str) -> Vec<String> {
 /// workspace it has not been told to trust, and a trusted repository does
 /// not cover a worktree nested in it; `--settings` is never saved, so the
 /// person's own trust list is untouched. A profile that passes its own
-/// `--settings` keeps it, since agy takes one.
+/// `--settings`, in any spelling agy accepts, keeps it: a second one
+/// would replace it.
 pub(super) fn trust(args: &mut Vec<String>, workspace: &Path) {
-    if args.iter().any(|a| a == SETTINGS_FLAG) {
+    if args.iter().any(|a| names_settings(a)) {
         return;
     }
     args.push(SETTINGS_FLAG.into());
     args.push(serde_json::json!({"trustedWorkspaces": [workspace.to_string_lossy()]}).to_string());
+}
+
+/// agy parses flags with Go's `flag` package, which takes one or two
+/// dashes and the value as the next argument or after `=`; agy 1.5.27
+/// accepted all four spellings.
+fn names_settings(arg: &str) -> bool {
+    let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+    name == SETTINGS_FLAG || name == &SETTINGS_FLAG[1..]
 }
 
 #[cfg(test)]

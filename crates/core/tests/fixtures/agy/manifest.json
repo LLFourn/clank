@@ -1,6 +1,6 @@
 {
   "tool": "agy",
-  "note": "Hook payloads recorded from agy 1.5.25 by the antigravity-agent-tool research (2026-12-07). Canceled, errored and subagent Stops were not recorded; the tests that use those shapes say they are synthetic.",
+  "note": "Hook payloads recorded from agy 1.5.25 by the antigravity-agent-tool research (2026-12-07), and the continuation cap's Stops from agy 1.5.27 by agy-first-live-fixes (2026-12-10). Canceled, errored and subagent Stops were not recorded; the tests that use those shapes say they are synthetic.",
   "recorded": [
     {
       "file": "session_start.json",
@@ -43,6 +43,20 @@
       "version": "1.5.25",
       "date": "2026-12-07",
       "provenance": "Recorded by a hook in a scratch workspace's .agents/hooks.json that saved its stdin; agy --version printed 1.5.25. Paths under the scratch directory and the home directory are rewritten to /scratch and /home/user; nothing else is changed. Print mode with a Stop hook answering {\"decision\":\"continue\"} to the turn's first Stop: the second Stop of that turn."
+    },
+    {
+      "file": "stop_continuation_capped.json",
+      "hook": "Stop",
+      "version": "1.5.27",
+      "date": "2026-12-10",
+      "provenance": "Recorded by a hook in a scratch workspace's .agents/hooks.json that saved its stdin, with the user-wide clank hook answered by a PATH shim; agy --version printed 1.5.27 and its log named language server 1.5.27. Paths under the scratch directory and the home directory are rewritten to /scratch and /home/user; nothing else is changed. Interactive agy in a pty whose Stop hook answered {\"decision\":\"continue\",\"reason\":…} to every NO_TOOL_CALL Stop, the reason asking for a numbered reply. The Stop after the tenth continuation: the hook answered continue to it too, and agy ended the turn without injecting that reason or calling the model. The same cap held in print mode with two models."
+    },
+    {
+      "file": "stop_after_cap_user_message.json",
+      "hook": "Stop",
+      "version": "1.5.27",
+      "date": "2026-12-10",
+      "provenance": "Recorded by a hook in a scratch workspace's .agents/hooks.json that saved its stdin, with the user-wide clank hook answered by a PATH shim; agy --version printed 1.5.27 and its log named language server 1.5.27. Paths under the scratch directory and the home directory are rewritten to /scratch and /home/user; nothing else is changed. Interactive agy in a pty whose Stop hook answered {\"decision\":\"continue\",\"reason\":…} to every NO_TOOL_CALL Stop, the reason asking for a numbered reply. The same session's first Stop after a line typed into the TUI once the cap had ended the turn."
     }
   ]
 }

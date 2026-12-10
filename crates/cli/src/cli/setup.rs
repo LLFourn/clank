@@ -212,7 +212,19 @@ pub(crate) fn background_run(tool: Tool) -> &'static str {
         }
         Tool::Grok => "via `run_terminal_command` with `block_until_ms: 0`",
         Tool::OpenCode => "via `shell` with `background: true`",
-        Tool::Agy => "via `run_command` with `WaitMsBeforeAsync: 0`",
+        // agy's schema bounds WaitMsBeforeAsync to 500..=10000 and keeps
+        // `IsDaemon` for processes that never end, which a run is not.
+        Tool::Agy => "via `run_command` with `WaitMsBeforeAsync: 500`",
+    }
+}
+
+/// What becomes of a turn gone silent while owing work: recovery nudges
+/// it only through the harness's resume candidate
+/// ([`super::resume::candidate`]), and without one it waits for a person.
+pub(crate) fn stall_nudge(tool: Tool) -> &'static str {
+    match super::resume::candidate(tool) {
+        Some(_) => "A turn silent 45m while\n  owing work is nudged, which interrupts it.",
+        None => "A turn silent while owing\n  work is never nudged: it waits for a person.",
     }
 }
 
@@ -317,6 +329,7 @@ pub fn compose_skill_with(role: Role, tool: Tool, claude_async: bool) -> String 
         .replace("{{BACKGROUND_RUN}}", background_run(tool))
         .replace("{{DECLARED_ENDS}}", declared_ends(tool))
         .replace("{{RUN_ENDS}}", run_ends(tool))
+        .replace("{{STALL_NUDGE}}", stall_nudge(tool))
 }
 
 /// Per-tool hook timeout we write into the agent's hook config.
@@ -2919,6 +2932,24 @@ mod tests {
         );
     }
 
+    /// A skill promises a stalled turn a nudge only on a harness recovery
+    /// can resume.
+    #[test]
+    fn only_a_resumable_harness_is_promised_a_nudge() {
+        for tool in Tool::ALL {
+            let resumable = crate::cli::resume::candidate(tool).is_some();
+            for role in [Role::Master, Role::Reviewer, Role::Standby] {
+                let skill = compose_skill(role, tool);
+                assert_eq!(skill.contains("is nudged"), resumable, "{role:?} {tool:?}");
+                assert_eq!(
+                    skill.contains("never nudged"),
+                    !resumable,
+                    "{role:?} {tool:?}"
+                );
+            }
+        }
+    }
+
     /// Every role on every tool is taught the rule: mark all background
     /// work through `run` or `attend`, never wait on it in a turn, and
     /// nothing unmarked is tracked. Each tool's text names its own way to
@@ -2936,6 +2967,7 @@ mod tests {
                 "`run_terminal_command` with `block_until_ms: 0`",
             ),
             (Tool::OpenCode, "`shell` with `background: true`"),
+            (Tool::Agy, "`run_command` with `WaitMsBeforeAsync: 500`"),
         ] {
             let skill = compose_skill(Role::Master, tool);
             assert!(skill.contains(form), "{tool:?} must name {form}");
@@ -2944,7 +2976,7 @@ mod tests {
             compose_skill(Role::Master, Tool::OpenCode).contains("(run via shell)"),
             "OpenCode 2.x's tool is `shell`"
         );
-        for tool in [Tool::Claude, Tool::Codex, Tool::Grok, Tool::OpenCode] {
+        for tool in Tool::ALL {
             for role in [Role::Master, Role::Reviewer, Role::Standby] {
                 let skill = compose_skill(role, tool);
                 for needle in [
