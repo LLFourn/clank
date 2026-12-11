@@ -29,6 +29,8 @@ pub(crate) struct OpenCode {
     announced: Box<Reply>,
     pub calls: Mutex<Vec<String>>,
     pub markers: Mutex<Vec<(String, Value)>>,
+    /// The environment each call and store read ran under.
+    pub envs: Mutex<Vec<BTreeMap<String, String>>>,
 }
 
 impl OpenCode {
@@ -52,6 +54,7 @@ impl OpenCode {
             announced: Box::new(|_| Ok(Value::Null)),
             calls: Mutex::default(),
             markers: Mutex::default(),
+            envs: Mutex::default(),
         }
     }
 
@@ -102,11 +105,12 @@ impl OpenCode {
 impl Api for OpenCode {
     fn call(
         &self,
-        _: &Backend,
+        backend: &Backend,
         method: &str,
         session: &str,
         body: Option<Value>,
     ) -> Result<Value, CallError> {
+        self.envs.lock().unwrap().push(backend.env.clone());
         self.calls
             .lock()
             .unwrap()
@@ -151,7 +155,8 @@ impl Api for OpenCode {
         Ok(reply)
     }
 
-    fn stored(&self, _: &Backend, session: &str) -> Stored {
+    fn stored(&self, backend: &Backend, session: &str) -> Stored {
+        self.envs.lock().unwrap().push(backend.env.clone());
         if let Some(why) = &self.unreadable {
             return Stored::Unknown(why.clone());
         }

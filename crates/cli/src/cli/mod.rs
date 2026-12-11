@@ -55,6 +55,7 @@ pub mod nudge;
 pub(crate) mod nudge_log;
 pub mod open_zellij;
 pub(crate) mod opencode_fork;
+pub(crate) mod opencode_launch;
 pub mod opencode_session;
 mod owned_callback;
 pub mod pane_input;

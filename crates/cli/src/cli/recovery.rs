@@ -552,7 +552,41 @@ impl Transport {
             Transport::Typed => "typed",
         }
     }
+
+    fn named(name: &str) -> Option<Transport> {
+        [Transport::CodexStart, Transport::Helper, Transport::Typed]
+            .into_iter()
+            .find(|t| t.name() == name)
+    }
+
+    /// Why an attempt through it never reached the harness.
+    fn absent(self) -> String {
+        match self {
+            Transport::Helper => format!("no recovery helper was there to try ({PLUGIN_GONE})"),
+            t => format!("no {} was there to try", t.name()),
+        }
+    }
 }
+
+/// Why an episode stopped trying the transport `used` after
+/// [`UNAVAILABLE_LIMIT`] absences.
+fn never_there(used: Option<Transport>) -> String {
+    match used {
+        Some(Transport::Helper) => {
+            format!("no recovery helper was there in {UNAVAILABLE_LIMIT} tries ({PLUGIN_GONE})")
+        }
+        _ => "its recovery transport never answered".into(),
+    }
+}
+
+/// What a missing helper says of OpenCode. clank's plugin parks the helper,
+/// so its absence means the plugin offers none; why is not known. OpenCode
+/// unloading the idle location with its plugins is one cause clank has
+/// seen, and a launch from before clank disabled that unload is exposed to
+/// it (crate::cli::opencode_launch).
+const PLUGIN_GONE: &str = "clank's OpenCode plugin offers none: OpenCode may have unloaded \
+    it with an idle location, and typing into the agent's pane reloads a location OpenCode \
+    unloaded";
 
 /// What recovery means to do: nudge an agent that stopped with work owed,
 /// or retry a turn that failed on a provider error.
@@ -1650,6 +1684,7 @@ pub(crate) fn answered(mut e: Episode, n: u32, answer: Answer, ctx: &Ctx) -> Epi
         return e;
     }
     let a = e.attempts.last_mut().expect("checked");
+    let used = Transport::named(&a.transport);
     match answer {
         Answer::Submitted { started } => {
             a.disposition = Disposition::Submitted;
@@ -1693,7 +1728,7 @@ pub(crate) fn answered(mut e: Episode, n: u32, answer: Answer, ctx: &Ctx) -> Epi
         Answer::Unavailable | Answer::NoPane(_) => {
             a.disposition = Disposition::Unavailable;
             if e.unavailable() >= UNAVAILABLE_LIMIT {
-                escalate(&mut e, ctx, "its recovery transport never answered");
+                escalate(&mut e, ctx, &never_there(used));
             } else {
                 e.state = State::Waiting;
                 e.wait = Wait::At(ctx.now + UNAVAILABLE_WAIT);
@@ -2158,7 +2193,10 @@ impl Pending {
                 reason: "the agent was no longer idle at the failed turn".into(),
             },
             Answer::Unavailable => Outcome::Refused {
-                reason: format!("no {} was there to try", self.transport),
+                reason: Transport::named(&self.transport).map_or_else(
+                    || format!("no {} was there to try", self.transport),
+                    Transport::absent,
+                ),
             },
             Answer::NoPane(why) => Outcome::Refused {
                 reason: why.clone(),
@@ -4738,6 +4776,48 @@ pub(crate) mod tests {
             "no budget was spent on a transport that was not there"
         );
         assert_eq!(ep.state, State::Escalated);
+        let notice = ep.notice.unwrap();
+        assert!(
+            notice.contains("no recovery helper was there in 3 tries"),
+            "{notice}"
+        );
+        assert!(notice.contains("may have unloaded"), "{notice}");
+        assert!(notice.contains("typing into the agent's pane"), "{notice}");
+    }
+
+    /// A helper that was not there is recorded as that, with OpenCode's
+    /// idle unload as a possible cause, not a certain one.
+    #[test]
+    fn a_missing_helper_is_recorded_as_missing_with_a_possible_cause() {
+        use crate::cli::nudge_log::Outcome;
+        let (mut d, dir, _record, attempt, _) =
+            dispatched_attempt(Tool::Claude, Transport::Helper, &claude_failed());
+        d.answer(&label(), &attempt, Answer::Unavailable, 61);
+        let recorded = nudged(dir.path());
+        let [record] = &recorded[..] else {
+            panic!("{recorded:?}")
+        };
+        let Outcome::Refused { reason } = &record.outcome else {
+            panic!("{record:?}")
+        };
+        assert!(
+            reason.starts_with("no recovery helper was there to try ("),
+            "{reason}"
+        );
+        assert!(reason.contains("may have unloaded"), "{reason}");
+
+        let (mut d, codex, _record, attempt, _) = dispatched_attempt(
+            Tool::Codex,
+            Transport::CodexStart,
+            &[&line(STARTED, "t1"), &line(FAILED, "t1")],
+        );
+        d.answer(&label(), &attempt, Answer::Unavailable, 61);
+        assert_eq!(
+            nudged(codex.path())[0].outcome,
+            Outcome::Refused {
+                reason: "no codex-start was there to try".into()
+            }
+        );
     }
 
     #[test]
