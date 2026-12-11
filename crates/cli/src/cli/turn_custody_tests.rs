@@ -96,6 +96,7 @@ fn stop(tool: Tool, session: &str, position: Option<u64>) -> Report {
                 human_turn: false,
                 read_to: None,
             },
+            capped: false,
         },
         deadline: u64::MAX,
         questions: Vec::new(),
@@ -997,6 +998,7 @@ fn a_compaction_carries_a_check_in_only_while_the_stop_still_holds() {
                 human_turn: false,
                 read_to: Some(clank_core::turn_policy::ReadTo { file: 7, len }),
             },
+            capped: false,
         };
         let stopped = Report::TurnEnd {
             stop: at(1000),
@@ -1120,6 +1122,7 @@ fn a_compaction_with_the_stops_clock_is_not_its_report() {
             human_turn: false,
             read_to: None,
         },
+        capped: false,
     };
     for (case, compacted) in [
         ("a later turn", report(Some("t2"), Some(200), Some(7))),
@@ -2410,6 +2413,7 @@ fn listing_stop(
             },
             tasks: clank_core::turn_policy::TaskSnapshot::Known(tasks),
             hook_started: Some(at),
+            capped: false,
         },
         deadline: u64::MAX,
         questions: Vec::new(),

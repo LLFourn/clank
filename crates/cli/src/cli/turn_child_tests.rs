@@ -82,6 +82,7 @@ fn stop_of(tool: clank_core::Tool, deadline: u64) -> Report {
             tool,
             session: clank_core::SessionId::parse(SESSION).unwrap(),
             place: Default::default(),
+            capped: false,
         },
         deadline,
         questions: Vec::new(),

@@ -60,6 +60,7 @@ fn report(tool: Tool) -> TurnEndReport {
         place: TurnPlace::default(),
         tasks: TaskSnapshot::Unavailable,
         hook_started: later(),
+        capped: false,
     }
 }
 
@@ -279,6 +280,35 @@ fn received_then(s: &SessionId, item: &[OwedItem], attend: Event) -> SessionStat
     committed(st.step(Event::Delivered(p), &facts(T0, s, item)));
     st.step(attend, &facts(T0, s, item));
     st
+}
+
+/// A Stop agy would drop a continuation of is kept as the turn's end,
+/// saying so, and answered at once: owed work is not spent on it, and
+/// nothing parks, owed or not.
+#[test]
+fn a_capped_turn_end_is_recorded_and_never_delivered_on() {
+    let s = session();
+    let a = owed("event:a", "read:a");
+    for owed in [&a[..], &[]] {
+        let mut st = SessionState::new(s.clone());
+        let capped = TurnEndReport {
+            capped: true,
+            ..report(Tool::Agy)
+        };
+        assert_eq!(
+            verdict(st.step(Event::TurnEnd(capped), &facts(T0, &s, owed))),
+            Verdict::Silent(SilentWhy::ContinuationCapped),
+            "{owed:?}"
+        );
+        assert!(st.stopped.as_ref().is_some_and(|s| s.capped), "{owed:?}");
+        assert_eq!(st.outstanding, None, "{owed:?}");
+    }
+    let mut st = SessionState::new(s.clone());
+    assert!(matches!(
+        verdict(st.step(Event::TurnEnd(report(Tool::Agy)), &facts(T0, &s, &a))),
+        Verdict::Deliver { .. }
+    ));
+    assert!(st.stopped.as_ref().is_some_and(|s| !s.capped));
 }
 
 /// A turn end with nothing attended is the plain owed-work decision for
@@ -2639,6 +2669,7 @@ fn stopped_at(turn: &str, position: u64, at: Ms) -> Option<Stopped> {
         at,
         hook_started: None,
         listed: None,
+        capped: false,
     })
 }
 
@@ -2664,6 +2695,7 @@ fn unplaced_at(turn: Option<&str>, at: Ms) -> Option<Stopped> {
         at,
         hook_started: None,
         listed: None,
+        capped: false,
     })
 }
 

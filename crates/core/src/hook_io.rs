@@ -58,6 +58,11 @@ pub struct HookInput {
     /// agent's own hooks send none.
     #[serde(default)]
     pub agent_id: Option<String>,
+    /// The harness drops a continuation of this Stop: agy's, once Stop
+    /// hooks have continued its turn as often as agy allows. No other
+    /// harness says so.
+    #[serde(default)]
+    pub continuation_capped: bool,
 }
 
 /// One entry of a harness's Stop-time task listing: Claude's
@@ -176,6 +181,8 @@ silent_reasons! {
     WaitArmed,
     /// A person's command waits for this agent's idle prompt.
     UserCommand,
+    /// The harness would drop a continuation of this Stop.
+    ContinuationCapped,
 }
 
 /// Codex's stop-hook continuation wire shape, written to stdout

@@ -1,6 +1,6 @@
 {
   "tool": "agy",
-  "note": "Hook payloads recorded from agy 1.5.25 by the antigravity-agent-tool research (2026-12-07), and the continuation cap's Stops from agy 1.5.27 by agy-first-live-fixes (2026-12-10). Canceled, errored and subagent Stops were not recorded; the tests that use those shapes say they are synthetic.",
+  "note": "Hook payloads recorded from agy 1.5.25 by the antigravity-agent-tool research (2026-12-07), the continuation cap's Stops from agy 1.5.27 by agy-first-live-fixes (2026-12-10), and two conversations' transcript_full.jsonl from agy 1.5.29 by agy-turns-clank-can-read (2026-12-11). Canceled, errored and subagent Stops were not recorded (agy ran no Stop for a turn Esc cancelled); the tests that use those shapes say they are synthetic.",
   "recorded": [
     {
       "file": "session_start.json",
@@ -57,6 +57,20 @@
       "version": "1.5.27",
       "date": "2026-12-10",
       "provenance": "Recorded by a hook in a scratch workspace's .agents/hooks.json that saved its stdin, with the user-wide clank hook answered by a PATH shim; agy --version printed 1.5.27 and its log named language server 1.5.27. Paths under the scratch directory and the home directory are rewritten to /scratch and /home/user; nothing else is changed. Interactive agy in a pty whose Stop hook answered {\"decision\":\"continue\",\"reason\":…} to every NO_TOOL_CALL Stop, the reason asking for a numbered reply. The same session's first Stop after a line typed into the TUI once the cap had ended the turn."
+    },
+    {
+      "file": "transcript_esc_mid_turn.jsonl",
+      "hook": "transcript_full.jsonl",
+      "version": "1.5.29",
+      "date": "2026-12-11",
+      "provenance": "Copied whole from a scratch conversation's brain/<id>/.system_generated/logs/transcript_full.jsonl after the session ended; the TUI and the language server log named 1.5.29. Interactive agy in its own pty, gemini-4-neon-low, in a scratch workspace whose .agents/hooks.json Stop hook recorded each payload, with the user-wide clank hook answered by a PATH shim. Nothing in it names a path or an account; nothing is changed. Four turns: one answered; one that ran `sleep 3` in the foreground and answered; one whose run_command Esc cancelled while it ran (its step written CANCELED, no Stop ran); and one Esc cancelled while the model was generating, after which nothing more was written, then or after."
+    },
+    {
+      "file": "transcript_esc_parked_stop.jsonl",
+      "hook": "transcript_full.jsonl",
+      "version": "1.5.29",
+      "date": "2026-12-11",
+      "provenance": "Copied whole from a scratch conversation's brain/<id>/.system_generated/logs/transcript_full.jsonl after the session ended; the TUI and the language server log named 1.5.29. Interactive agy in its own pty, gemini-4-neon-low, in a scratch workspace whose .agents/hooks.json Stop hook recorded each payload, with the user-wide clank hook answered by a PATH shim. Nothing in it names a path or an account; nothing is changed. The first turn was answered and its Stop hook parked (a 300s sleep) until Esc killed it: nothing was written for that Esc, and the hook's signal trap never ran. Then a turn Esc cancelled while generating (nothing written), an answered turn, and an answered turn whose Stop hook answered {\"decision\":\"continue\",\"reason\":…}: agy wrote the reason as a SYSTEM_MESSAGE step, `Stop hook blocked termination: <reason>`, and the model answered it."
     }
   ]
 }

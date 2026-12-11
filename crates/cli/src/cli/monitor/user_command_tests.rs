@@ -33,6 +33,7 @@ fn holding(session: &str) -> (Client, tokio::sync::mpsc::Receiver<String>) {
                     tool: clank_core::Tool::Claude,
                     session: clank_core::SessionId::parse(session).unwrap(),
                     place: Default::default(),
+                    capped: false,
                 },
                 deadline: u64::MAX,
                 questions: Vec::new(),

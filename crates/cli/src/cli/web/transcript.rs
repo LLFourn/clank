@@ -1000,7 +1000,8 @@ mod grok {
 /// none to read. A recorded path (Claude's SessionStart says it)
 /// wins; Claude without one falls back to the derivation the harness
 /// uses; codex without one is found by its session id under its sessions dir;
-/// Grok's path is derived from the working directory and session id.
+/// Grok's path is derived from the working directory and session id,
+/// agy's from the conversation id.
 pub(crate) fn transcript_path(
     tool: Tool,
     session_id: &str,
@@ -1031,8 +1032,21 @@ pub(crate) fn transcript_path(
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| grok_derived(session_id, cwd, home)),
         ),
-        _ => None,
+        Tool::Agy => Some(
+            recorded
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| agy_derived(session_id, home)),
+        ),
+        Tool::OpenCode => None,
     }
+}
+
+/// Where agy 1.5.29 keeps a conversation's steps, as its hooks'
+/// `transcriptPath` names it.
+fn agy_derived(conversation: &str, home: &Path) -> PathBuf {
+    home.join(".gemini/antigravity-cli/brain")
+        .join(conversation)
+        .join(".system_generated/logs/transcript_full.jsonl")
 }
 
 /// Grok stores one chat history per session beneath the percent-encoded
@@ -2002,6 +2016,35 @@ mod tests {
                 home.path()
             ),
             Some(PathBuf::from("/recorded/history.jsonl"))
+        );
+    }
+
+    /// Without a recorded path, agy's is derived where its recorded
+    /// SessionStart says it is; a recorded one wins.
+    #[test]
+    fn an_agy_transcript_is_where_its_hooks_say() {
+        let raw = std::fs::read_to_string(format!(
+            "{}/../core/tests/fixtures/agy/session_start.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let start: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let id = start["conversationId"].as_str().unwrap();
+        let said = PathBuf::from(start["transcriptPath"].as_str().unwrap());
+        let cwd = Path::new("/scratch/agy-lab/ws");
+        assert_eq!(
+            transcript_path(Tool::Agy, id, None, cwd, Path::new("/home/user")),
+            Some(said)
+        );
+        assert_eq!(
+            transcript_path(
+                Tool::Agy,
+                id,
+                Some(Path::new("/r.jsonl")),
+                cwd,
+                Path::new("/h")
+            ),
+            Some(PathBuf::from("/r.jsonl"))
         );
     }
 

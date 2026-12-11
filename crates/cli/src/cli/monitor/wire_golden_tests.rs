@@ -50,6 +50,10 @@ const PINS: &[(u32, &str)] = &[
         26,
         "c4012f99fab256ce79a70638bd9c926aeea0cc915dbf8e92c6e802be1508afea",
     ),
+    (
+        27,
+        "45acdf6eb5f99c4ca8bcc4f6f4d42957abe5bfb7581f10b41576a38b596b5da9",
+    ),
 ];
 
 fn session() -> SessionId {
@@ -536,11 +540,12 @@ fn clearings() -> Vec<Clearing> {
 
 fn turn_end_reports() -> Vec<TurnEndReport> {
     let samples = vec![TurnEndReport {
-        tool: Tool::Claude,
+        tool: Tool::Agy,
         session: session(),
         place: turn_places().remove(0),
         tasks: task_snapshots().remove(0),
         hook_started: Some(u64::MAX),
+        capped: true,
     }];
     for s in &samples {
         let TurnEndReport {
@@ -549,6 +554,7 @@ fn turn_end_reports() -> Vec<TurnEndReport> {
             place: _,
             tasks: _,
             hook_started: _,
+            capped: _,
         } = s;
     }
     samples
@@ -679,6 +685,7 @@ fn silent_reasons() -> Vec<SilentReason> {
         SilentReason::OwnerGone,
         SilentReason::WaitArmed,
         SilentReason::UserCommand,
+        SilentReason::ContinuationCapped,
     ];
     for s in &samples {
         match s {
@@ -687,6 +694,7 @@ fn silent_reasons() -> Vec<SilentReason> {
             SilentReason::OwnerGone => {}
             SilentReason::WaitArmed => {}
             SilentReason::UserCommand => {}
+            SilentReason::ContinuationCapped => {}
         }
     }
     samples

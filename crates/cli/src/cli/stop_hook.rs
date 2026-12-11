@@ -362,6 +362,7 @@ async fn stop(
                 place,
                 tasks: TaskSnapshot::of(&input),
                 hook_started,
+                capped: input.continuation_capped,
             };
             let deadline = deadline.map_or(NO_DEADLINE, unix_ms);
             // A compaction ends no turn, so it is no evidence about questions.

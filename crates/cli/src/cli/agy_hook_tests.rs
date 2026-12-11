@@ -16,7 +16,7 @@ fn each_recorded_event_takes_its_route() {
         ("stop_turn_end.json", Route::TurnEnd),
         ("stop_background_running.json", Route::TurnEnd),
         ("stop_continued.json", Route::TurnEnd),
-        ("stop_continuation_capped.json", Route::Ignore),
+        ("stop_continuation_capped.json", Route::TurnEnd),
         ("stop_after_cap_user_message.json", Route::TurnEnd),
         ("pre_invocation.json", Route::Ignore),
         ("post_tool_use.json", Route::Ignore),
