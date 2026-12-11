@@ -122,6 +122,10 @@ pub async fn run(args: DoctorArgs) -> anyhow::Result<()> {
         ));
     }
 
+    if let Some(repo) = repo.as_deref() {
+        results.extend(opencode_idle_unload_checks(repo, home.as_deref()));
+    }
+
     if let Some(cwd) = crate::agent_env::Process.cwd() {
         results.extend(fixture_drift(&VersionProbe {
             cwd: repo.as_deref().unwrap_or(&cwd),
@@ -1705,6 +1709,39 @@ fn opencode_plugin_checks(
         .collect()
 }
 
+/// Whether each OpenCode agent's launch, as a start from here would compose
+/// it, keeps OpenCode from unloading clank's plugin from an idle location.
+/// It speaks for the launch, not for a server already running.
+fn opencode_idle_unload_checks(repo: &Path, home: Option<&Path>) -> Vec<CheckResult> {
+    let Ok(Some(set)) = crate::agent_store::try_resolve_via_team_with(repo, home) else {
+        return Vec::new();
+    };
+    std::iter::once((set.master.clone(), set.master_desc.clone()))
+        .chain(
+            set.members
+                .iter()
+                .map(|m| (m.label.clone(), m.desc.clone())),
+        )
+        .filter(|(label, desc)| {
+            let bound = crate::agent_store::binding(repo, label).ok().flatten();
+            bound.map_or(desc.tool, |s| s.tool) == clank_core::Tool::OpenCode
+        })
+        .map(|(label, desc)| {
+            let launch = desc.launch.as_ref();
+            let backend = crate::cli::agent::opencode_backend(repo, launch);
+            let (unload, says) =
+                crate::cli::opencode_launch::describe(&backend.env, &backend.server);
+            let name = format!("agent: {} opencode idle unload", label.as_str());
+            match unload {
+                crate::cli::opencode_launch::IdleUnload::Disabled => {
+                    CheckResult::ok("repo", name, says)
+                }
+                _ => CheckResult::warn("repo", name, says),
+            }
+        })
+        .collect()
+}
+
 /// The latest time clank's plugin reported a turn of `session` under its
 /// current binding. A report from before `bound` is an older binding's and
 /// says nothing about whether the plugin is loaded now.
@@ -2682,6 +2719,84 @@ mod tests {
             .expect("the unrostered directory is reported");
         assert_eq!(orphan.status, CheckStatus::Warn);
         assert!(orphan.message.contains("orphan"), "{}", orphan.message);
+    }
+
+    /// Each OpenCode agent's launch says whether it disables the idle
+    /// unload, sets its own timeout, or cannot be read for it; and which
+    /// server takes the setting. Other tools get no such check.
+    #[test]
+    fn an_opencode_agents_launch_reports_its_idle_unload() {
+        use crate::cli::teams_config::{AgentDescription, RosterRole};
+        use clank_core::agent_config::LaunchConfig;
+        use clank_core::vocab::Tool;
+        let dir = init_git_repo();
+        let add = |name: &str, tool: Tool, role: RosterRole, launch: Option<(&str, &[&str])>| {
+            crate::cli::agent::add_repo_roster_agent(
+                dir.path(),
+                &clank_core::ids::AgentLabel::parse(name).unwrap(),
+                AgentDescription {
+                    tool,
+                    launch: launch.map(|(content, args)| LaunchConfig {
+                        command: None,
+                        args: args.iter().map(|a| a.to_string()).collect(),
+                        env: [(
+                            crate::cli::opencode_launch::CONFIG_CONTENT.to_string(),
+                            content.to_string(),
+                        )]
+                        .into(),
+                    }),
+                    initial_prompt: None,
+                },
+                role,
+            )
+            .unwrap();
+        };
+        add("codex", Tool::Codex, RosterRole::Master, None);
+        add(
+            "kept",
+            Tool::OpenCode,
+            RosterRole::Standby,
+            Some((r#"{"model":"m/k"}"#, &["--standalone"])),
+        );
+        add(
+            "short",
+            Tool::OpenCode,
+            RosterRole::Standby,
+            Some((
+                r#"{"experimental":{"location_idle_timeout":"30 minutes"}}"#,
+                &["--server", "http://h:1"],
+            )),
+        );
+        add(
+            "odd",
+            Tool::OpenCode,
+            RosterRole::Standby,
+            Some(("[1]", &[])),
+        );
+        let results = opencode_idle_unload_checks(dir.path(), None);
+        let check = |name: &str| {
+            results
+                .iter()
+                .find(|r| r.name == format!("agent: {name} opencode idle unload"))
+                .unwrap_or_else(|| panic!("{name}: {results:?}"))
+        };
+        assert_eq!(results.len(), 3, "{results:?}");
+        let kept = check("kept");
+        assert_eq!(kept.status, CheckStatus::Ok, "{}", kept.message);
+        assert!(kept.message.contains("to false"), "{}", kept.message);
+        assert!(kept.message.contains("private server"), "{}", kept.message);
+        let short = check("short");
+        assert_eq!(short.status, CheckStatus::Warn, "{}", short.message);
+        assert!(short.message.contains("to 30 minutes"), "{}", short.message);
+        assert!(
+            short.message.contains("server at http://h:1"),
+            "{}",
+            short.message
+        );
+        let odd = check("odd");
+        assert_eq!(odd.status, CheckStatus::Warn, "{}", odd.message);
+        assert!(odd.message.contains("cannot tell"), "{}", odd.message);
+        assert!(odd.message.contains("already running"), "{}", odd.message);
     }
 
     /// An interrupting source without a usable description is a warning,

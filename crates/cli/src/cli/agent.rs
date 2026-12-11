@@ -407,6 +407,10 @@ async fn start_with(
                         );
                         let preview = compose_preparation_preview(&repo, &label);
                         print_composed(&preview);
+                        print_idle_unload(
+                            &opencode_backend(&repo, desc.launch.as_ref()).env,
+                            desc.launch.as_ref(),
+                        );
                         return Ok(Some(preview));
                     }
                     super::setup::ensure_launch_setup(&repo, spec.tool, desc.launch.as_ref())
@@ -569,6 +573,9 @@ async fn start_with(
 
     if print {
         print_composed(&composed);
+        if launch_tool == Tool::OpenCode {
+            print_idle_unload(&composed.env_overrides, desc.launch.as_ref());
+        }
         return Ok(Some(composed));
     }
 
@@ -734,8 +741,7 @@ pub(crate) fn launch_executable(
     launch: Option<&LaunchConfig>,
     repo: &Path,
 ) -> Option<PathBuf> {
-    let mut env = tool_env_defaults(tool);
-    env.extend(launch.map(|l| l.env.clone()).unwrap_or_default());
+    let env = tool_env(tool, launch);
     let path = env
         .get("PATH")
         .map(std::ffi::OsString::from)
@@ -980,11 +986,9 @@ pub(crate) fn opencode_backend(
     repo: &Path,
     launch: Option<&LaunchConfig>,
 ) -> super::opencode_fork::Backend {
-    let mut env = tool_env_defaults(Tool::OpenCode);
-    env.extend(launch.map(|l| l.env.clone()).unwrap_or_default());
     super::opencode_fork::Backend {
         program: launch_program(Tool::OpenCode, launch),
-        env,
+        env: tool_env(Tool::OpenCode, launch),
         cwd: repo.to_path_buf(),
         server: super::opencode_fork::server_args(launch),
     }
@@ -1374,8 +1378,7 @@ fn launch_env(
     label: &AgentLabel,
     launch: Option<&LaunchConfig>,
 ) -> std::collections::BTreeMap<String, String> {
-    let mut env = tool_env_defaults(tool);
-    env.extend(launch.map(|l| l.env.clone()).unwrap_or_default());
+    let mut env = tool_env(tool, launch);
     if tool == Tool::Grok {
         // Grok profiles cannot override the launch's session ownership.
         for key in crate::agent_env::SESSION_IDENTITY_VARS {
@@ -1386,6 +1389,27 @@ fn launch_env(
         crate::agent_env::ENV_CLANK_AGENT.to_string(),
         label.as_str().to_string(),
     );
+    env
+}
+
+/// The environment `tool` runs under for `launch`, before any identity:
+/// the tool's defaults with the profile's env over them, and for OpenCode
+/// its config content with the idle unload disabled
+/// ([`super::opencode_launch`]). Every OpenCode process clank starts, the
+/// pane and each `opencode api` call, takes this, since whichever starts
+/// OpenCode's server decides its config.
+fn tool_env(
+    tool: Tool,
+    launch: Option<&LaunchConfig>,
+) -> std::collections::BTreeMap<String, String> {
+    let mut env = tool_env_defaults(tool);
+    env.extend(launch.map(|l| l.env.clone()).unwrap_or_default());
+    if tool == Tool::OpenCode {
+        super::opencode_launch::keep_location_loaded(
+            &mut env,
+            super::opencode_launch::inherited_config_content(),
+        );
+    }
     env
 }
 
@@ -1583,6 +1607,12 @@ fn print_composed(c: &ComposedLaunch) {
             eprintln!("env: {k}={v}");
         }
     }
+}
+
+fn print_idle_unload(env: &BTreeMap<String, String>, launch: Option<&LaunchConfig>) {
+    let (_, says) =
+        super::opencode_launch::describe(env, &super::opencode_fork::server_args(launch));
+    eprintln!("OpenCode idle unload: {says}");
 }
 
 /// The composed argv as one shell-quoted line a shell parses back to it.
@@ -5377,7 +5407,13 @@ mod tests {
             Some(LaunchConfig {
                 command: Some("oc-2".into()),
                 args: args.iter().map(|a| a.to_string()).collect(),
-                env: BTreeMap::from([("K".to_string(), "V".to_string())]),
+                env: BTreeMap::from([
+                    ("K".to_string(), "V".to_string()),
+                    (
+                        crate::cli::opencode_launch::CONFIG_CONTENT.to_string(),
+                        PROFILE_CONFIG.to_string(),
+                    ),
+                ]),
             }),
         )
     }
@@ -5408,13 +5444,17 @@ mod tests {
             binding(&repo, "tester").map(|s| s.id.as_str().to_string()),
             Some(CHILD.into())
         );
+        assert_kept_loaded(&c.env_overrides, "the fork's pane");
         let calls = api.calls.lock().unwrap();
         assert_eq!(calls.len(), 5);
         for call in calls.iter() {
             assert_eq!(call.backend.program, "oc-2", "{}", call.method);
             assert_eq!(call.backend.cwd, repo, "{}", call.method);
+            let mut env = call.backend.env.clone();
+            assert_kept_loaded(&env, &call.method);
+            env.remove(crate::cli::opencode_launch::CONFIG_CONTENT);
             assert_eq!(
-                call.backend.env,
+                env,
                 BTreeMap::from([
                     ("K".to_string(), "V".to_string()),
                     (
@@ -5449,7 +5489,8 @@ mod tests {
                     "#!/bin/sh\n\
                      method=\n\
                      for a in \"$@\"; do case \"$a\" in session.*) method=\"$a\";; esac; done\n\
-                     {{ printf '%s\\n' \"$@\"; printf 'env %s %s\\n----\\n' \"$PROFILE_MARK\" \
+                     {{ printf '%s\\n' \"$@\"; printf 'config %s\\n' \"$OPENCODE_CONFIG_CONTENT\"; \
+                     printf 'env %s %s\\n----\\n' \"$PROFILE_MARK\" \
                      \"$OPENCODE_DISABLE_CLAUDE_CODE_SKILLS\"; }} >> \"$0.log\"\n\
                      case \"$method\" in\n\
                      session.fork) printf '{{\"data\":{{\"id\":\"{CHILD}\"}}}}' ;;\n\
@@ -5474,7 +5515,14 @@ mod tests {
                         .into_iter()
                         .chain(server.iter().cloned())
                         .collect(),
-                    env: [("PROFILE_MARK".to_string(), "p".to_string())].into(),
+                    env: [
+                        ("PROFILE_MARK".to_string(), "p".to_string()),
+                        (
+                            crate::cli::opencode_launch::CONFIG_CONTENT.to_string(),
+                            PROFILE_CONFIG.to_string(),
+                        ),
+                    ]
+                    .into(),
                 }),
                 initial_prompt: None,
             };
@@ -5513,6 +5561,16 @@ mod tests {
                 assert_eq!(call[0], "api", "{server:?}: {call:?}");
                 assert_eq!(&call[1..=server.len()], server.as_slice(), "{call:?}");
                 assert_eq!(*call.last().unwrap(), "env p 1", "{server:?}: {call:?}");
+                let config = call[call.len() - 2]
+                    .strip_prefix("config ")
+                    .unwrap_or_else(|| panic!("{call:?}"));
+                assert_kept_loaded(
+                    &BTreeMap::from([(
+                        crate::cli::opencode_launch::CONFIG_CONTENT.to_string(),
+                        config.to_string(),
+                    )]),
+                    &format!("{server:?}: {call:?}"),
+                );
             }
             assert!(
                 composed
@@ -6511,15 +6569,28 @@ mod tests {
     }
 
     fn opencode_agent_bound_to_gone_with(args: &[&str]) -> tempfile::TempDir {
+        let repo = opencode_agent(args, None);
+        let gone = SessionId::parse(GONE).unwrap();
+        crate::agent_store::bind_session_to_agent(repo.path(), &browser2(), Tool::OpenCode, &gone)
+            .unwrap();
+        repo
+    }
+
+    /// A git repo whose unbound `browser2` is an OpenCode agent launched
+    /// with `args` and, if any, the profile's `config` content.
+    fn opencode_agent(args: &[&str], config: Option<&str>) -> tempfile::TempDir {
         let repo = tempfile::tempdir().unwrap();
         crate::git_plumbing::init_repo(repo.path()).unwrap();
-        let launch = serde_json::json!({
+        let mut launch = serde_json::json!({
             "args": args,
             "env": {
                 "HOME": repo.path().join("home"),
                 "XDG_CONFIG_HOME": repo.path().join("config"),
             },
         });
+        if let Some(config) = config {
+            launch["env"][crate::cli::opencode_launch::CONFIG_CONTENT] = config.into();
+        }
         seed_repo_config(
             repo.path(),
             &serde_json::json!({ "agents": {
@@ -6528,9 +6599,6 @@ mod tests {
             } })
             .to_string(),
         );
-        let gone = SessionId::parse(GONE).unwrap();
-        crate::agent_store::bind_session_to_agent(repo.path(), &browser2(), Tool::OpenCode, &gone)
-            .unwrap();
         repo
     }
 
@@ -6679,6 +6747,114 @@ mod tests {
                 .map(|s| s.id),
             Some(newer)
         );
+    }
+
+    const PROFILE_CONFIG: &str = r#"{"model":"m/k","experimental":{"background_compaction":true}}"#;
+
+    /// `env` gives OpenCode [`PROFILE_CONFIG`] with the idle unload disabled.
+    fn assert_kept_loaded(env: &BTreeMap<String, String>, what: &str) {
+        let content = env
+            .get(crate::cli::opencode_launch::CONFIG_CONTENT)
+            .unwrap_or_else(|| panic!("{what}: no config content in {env:?}"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(content).unwrap(),
+            serde_json::json!({
+                "model": "m/k",
+                "experimental": {"background_compaction": true, "location_idle_timeout": false}
+            }),
+            "{what}"
+        );
+    }
+
+    /// A fresh start's `session.create` and its pane both run under the
+    /// profile's config with the idle unload disabled: whichever starts
+    /// OpenCode's shared service decides its config.
+    #[tokio::test]
+    async fn a_fresh_opencode_start_keeps_its_location_loaded() {
+        for server in [&[][..], &["--standalone"]] {
+            let repo = opencode_agent(server, Some(PROFILE_CONFIG));
+            let opencode = OpenCode::recorded();
+            start_opencode_browser2(repo.path(), false, &opencode).await;
+            let [launch] = &launched()[..] else {
+                panic!("one launch")
+            };
+            assert_kept_loaded(&launch.env_overrides, "the pane");
+            let envs = opencode.envs.lock().unwrap();
+            assert!(!envs.is_empty(), "{server:?}");
+            for env in envs.iter() {
+                assert_kept_loaded(env, "an OpenCode call");
+            }
+        }
+    }
+
+    /// A resume reads OpenCode's store, tells a shared server again of its
+    /// binding, and launches, each under the same config.
+    #[tokio::test]
+    async fn an_opencode_resume_keeps_its_location_loaded() {
+        let repo = opencode_agent(&[], Some(PROFILE_CONFIG));
+        let gone = SessionId::parse(GONE).unwrap();
+        crate::agent_store::bind_session_to_agent(repo.path(), &browser2(), Tool::OpenCode, &gone)
+            .unwrap();
+        let standing = serde_json::json!({ "clank": { "bound": "browser2" } });
+        let opencode = OpenCode::recorded().holding(GONE, repo.path(), Some(standing));
+        start_opencode_browser2(repo.path(), false, &opencode).await;
+        let [launch] = &launched()[..] else {
+            panic!("one launch")
+        };
+        assert_eq!(session_arg(launch), Some(GONE), "{launch:?}");
+        assert_kept_loaded(&launch.env_overrides, "the pane");
+        assert_eq!(
+            *opencode.calls.lock().unwrap(),
+            [
+                format!("session.get {GONE}"),
+                format!("session.update {GONE}")
+            ]
+        );
+        let envs = opencode.envs.lock().unwrap();
+        assert_eq!(envs.len(), 3, "a store read and two calls");
+        for env in envs.iter() {
+            assert_kept_loaded(env, "an OpenCode call or store read");
+        }
+    }
+
+    /// The preview a person reads composes the same environment.
+    #[tokio::test]
+    async fn an_opencode_preview_shows_its_location_kept_loaded() {
+        let repo = opencode_agent(&["--standalone"], Some(PROFILE_CONFIG));
+        let preview = start_opencode_browser2(repo.path(), true, &NoApiCalls)
+            .await
+            .expect("print returns the launch");
+        assert_kept_loaded(&preview.env_overrides, "the preview");
+    }
+
+    #[test]
+    fn a_bootstrap_launch_keeps_its_location_loaded() {
+        let desc = desc_with(
+            Tool::OpenCode,
+            Some(LaunchConfig {
+                command: None,
+                args: vec![],
+                env: BTreeMap::from([(
+                    crate::cli::opencode_launch::CONFIG_CONTENT.to_string(),
+                    PROFILE_CONFIG.to_string(),
+                )]),
+            }),
+        );
+        let c = compose_bootstrap_launch(Path::new("/repo"), &label("kimi"), &desc).unwrap();
+        assert_kept_loaded(&c.env_overrides, "a bootstrap launch");
+        for tool in [Tool::Claude, Tool::Codex, Tool::Grok, Tool::Agy] {
+            let c = compose_bootstrap_launch(
+                Path::new("/repo"),
+                &label("phantom"),
+                &desc_with(tool, None),
+            )
+            .unwrap();
+            assert!(
+                !c.env_overrides
+                    .contains_key(crate::cli::opencode_launch::CONFIG_CONTENT),
+                "{tool:?}"
+            );
+        }
     }
 
     /// A git repo whose `browser2` is a Claude agent launched through a

@@ -1109,6 +1109,20 @@ auto-mode drives it:
   'OPENCODE_CONFIG_CONTENT={"model":"moonshotai/kimi-k3"}' -- --standalone`.
   It resumes the agent's existing session, history included, but `clank
   fork` refuses such a profile.
+  OpenCode 2.1.4 unloads a location's plugins after an hour without session
+  activity (`experimental.location_idle_timeout`), and clank's parked wait
+  and recovery helper are the plugin's, so an idle agent would stop being
+  woken. Every OpenCode process clank starts, the pane and each `opencode
+  api` call, therefore gets `"location_idle_timeout": false` merged into its
+  `OPENCODE_CONFIG_CONTENT` (the profile's, else the one clank inherited);
+  a timeout the profile sets itself is kept, and content that is not a JSON
+  object is left alone. A `--standalone` pane's private server takes it; the
+  shared service takes the environment of whatever started it, so one
+  already running, or a `--server` started elsewhere, keeps its own setting.
+  `clank agent start --print` and `clank doctor` say which applies. When a
+  nudge finds no recovery helper, `clank status` says so and names the
+  unload as a possible cause: typing into the pane reloads an unloaded
+  location.
 - **agy** (Google's Antigravity CLI) — its Stop hook holds agy's loop, so
   clank parks there as on Codex and continues the agent with
   `{"decision":"continue","reason":…}`, which agy injects as a system message.
