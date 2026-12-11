@@ -6,9 +6,10 @@
 //! most [`MAX_CONTINUATIONS`] times before a person's next message.
 //!
 //! What clank reads of a payload is only what [`Event`] names: the
-//! conversation, its root, the cwd, and on a Stop why the loop ended and
-//! whether a Stop hook already continued it. `fullyIdle` is a boolean, not
-//! a listing of tasks, and is never read as one.
+//! conversation, its root, the cwd, its transcript, and on a Stop why the
+//! loop ended and how many times Stop hooks already continued it.
+//! `fullyIdle` is a boolean, not a listing of tasks, and is never read as
+//! one.
 
 use std::path::PathBuf;
 
@@ -24,10 +25,7 @@ pub static ADAPTER: Adapter = Adapter {
     name: "agy (Antigravity CLI)",
     protocol: Protocol::AgyNative,
     session_env: SESSION_ENV,
-    // The payload names a `transcriptPath`, but clank has no reader for
-    // agy's transcript, so it records none: status and recovery treat the
-    // agent's record as unknown rather than misread it.
-    start_sends_transcript: false,
+    start_sends_transcript: true,
     behaviour: Behaviour {
         stop: Stop::Blocking,
         deadline: Deadline::HarnessEnds,
@@ -94,6 +92,9 @@ pub struct Event {
     #[serde(default)]
     pub root_conversation_id: Option<String>,
     pub cwd: PathBuf,
+    /// The conversation's `transcript_full.jsonl`, one line per step.
+    #[serde(default)]
+    pub transcript_path: Option<String>,
     #[serde(default)]
     pub termination_reason: Option<String>,
     /// How many times a Stop hook has continued this turn already.
@@ -147,18 +148,19 @@ impl Event {
         self.continuation_active || self.execution_num > 0
     }
 
-    /// The Stop as clank's common hook input. agy sends no task listing
-    /// and clank reads no agy transcript, so both are absent, never empty.
+    /// The Stop as clank's common hook input. agy sends no task listing,
+    /// so it is absent, never empty.
     pub fn stop_input(&self) -> HookInput {
         HookInput {
             session_id: self.conversation_id.clone(),
             cwd: self.cwd.to_string_lossy().into_owned(),
-            transcript_path: None,
+            transcript_path: self.transcript_path.clone(),
             stop_hook_active: self.continued(),
             last_assistant_message: None,
             turn_id: None,
             background_tasks: None,
             agent_id: None,
+            continuation_capped: self.kind() == Kind::Capped,
         }
     }
 
@@ -167,7 +169,7 @@ impl Event {
             session_id: self.conversation_id.as_str().to_string(),
             cwd: self.cwd.to_string_lossy().into_owned(),
             source: None,
-            transcript_path: None,
+            transcript_path: self.transcript_path.clone(),
         }
     }
 }
@@ -193,7 +195,13 @@ mod tests {
         let start = start.session_start();
         assert_eq!(start.session_id, "795158a8-a08a-4892-8567-a20f154479c0");
         assert_eq!(start.cwd, "/scratch/agy-lab/ws");
-        assert_eq!(start.transcript_path, None);
+        assert_eq!(
+            start.transcript_path.as_deref(),
+            Some(
+                "/home/user/.gemini/antigravity-cli/brain/795158a8-a08a-4892-8567-a20f154479c0/\
+                 .system_generated/logs/transcript_full.jsonl"
+            )
+        );
     }
 
     #[test]
@@ -206,6 +214,9 @@ mod tests {
             "795158a8-a08a-4892-8567-a20f154479c0"
         );
         assert!(!input.stop_hook_active);
+        assert!(!input.continuation_capped);
+        assert_eq!(input.transcript_path, stop.transcript_path);
+        assert!(input.transcript_path.is_some());
         assert_eq!(TaskSnapshot::of(&input), TaskSnapshot::Unavailable);
     }
 
@@ -247,13 +258,13 @@ mod tests {
         let capped = event("stop_continuation_capped.json");
         assert_eq!(capped.execution_num, MAX_CONTINUATIONS);
         assert_eq!(capped.kind(), Kind::Capped);
+        assert!(capped.stop_input().continuation_capped);
         let mut below: serde_json::Value =
             serde_json::from_str(&recorded("agy", "stop_continuation_capped.json")).unwrap();
         below["executionNum"] = (MAX_CONTINUATIONS - 1).into();
-        assert_eq!(
-            parse(below.to_string().as_bytes()).unwrap().kind(),
-            Kind::TurnEnd
-        );
+        let below = parse(below.to_string().as_bytes()).unwrap();
+        assert_eq!(below.kind(), Kind::TurnEnd);
+        assert!(!below.stop_input().continuation_capped);
         let reset = event("stop_after_cap_user_message.json");
         assert_eq!(reset.execution_num, 0);
         assert_eq!(reset.kind(), Kind::TurnEnd);

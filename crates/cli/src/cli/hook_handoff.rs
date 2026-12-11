@@ -143,6 +143,7 @@ mod tests {
                     place: Default::default(),
                     tasks: clank_core::turn_policy::TaskSnapshot::Unavailable,
                     hook_started: None,
+                    capped: false,
                 },
                 deadline: 42,
             },

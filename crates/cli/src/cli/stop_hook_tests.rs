@@ -548,6 +548,7 @@ fn stop_report() -> Report {
             tool: Tool::Claude,
             session: clank_core::SessionId::parse("sess-handshake").unwrap(),
             place: Default::default(),
+            capped: false,
         },
         deadline: u64::MAX,
         questions: Vec::new(),
@@ -2079,6 +2080,7 @@ async fn a_resumed_stop_carries_the_report_it_was_handed() {
             },
             tasks: TaskSnapshot::Unavailable,
             hook_started: None,
+            capped: false,
         },
         deadline: super::super::turn_custody::now_ms() + left.as_millis() as u64,
         questions: Vec::new(),
@@ -2538,6 +2540,7 @@ async fn an_agy_turn_end_is_carried_and_its_verdict_framed_for_agy() {
     };
     assert_eq!((stop.tool, stop.session.as_str()), (Tool::Agy, AGY_SESSION));
     assert_eq!(stop.tasks, TaskSnapshot::Unavailable);
+    assert!(!stop.capped);
     assert_eq!(
         String::from_utf8_lossy(&host.stdout),
         "{\"decision\":\"continue\",\"reason\":\"work\"}\n"
@@ -2565,6 +2568,46 @@ async fn a_continued_agy_stop_is_continued_only_by_the_monitor() {
         "{:?}",
         host.carried.borrow()
     );
+    assert!(host.stdout.is_empty(), "{:?}", host.stdout);
+    assert_eq!(host.exit, Some(HOOK_OK_EXIT));
+}
+
+/// agy's recorded Stop past its continuation cap is carried as a turn end
+/// that says so, placed at the latest turn of its transcript, and the
+/// monitor's silence for it lets agy stop with nothing written.
+#[tokio::test]
+async fn an_agy_stop_past_the_cap_is_carried_saying_so() {
+    let dir = init_repo();
+    let repo = dunce::canonicalize(dir.path()).unwrap();
+    bind_tool(&repo, "agy", AGY_SESSION, Tool::Agy);
+    let transcript = repo.join("transcript_full.jsonl");
+    let steps = std::fs::read_to_string(format!(
+        "{}/../core/tests/fixtures/agy/transcript_esc_parked_stop.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    std::fs::write(&transcript, steps).unwrap();
+    let mut stdin: serde_json::Value = serde_json::from_str(&agy_recorded(
+        "stop_continuation_capped.json",
+        &repo,
+        AGY_SESSION,
+    ))
+    .unwrap();
+    stdin["transcriptPath"] = transcript.to_string_lossy().into_owned().into();
+    let mut host = Fed::new(
+        stdin.to_string(),
+        vec![Frame::bare(WireVerdict::Silent {
+            why: SilentReason::ContinuationCapped,
+        })],
+    );
+    run(agy_args(), &mut host).await.unwrap();
+    let carried = host.carried.borrow().clone();
+    let [Report::TurnEnd { stop, .. }] = carried.as_slice() else {
+        panic!("{carried:?}")
+    };
+    assert!(stop.capped);
+    assert_eq!(stop.place.turn.as_deref(), Some("7"));
+    assert!(stop.place.read_to.is_some());
     assert!(host.stdout.is_empty(), "{:?}", host.stdout);
     assert_eq!(host.exit, Some(HOOK_OK_EXIT));
 }

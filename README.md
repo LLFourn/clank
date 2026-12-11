@@ -1129,17 +1129,25 @@ auto-mode drives it:
   The conversation is identified by the `ANTIGRAVITY_CONVERSATION_ID` agy
   exports into its hooks and `run_command` shells. A Stop the person
   cancelled, an errored one, and a subagent's are left alone. Esc while the
-  hook is parked kills it and gives the prompt back. clank reads neither agy's
-  input nor its transcript, so it never types into an agy pane on its own and
-  shows its turns as unknown. What was observed, and on which version, is in
-  `docs/harness-support.toml`.
+  hook is parked kills it and gives the prompt back.
+
+  clank reads the agent's turns from the transcript agy names in its hooks
+  (`transcript_full.jsonl`): your message or a Stop hook's continuation
+  starts a turn, the model's answer ends it, and a step you cancelled with
+  Esc ends it interrupted, which `clank status` shows as `INTERRUPTED`. agy
+  writes nothing when Esc cancels the model mid-answer, so that turn reads as
+  open, nor when Esc kills a parked hook, so the agent reads as idle at the
+  turn the model ended, and `unreachable` once no hook waits. clank reads no
+  agy input line, so it never types into an agy pane on its own. What was
+  observed, and on which version, is in `docs/harness-support.toml`.
 
   agy 1.5.27 lets Stop hooks continue a turn ten times; from the Stop after
-  the tenth it drops a `continue` without telling the model. clank leaves
-  that Stop alone rather than hand it work nobody would see, so an agy agent
-  clank has woken ten times since you last typed to it stops being woken,
-  and since clank never types into an agy pane, it waits for you: type
-  anything into it and the count starts again.
+  the tenth it drops a `continue` without telling the model. clank carries
+  that Stop to its monitor marked as capped, and the monitor answers it
+  without delivering anything, so an agy agent clank has woken ten times
+  since you last typed to it stops being woken. With work owed, `clank
+  status` says `waiting for you · agy's continuation cap`: type anything
+  into it and the count starts again.
 
   agy's Auto mode, its default, runs the agent's commands in its terminal
   sandbox. Commands that only read and write the repo's `.clank/` work
@@ -1198,8 +1206,8 @@ agent's session.
 - **Duplicates:** a Stop is placed by the agent's own record when the hook is
   invoked (Claude's newest turn, or Codex's newest turn event), never by what
   the agent said. A Stop placed at or before one already counted is not counted
-  again. OpenCode keeps no such record, and clank reads no agy record, so on
-  those each continuation counts.
+  again. OpenCode keeps no such record, and agy's names turns but no
+  boundary a Stop is placed at, so on those each continuation counts.
 - **Escalation:** from the fourth unchanged delivery the message adds the count,
   and says:
   - ending a turn does not discharge pending work;

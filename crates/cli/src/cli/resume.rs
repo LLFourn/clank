@@ -33,9 +33,9 @@ pub(crate) fn candidate(tool: Tool) -> Option<Resume> {
         Tool::Grok => None,
         // agy 1.5.25 queues a typed line and Enter behind a running turn,
         // and behind a parked Stop hook, cancelling neither (observed
-        // 2026-12-07 in a scratch pty). But clank reads neither agy's input
-        // nor its record, so a typed submission could never be confirmed
-        // (`pane_input::readable`).
+        // 2026-12-07 in a scratch pty). clank reads agy's record but not its
+        // input line, which has a bash mode (`!`) no captured screen tells
+        // apart yet, so nothing typed is admitted (`pane_input::readable`).
         Tool::Agy => None,
     }
 }

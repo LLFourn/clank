@@ -47,7 +47,8 @@ pub(crate) fn retries(class: &str) -> &'static [u64] {
 pub(crate) enum Fact {
     /// A turn began. `id` is the harness's own identity for it: Codex's
     /// `turn_id`, Claude's `promptId`, Grok's `turn_number`, OpenCode's user
-    /// message id. `text` is the prompt, where the record keeps it.
+    /// message id, the `step_index` of the step agy began it with. `text`
+    /// is the prompt, where the record keeps it.
     Started { id: String, text: Option<String> },
     /// A turn ended. `id` is `None` where the record does not say which
     /// turn, and then it is the latest one started.
@@ -239,7 +240,8 @@ pub(crate) struct RecordReader {
     session: String,
     current: Option<String>,
     /// The current turn has ended: Claude closes a failed turn with the
-    /// same marker as a finished one, and the first end is the true one.
+    /// same marker as a finished one, and the first end is the true one;
+    /// agy starts a turn without a person only once the last has ended.
     ended: bool,
 }
 
@@ -260,8 +262,7 @@ impl RecordReader {
             Tool::Claude => claude(&v, self.current.as_deref()),
             Tool::Grok => grok(&v),
             Tool::OpenCode => observed(&v, &self.session),
-            // No reader for agy's record: its turns stay unknown.
-            Tool::Agy => None,
+            Tool::Agy => agy(&v, self.ended),
         }?;
         match &fact {
             Fact::Started { id, .. } => {
@@ -419,6 +420,51 @@ fn observed(v: &serde_json::Value, session: &str) -> Option<Fact> {
     }
 }
 
+/// agy's `transcript_full.jsonl`, one line per step, each written once it
+/// is over. A person's message starts a turn, and so does a system message
+/// once the last turn is over: a Stop hook's `continue` or a background
+/// command's exit, each of which runs the model again. The model ends a
+/// turn by answering with no tool call, and a step Esc cancelled is written
+/// `CANCELED`. Esc while the model is generating writes nothing, so that
+/// turn stays open (agy 1.5.29, `docs/harness-support.toml`).
+fn agy(v: &serde_json::Value, ended: bool) -> Option<Fact> {
+    let id = v.get("step_index")?.as_u64()?.to_string();
+    let answered = || {
+        v.get("tool_calls")
+            .and_then(|c| c.as_array())
+            .is_none_or(|c| c.is_empty())
+    };
+    match (v.get("status")?.as_str()?, v.get("type")?.as_str()?) {
+        ("CANCELED", _) if !ended => Some(Fact::Ended {
+            id: None,
+            outcome: Outcome::Interrupted,
+        }),
+        ("DONE", "USER_INPUT") => Some(Fact::Started {
+            id,
+            text: string(v, "content").map(|c| agy_request(&c)),
+        }),
+        ("DONE", "SYSTEM_MESSAGE") if ended => Some(Fact::Started {
+            id,
+            text: string(v, "content"),
+        }),
+        ("DONE", "PLANNER_RESPONSE") if !ended && answered() => Some(Fact::Ended {
+            id: None,
+            outcome: Outcome::Completed,
+        }),
+        _ => None,
+    }
+}
+
+/// What a person typed, out of the `<USER_REQUEST>` agy wraps it in,
+/// ahead of the metadata it adds.
+fn agy_request(content: &str) -> String {
+    content
+        .strip_prefix("<USER_REQUEST>\n")
+        .and_then(|rest| rest.split_once("\n</USER_REQUEST>"))
+        .map_or(content, |(request, _)| request)
+        .to_string()
+}
+
 /// Where a bound session's turns are recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Source {
@@ -525,6 +571,15 @@ pub(crate) fn bootstrap(
         last = Some((tail, reader, snap));
     }
     Ok(last.expect("the widest window reads the whole record"))
+}
+
+/// The latest turn `tool`'s record at `path` shows, where its start is in
+/// it. For a record that holds only its own session's turns.
+pub(crate) fn latest_turn(path: &Path, tool: Tool) -> Option<String> {
+    let (_, _, snap) = bootstrap(path, tool, "").ok()?;
+    snap.latest()
+        .filter(|_| snap.anchored())
+        .map(|t| t.id.clone())
 }
 
 /// How an attempt reaches the agent, where clank can do it safely.
@@ -946,6 +1001,10 @@ pub(crate) struct Ctx<'a> {
     pub(crate) no_waiter: bool,
     /// Its record is being read, and shows where its turns stand.
     pub(crate) readable: bool,
+    /// Its latest turn ended at a Stop its harness would have dropped a
+    /// continuation of: nothing clank sends reaches it before a person's
+    /// next message.
+    pub(crate) capped: bool,
     pub(crate) fallback: Option<Fallback>,
     /// The agent's roster role.
     pub(crate) role: &'a str,
@@ -988,6 +1047,10 @@ pub(crate) const STALL: &str = "stall";
 /// it waits between them.
 const FALLBACK_CHECKS: usize = 5;
 const FALLBACK_CEILING: u64 = 4 * 3600;
+
+/// Why an agent whose latest turn ended at agy's continuation cap waits
+/// for a person.
+pub(crate) const CONTINUATION_CAP: &str = "agy's continuation cap";
 
 /// The turn an idle episode is about when the record shows none: the
 /// agent has sat at its prompt since it was bound.
@@ -1075,6 +1138,11 @@ pub(crate) fn standing(snap: &Snapshot, ctx: &Ctx) -> Option<Standing> {
     };
     if !ctx.readable {
         return Some(blind());
+    }
+    if ctx.capped {
+        return Some(Standing::HandsOff(HandsOff::WaitingForYou(
+            CONTINUATION_CAP.into(),
+        )));
     }
     let idle = |turn: &str| match (ctx.no_waiter, ctx.transport) {
         (true, Err(why)) => Standing::HandsOff(HandsOff::CannotResume(why.to_string())),
@@ -2049,6 +2117,7 @@ impl Evidence {
 struct Inputs {
     snap: Snapshot,
     readable: bool,
+    capped: bool,
     hold: Option<crate::cli::agent_state::HandsOff>,
     in_flight_until: Option<u64>,
     obligated: bool,
@@ -2067,6 +2136,7 @@ impl Inputs {
         Inputs {
             snap: w.snap.clone(),
             readable: legible(w),
+            capped: capped(w),
             hold: hold(w),
             in_flight_until: w.in_flight_until,
             obligated: w.obligated,
@@ -3260,6 +3330,7 @@ fn decision(
         obligated: inputs.obligated,
         no_waiter: inputs.no_waiter,
         readable: inputs.readable,
+        capped: inputs.capped,
         fallback: inputs.fallback.clone(),
         role: &w.role,
         bound: inputs.bound.clone(),
@@ -3576,6 +3647,20 @@ fn hold(w: &Watched) -> Option<crate::cli::agent_state::HandsOff> {
 /// record cannot place.
 fn legible(w: &Watched) -> bool {
     w.read.is_some() && w.snap.anchored() && w.snap.stop() != Some(Stop::Unplaced)
+}
+
+/// Whether `w`'s latest turn, as its record has it, ended at the Stop its
+/// hook reported its harness would drop a continuation of.
+fn capped(w: &Watched) -> bool {
+    let Some(stop) = w.projection.stopped.as_ref().filter(|s| s.capped) else {
+        return false;
+    };
+    w.snap
+        .latest()
+        .filter(|_| w.snap.anchored())
+        .is_some_and(|t| {
+            t.outcome == Outcome::Completed && stop.turn.as_deref() == Some(t.id.as_str())
+        })
 }
 
 /// Since when `w`'s record has been silent with work owed: the latest of
@@ -4272,6 +4357,7 @@ pub(crate) mod tests {
             period: None,
             quiet_since: None,
             moved: true,
+            capped: false,
         }
     }
 
@@ -10580,5 +10666,316 @@ pub(crate) mod tests {
                 "{broken}: retried"
             );
         }
+    }
+
+    /// agy's transcript recorded as `file`, its first `steps` lines.
+    fn agy_steps(file: &str, steps: usize) -> Vec<String> {
+        std::fs::read_to_string(format!(
+            "{}/../core/tests/fixtures/agy/{file}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+        .lines()
+        .take(steps)
+        .map(str::to_string)
+        .collect()
+    }
+
+    /// Recorded while Esc cancelled a running command, then the model.
+    const AGY_ESC_MID_TURN: &str = "transcript_esc_mid_turn.jsonl";
+    /// Recorded while Esc killed a parked Stop hook, then with a Stop
+    /// hook's continuation.
+    const AGY_ESC_PARKED: &str = "transcript_esc_parked_stop.jsonl";
+
+    fn agy_read(file: &str, steps: usize) -> Snapshot {
+        let mut reader = RecordReader::new(Tool::Agy, "c");
+        let mut snap = Snapshot::default();
+        for line in agy_steps(file, steps) {
+            if let Some(fact) = reader.read(&line) {
+                snap.apply(fact);
+            }
+        }
+        snap
+    }
+
+    fn latest_of(snap: &Snapshot) -> (&str, &Outcome) {
+        let t = snap.latest().unwrap();
+        (t.id.as_str(), &t.outcome)
+    }
+
+    /// agy's record as it stood at each recorded moment: a turn the model
+    /// answered is over, a step Esc cancelled ends its turn interrupted,
+    /// a turn Esc cancelled while the model generated stays open, nothing
+    /// is recorded when Esc kills a parked Stop hook, and a Stop hook's
+    /// continuation is a turn of its own.
+    #[test]
+    fn agys_recorded_turns_read_as_they_ended() {
+        let first = agy_read(AGY_ESC_MID_TURN, 2);
+        assert_eq!(latest_of(&first), ("0", &Outcome::Completed));
+        assert_eq!(
+            first.latest().unwrap().text.as_deref(),
+            Some("reply with just: ok")
+        );
+        for steps in [4, 5] {
+            assert_eq!(
+                latest_of(&agy_read(AGY_ESC_MID_TURN, steps)),
+                ("2", &Outcome::Running),
+                "a tool call and its result end no turn"
+            );
+        }
+        assert_eq!(
+            latest_of(&agy_read(AGY_ESC_MID_TURN, 6)),
+            ("2", &Outcome::Completed)
+        );
+        assert_eq!(
+            latest_of(&agy_read(AGY_ESC_MID_TURN, 8)),
+            ("6", &Outcome::Running)
+        );
+        assert_eq!(
+            latest_of(&agy_read(AGY_ESC_MID_TURN, 9)),
+            ("6", &Outcome::Interrupted)
+        );
+        let whole = agy_read(AGY_ESC_MID_TURN, usize::MAX);
+        assert_eq!(latest_of(&whole), ("9", &Outcome::Running));
+        assert_eq!(whole.ids().collect::<Vec<_>>(), ["0", "2", "6", "9"]);
+
+        assert_eq!(
+            latest_of(&agy_read(AGY_ESC_PARKED, 2)),
+            ("0", &Outcome::Completed)
+        );
+        let continued = agy_read(AGY_ESC_PARKED, usize::MAX);
+        assert_eq!(
+            continued.ids().collect::<Vec<_>>(),
+            ["0", "2", "3", "5", "7"]
+        );
+        assert_eq!(latest_of(&continued), ("7", &Outcome::Completed));
+        assert!(
+            continued
+                .latest()
+                .unwrap()
+                .text
+                .as_deref()
+                .is_some_and(|t| t.contains("Stop hook blocked termination: clank wake"))
+        );
+    }
+
+    /// Synthetic, from the recorded turn that ran a command: a system
+    /// message that arrives while a turn runs is part of it.
+    #[test]
+    fn an_agy_system_message_mid_turn_starts_nothing() {
+        let mut lines = agy_steps(AGY_ESC_MID_TURN, 4);
+        lines.push(
+            r#"{"step_index":4,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"x"}"#
+                .into(),
+        );
+        let mut reader = RecordReader::new(Tool::Agy, "c");
+        let facts: Vec<Fact> = lines.iter().filter_map(|l| reader.read(l)).collect();
+        assert_eq!(
+            facts.last(),
+            Some(&Fact::Started {
+                id: "2".into(),
+                text: Some(
+                    "run the shell command 'sleep 3 && echo done' in the foreground, then reply \
+                     with just: finished"
+                        .into()
+                ),
+            })
+        );
+    }
+
+    /// An agy agent bound to its recorded transcript's first `steps`
+    /// lines, owed work, with no waiter connected since `0`, and the turn
+    /// projection `projected` gives of that record, looked at `now`.
+    fn agy_agent(
+        dir: &Path,
+        file: &str,
+        steps: usize,
+        projected: impl FnOnce(&Path) -> Projection,
+        now: u64,
+    ) -> (Driver, PathBuf) {
+        let record = dir.join("transcript_full.jsonl");
+        let lines = agy_steps(file, steps);
+        append(
+            &record,
+            &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let projection = projected(&record);
+        let mut d = driver();
+        d.reach(
+            Waiters {
+                connected: Default::default(),
+                settled: true,
+            },
+            0,
+        );
+        let f = Facts {
+            projection,
+            ..facts("agy", dir, &record, "session-one", true, false)
+        };
+        d.reconcile(vec![f], now);
+        (d, record)
+    }
+
+    fn agy_status(dir: &Path, now: u64) -> (crate::cli::agent_state::Activity, String) {
+        let state = crate::cli::agent_state::load(dir).unwrap();
+        let line = crate::cli::agent_state::line(&state, now);
+        (state.activity, line)
+    }
+
+    /// Esc on a running command: agy writes the step cancelled, and the
+    /// agent reads INTERRUPTED, held for a person.
+    #[test]
+    fn an_agy_turn_esc_cancelled_mid_turn_is_interrupted() {
+        use crate::cli::agent_state::{Activity, Case, HandsOff};
+        let dir = tempfile::tempdir().unwrap();
+        agy_agent(
+            dir.path(),
+            AGY_ESC_MID_TURN,
+            9,
+            |_| Projection::default(),
+            100,
+        );
+        let (activity, line) = agy_status(dir.path(), 100);
+        assert_eq!(activity, Activity::Interrupted);
+        assert!(
+            line.starts_with(crate::cli::agent_state::INTERRUPTED),
+            "{line}"
+        );
+        assert_eq!(
+            case_of(dir.path()),
+            Some(Case::HandsOff(HandsOff::Interrupted))
+        );
+    }
+
+    /// A cancellation the record has moved past is not the agent's state:
+    /// the next turn, recorded after it, is.
+    #[test]
+    fn an_old_agy_cancellation_is_not_read_as_current() {
+        use crate::cli::agent_state::Activity;
+        let dir = tempfile::tempdir().unwrap();
+        agy_agent(
+            dir.path(),
+            AGY_ESC_MID_TURN,
+            usize::MAX,
+            |_| Projection::default(),
+            100,
+        );
+        let (activity, line) = agy_status(dir.path(), 100);
+        assert!(
+            matches!(activity, Activity::Working(_) | Activity::TurnOpen),
+            "{activity:?}"
+        );
+        assert!(
+            !line.contains(crate::cli::agent_state::INTERRUPTED),
+            "{line}"
+        );
+    }
+
+    /// Esc on a parked Stop hook writes nothing: the turn the model ended
+    /// is the agent's last, so with no waiter it is unreachable, never
+    /// unknown.
+    #[test]
+    fn an_agy_parked_stop_esc_reads_its_completed_turn() {
+        use crate::cli::agent_state::Activity;
+        let dir = tempfile::tempdir().unwrap();
+        let now = crate::cli::agent_state::UNREACHABLE_AFTER + 100;
+        agy_agent(
+            dir.path(),
+            AGY_ESC_PARKED,
+            2,
+            |_| Projection::default(),
+            now,
+        );
+        let (activity, line) = agy_status(dir.path(), now);
+        assert_eq!(activity, Activity::Idle);
+        assert!(
+            line.starts_with(crate::cli::agent_state::UNREACHABLE),
+            "{line}"
+        );
+    }
+
+    /// The Stop agy's hook reported past its continuation cap, placed in
+    /// `record` as the hook places it.
+    fn capped_at(record: &Path) -> Projection {
+        let place = crate::cli::wake_repeat::place(Tool::Agy, Some(record), None);
+        Projection {
+            stopped: Some(clank_core::turn_policy::Stopped {
+                turn: place.turn,
+                position: place.position,
+                read_to: place.read_to,
+                at: 0,
+                hook_started: None,
+                listed: None,
+                capped: true,
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// An agent whose last turn ended at agy's continuation cap waits for a
+    /// person, and says why; once its record moves past that turn the cap
+    /// says nothing. The recorded continuation after it stands in for the
+    /// person's next message, which is a newer turn too.
+    #[test]
+    fn an_agy_agent_past_the_continuation_cap_waits_for_you() {
+        use crate::cli::agent_state::{Case, HandsOff};
+        let dir = tempfile::tempdir().unwrap();
+        let now = crate::cli::agent_state::UNREACHABLE_AFTER + 100;
+        let (mut d, record) = agy_agent(dir.path(), AGY_ESC_PARKED, 7, capped_at, now);
+        assert_eq!(
+            d.agents[&label()]
+                .projection
+                .stopped
+                .as_ref()
+                .unwrap()
+                .turn
+                .as_deref(),
+            Some("5")
+        );
+        assert_eq!(
+            case_of(dir.path()),
+            Some(Case::HandsOff(HandsOff::WaitingForYou(
+                CONTINUATION_CAP.into()
+            )))
+        );
+        let (_, line) = agy_status(dir.path(), now);
+        assert!(
+            line.contains(&format!("waiting for you · {CONTINUATION_CAP}")),
+            "{line}"
+        );
+
+        append(
+            &record,
+            &agy_steps(AGY_ESC_PARKED, 9)[7..]
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        );
+        touched(&mut d, &record, now + 1);
+        assert_eq!(
+            case_of(dir.path()),
+            Some(Case::HandsOff(HandsOff::CannotResume(
+                crate::cli::resume::NO_CANDIDATE.into()
+            )))
+        );
+    }
+
+    /// A Stop that was not capped holds nothing for a person.
+    #[test]
+    fn an_uncapped_agy_stop_is_not_the_cap() {
+        use crate::cli::agent_state::{Case, HandsOff};
+        let dir = tempfile::tempdir().unwrap();
+        let uncapped = |record: &Path| {
+            let mut stop = capped_at(record);
+            stop.stopped.as_mut().unwrap().capped = false;
+            stop
+        };
+        agy_agent(dir.path(), AGY_ESC_PARKED, 7, uncapped, 100);
+        assert_eq!(
+            case_of(dir.path()),
+            Some(Case::HandsOff(HandsOff::CannotResume(
+                crate::cli::resume::NO_CANDIDATE.into()
+            )))
+        );
     }
 }

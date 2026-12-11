@@ -176,6 +176,7 @@ impl Reached {
                 place: crate::cli::wake_repeat::place(self.tool, Some(&self.record), Some(turn)),
                 tasks: clank_core::turn_policy::TaskSnapshot::Unavailable,
                 hook_started: None,
+                capped: false,
             },
             deadline: crate::cli::turn_wire::NO_DEADLINE,
             questions: Vec::new(),

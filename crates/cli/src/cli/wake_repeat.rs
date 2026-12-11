@@ -114,10 +114,11 @@ fn claude_scan(transcript: &Path) -> Option<(Option<String>, Option<Boundary>)> 
 /// Where a Stop of `tool`'s sits in `record`, as far as the adapter can
 /// say: the turn's boundary; else the turn alone, which a Claude
 /// transcript still names by the turn's later records once its prompt is
-/// further back than the window, and Codex's hook is told (`turn_id`);
-/// else nothing. With it, how much of the record there was to read,
-/// measured before the reading: anything written during it leaves the
-/// record longer than the place vouches for, never shorter.
+/// further back than the window, Codex's hook is told (`turn_id`), and
+/// agy's transcript names by its latest start; else nothing. With it,
+/// how much of the record there was to read, measured before the
+/// reading: anything written during it leaves the record longer than the
+/// place vouches for, never shorter.
 pub(crate) fn place(
     tool: clank_core::Tool,
     record: Option<&Path>,
@@ -125,7 +126,7 @@ pub(crate) fn place(
 ) -> clank_core::turn_policy::TurnPlace {
     use clank_core::Tool;
     let read_to = record
-        .filter(|_| matches!(tool, Tool::Claude | Tool::Codex))
+        .filter(|_| matches!(tool, Tool::Claude | Tool::Codex | Tool::Agy))
         .and_then(|record| crate::cli::web::transcript::Tail::open(record, 0).ok())
         .map(|(tail, _)| tail.at())
         .map(|(file, len)| clank_core::turn_policy::ReadTo { file, len });
@@ -146,6 +147,7 @@ pub(crate) fn place(
         turn: match (tool, record) {
             (Tool::Claude, Some(record)) => claude_scan(record).and_then(|(newest, _)| newest),
             (Tool::Codex, _) => turn_id.map(str::to_string),
+            (Tool::Agy, Some(record)) => crate::cli::recovery::latest_turn(record, Tool::Agy),
             _ => None,
         },
         position: None,

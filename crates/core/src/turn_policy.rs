@@ -118,6 +118,10 @@ pub struct Stopped {
     /// The ids the Stop's listing held. `None` where it carried none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed: Option<Vec<String>>,
+    /// The harness would have dropped a continuation of it
+    /// ([`TurnEndReport::capped`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capped: bool,
 }
 
 impl Stopped {
@@ -149,6 +153,10 @@ pub struct TurnEndReport {
     /// others. A hook from before it was reported sends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_started: Option<Ms>,
+    /// The harness drops a continuation of this Stop, so nothing may be
+    /// delivered on it. Absent from a hook that predates it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capped: bool,
 }
 
 /// What a subagent's own hook reported: it started, or its turn ended.
@@ -636,6 +644,9 @@ pub enum SilentWhy {
     /// A person's command waits for an idle prompt, so the turn ends
     /// instead of parking.
     UserCommand,
+    /// The harness would drop a continuation of this Stop: anything
+    /// delivered on it would be lost, and parking it would hold nothing.
+    ContinuationCapped,
 }
 
 /// What the hook is told to do with one Stop.
@@ -1649,6 +1660,9 @@ impl SessionState {
                 tasks: &report.tasks,
             },
         );
+        if report.capped {
+            return Verdict::Silent(SilentWhy::ContinuationCapped);
+        }
         if let Some(gated) = drive_gate(facts) {
             return gated;
         }
@@ -1688,6 +1702,7 @@ impl SessionState {
                     .tasks
                     .live()
                     .map(|live| live.iter().filter_map(|t| t.id.clone()).collect()),
+                capped: report.capped,
             });
         }
     }
@@ -1751,7 +1766,10 @@ impl SessionState {
             Verdict::Deliver { .. } | Verdict::Notify(_) => true,
             Verdict::Park | Verdict::Silent(SilentWhy::WaitArmed) => may_wake_without_work(facts),
             Verdict::Silent(
-                SilentWhy::StaleBinding | SilentWhy::AutoOff | SilentWhy::UserCommand,
+                SilentWhy::StaleBinding
+                | SilentWhy::AutoOff
+                | SilentWhy::UserCommand
+                | SilentWhy::ContinuationCapped,
             )
             | Verdict::Failed(_) => false,
         };
@@ -2280,7 +2298,9 @@ fn with_notices(verdict: Verdict, mut notices: Vec<Notice>) -> Verdict {
         Verdict::Park | Verdict::Silent(SilentWhy::WaitArmed | SilentWhy::UserCommand) => {
             Verdict::Notify(notices)
         }
-        gated @ (Verdict::Silent(SilentWhy::StaleBinding | SilentWhy::AutoOff)
+        gated @ (Verdict::Silent(
+            SilentWhy::StaleBinding | SilentWhy::AutoOff | SilentWhy::ContinuationCapped,
+        )
         | Verdict::Failed(_)) => gated,
     }
 }

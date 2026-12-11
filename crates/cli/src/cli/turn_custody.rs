@@ -1217,6 +1217,7 @@ pub(crate) fn frame_of(verdict: Verdict) -> Frame {
                 SilentWhy::AutoOff => SilentReason::AutoOff,
                 SilentWhy::WaitArmed => SilentReason::WaitArmed,
                 SilentWhy::UserCommand => SilentReason::UserCommand,
+                SilentWhy::ContinuationCapped => SilentReason::ContinuationCapped,
             },
         }),
         Verdict::Park => Frame::bare(WireVerdict::Park),

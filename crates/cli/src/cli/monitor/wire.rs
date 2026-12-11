@@ -45,7 +45,10 @@ use crate::cli::watch_store::Producer;
 // 25 names a restart's producer as a tagged value: an agent labelled
 // `watch:1` and watch 1 display alike, so a 24 peer's string named either.
 // 26 names agy as a tool, which a 25 peer cannot decode.
-pub(crate) const PROTO: u32 = 26;
+// 27 carries a Stop agy would drop a continuation of, answered with the
+// `continuation_capped` silent reason; a 26 monitor would deliver on it
+// and lose the work.
+pub(crate) const PROTO: u32 = 27;
 
 /// What a monitor can do, not just what its frames look like.
 ///
