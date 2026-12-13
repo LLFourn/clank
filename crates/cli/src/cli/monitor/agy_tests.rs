@@ -141,6 +141,18 @@ async fn waiting(
     custody: &mut crate::cli::turn_custody::Turns,
     clients: &mut Vec<Client>,
 ) -> tokio::io::BufReader<tokio::net::UnixStream> {
+    waiting_in(repo, author, SESSION, custody, clients).await
+}
+
+/// A background `clank wait` run by agy session `session`, attaching as
+/// [`waiting`] does.
+async fn waiting_in(
+    repo: &std::path::Path,
+    author: &AgentLabel,
+    session: &str,
+    custody: &mut crate::cli::turn_custody::Turns,
+    clients: &mut Vec<Client>,
+) -> tokio::io::BufReader<tokio::net::UnixStream> {
     let (server, mut peer) = tokio::net::UnixStream::pair().unwrap();
     let hello = Hello {
         proto: PROTO,
@@ -150,7 +162,7 @@ async fn waiting(
             author: author.to_string(),
             holder: Some(Holder {
                 tool: Tool::Agy,
-                session: SESSION.into(),
+                session: session.into(),
             }),
             has_cli_sources: false,
             turn_end: None,
@@ -164,8 +176,8 @@ async fn waiting(
     let mut welcome = String::new();
     peer.read_line(&mut welcome).await.unwrap();
     in_sources(&mut Default::default(), &mut Vec::new(), |sources| {
-        drop(admit_into(repo, clients, client, None, sources));
         in_turns(custody, |custody| {
+            drop(admit_into(repo, clients, client, None, sources, custody));
             drop(tend(repo, clients, None, sources, custody));
         });
     });
@@ -256,8 +268,8 @@ async fn a_wait_that_cannot_reach_the_monitor_is_asked_for_once_per_failure() {
 }
 
 /// The session's background `clank wait`, run as the agent runs it: it
-/// attaches to this monitor, which registers it and presents what the
-/// agent is owed, and prints the wake. What it printed.
+/// attaches to this monitor, whose admission presents what the agent is
+/// owed and retires it, and prints the wake. What it printed.
 async fn a_wait_delivers(
     repo: &std::path::Path,
     author: &AgentLabel,
@@ -303,16 +315,22 @@ async fn a_wait_delivers(
         ),
     );
     let monitor = async {
-        let mut waiters = vec![admit(theirs, repo).await.unwrap().client()];
-        in_sources(&mut Default::default(), &mut Vec::new(), |sources| {
+        let client = admit(theirs, repo).await.unwrap().client();
+        let mut waiters = Vec::new();
+        let leaving = in_sources(&mut Default::default(), &mut Vec::new(), |sources| {
             in_turns(custody, |custody| {
-                drop(tend(repo, &mut waiters, None, sources, custody));
-            });
+                admit_into(repo, &mut waiters, client, Some(state), sources, custody)
+            })
         });
-        serve(repo, &mut waiters, state);
-        waiters
+        assert!(
+            waiters.is_empty(),
+            "answered on admission, it is nobody's waiter"
+        );
+        for writer in leaving {
+            writer.await.unwrap();
+        }
     };
-    let (woke, waiters) = tokio::join!(waiter, monitor);
+    let (woke, ()) = tokio::join!(waiter, monitor);
     let (items, cwd) = woke.expect("the wait is answered").unwrap();
     let mut printed = Vec::new();
     crate::cli::wait::deliver_wake(
@@ -325,7 +343,6 @@ async fn a_wait_delivers(
         &mut printed,
     )
     .unwrap();
-    drop(waiters);
     String::from_utf8(printed).unwrap()
 }
 
@@ -352,9 +369,10 @@ async fn an_agy_agent_is_handed_more_than_ten_items_without_anyone_typing() {
     }
 }
 
-/// Work already owed when the agent arms its wait is delivered at once:
-/// the wait registers, prints it and exits within the execution that asked
-/// for it, so the continuation's Stop finds no wait registered. That Stop
+/// Work already owed when the agent arms its wait is delivered on its
+/// admission: the wait prints it and exits within the turn that asked for
+/// it, which agy folds into that continuation's own Stop (recorded in
+/// stop_after_folded_wake.json), so that Stop finds no wait registered. That Stop
 /// asks for the next wait rather than leave the agent with none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wait_that_delivers_before_the_asking_turn_ends_is_asked_for_again() {
@@ -375,5 +393,62 @@ async fn a_wait_that_delivers_before_the_asking_turn_ends_is_asked_for_again() {
         out,
         String::new(),
         "the new ask's wait may still be registering"
+    );
+}
+
+/// The same wait, answered on admission, when its exit wakes a fresh agy
+/// execution rather than folding into the asking continuation (agy 1.5.30
+/// does the first for an exit after that turn went idle): its Stop asks
+/// again too, rather than taking the answered wait for one that never
+/// registered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_answered_on_admission_is_asked_for_again_from_a_fresh_execution() {
+    let (dir, author) = repo_with(Tool::Agy, true);
+    let repo = dunce::canonicalize(dir.path()).unwrap();
+    let state = folded(&repo).await.unwrap();
+    let mut custody = crate::cli::turn_custody::Turns::new(repo.clone());
+    let mut clients = Vec::new();
+    let (out, _, _) = agy_stop(&repo, 0, &mut custody, &mut clients).await;
+    assert_eq!(out, arm_wait());
+    let printed = a_wait_delivers(&repo, &author, &mut custody, &state).await;
+    assert!(printed.contains("scheduled work"), "{printed}");
+    let (out, err, took) = agy_stop(&repo, 0, &mut custody, &mut clients).await;
+    assert_eq!((out, err), (arm_wait(), String::new()));
+    assert!(took < AT_ONCE, "{took:?}");
+}
+
+/// A wait from a session that no longer owns the agent is refused, so it
+/// answers the ask for nobody: the asking turn's continuation still treats
+/// its own wait as on the way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_wait_leaves_the_ask_outstanding() {
+    let (dir, author) = repo_with(Tool::Agy, false);
+    let repo = dunce::canonicalize(dir.path()).unwrap();
+    let mut custody = crate::cli::turn_custody::Turns::new(repo.clone());
+    let mut clients = Vec::new();
+    let (out, _, _) = agy_stop(&repo, 0, &mut custody, &mut clients).await;
+    assert_eq!(out, arm_wait());
+    let mut stale = waiting_in(
+        &repo,
+        &author,
+        "00000000-0000-4000-8000-000000000000",
+        &mut custody,
+        &mut clients,
+    )
+    .await;
+    let mut refused = String::new();
+    stale.read_line(&mut refused).await.unwrap();
+    assert!(
+        matches!(
+            serde_json::from_str::<Note>(&refused).unwrap(),
+            Note::Refused { .. }
+        ),
+        "{refused}"
+    );
+    let (out, err, _) = agy_stop(&repo, 1, &mut custody, &mut clients).await;
+    assert_eq!(
+        (out, err),
+        (String::new(), String::new()),
+        "the ask is still outstanding"
     );
 }

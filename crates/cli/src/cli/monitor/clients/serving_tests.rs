@@ -563,26 +563,29 @@ async fn an_admission_carries_what_was_held_for_its_author() {
 
     let (out, mut heard) = tokio::sync::mpsc::channel(CLIENT_QUEUE);
     let mut clients = Vec::new();
-    admit_into(
-        repo.path(),
-        &mut clients,
-        Client {
-            writer: None,
-            who: Served::Agent {
-                author: claude.clone(),
+    in_fresh_custody(repo.path(), |custody| {
+        admit_into(
+            repo.path(),
+            &mut clients,
+            Client {
+                writer: None,
+                who: Served::Agent {
+                    author: claude.clone(),
+                },
+                out,
+                holder: None,
+                shown: Default::default(),
+                conn: 0,
+                admitted: Default::default(),
+                unavailable: false,
+                report: None,
+                farewell: None,
             },
-            out,
-            holder: None,
-            shown: Default::default(),
-            conn: 0,
-            admitted: Default::default(),
-            unavailable: false,
-            report: None,
-            farewell: None,
-        },
-        Some(&state),
-        &mut sources,
-    );
+            Some(&state),
+            &mut sources,
+            custody,
+        )
+    });
 
     let note: Note = serde_json::from_str(heard.recv().await.unwrap().trim_end()).unwrap();
     let Note::Items { items, .. } = note else {
@@ -678,26 +681,29 @@ async fn a_transient_after_a_wake_waits_for_the_next_admission() {
 
     // The next admission is what receives it.
     let (out, mut next) = tokio::sync::mpsc::channel(CLIENT_QUEUE);
-    admit_into(
-        repo.path(),
-        &mut clients,
-        Client {
-            writer: None,
-            who: Served::Agent {
-                author: claude.clone(),
+    in_fresh_custody(repo.path(), |custody| {
+        admit_into(
+            repo.path(),
+            &mut clients,
+            Client {
+                writer: None,
+                who: Served::Agent {
+                    author: claude.clone(),
+                },
+                out,
+                holder: None,
+                shown: Default::default(),
+                conn: 0,
+                admitted: Default::default(),
+                unavailable: false,
+                report: None,
+                farewell: None,
             },
-            out,
-            holder: None,
-            shown: Default::default(),
-            conn: 0,
-            admitted: Default::default(),
-            unavailable: false,
-            report: None,
-            farewell: None,
-        },
-        Some(&state),
-        &mut sources,
-    );
+            Some(&state),
+            &mut sources,
+            custody,
+        )
+    });
     let note: Note = serde_json::from_str(next.recv().await.unwrap().trim_end()).unwrap();
     let Note::Items { items, .. } = note else {
         panic!("the next admission is owed it, got {note:?}")
@@ -951,26 +957,29 @@ async fn arrivals_do_not_put_frames_in_established_clients_queues() {
     for _ in 0..(CLIENT_QUEUE + 2) {
         let (out, rx) = tokio::sync::mpsc::channel(CLIENT_QUEUE);
         newcomers.push(rx);
-        admit_into(
-            repo.path(),
-            &mut clients,
-            Client {
-                writer: None,
-                who: Served::Agent {
-                    author: AgentLabel::parse("codex").unwrap(),
+        in_fresh_custody(repo.path(), |custody| {
+            admit_into(
+                repo.path(),
+                &mut clients,
+                Client {
+                    writer: None,
+                    who: Served::Agent {
+                        author: AgentLabel::parse("codex").unwrap(),
+                    },
+                    out,
+                    holder: None,
+                    shown: Default::default(),
+                    conn: 0,
+                    admitted: Default::default(),
+                    unavailable: false,
+                    report: None,
+                    farewell: None,
                 },
-                out,
-                holder: None,
-                shown: Default::default(),
-                conn: 0,
-                admitted: Default::default(),
-                unavailable: false,
-                report: None,
-                farewell: None,
-            },
-            Some(&state),
-            &mut Sources::hosting(Default::default()),
-        );
+                Some(&state),
+                &mut Sources::hosting(Default::default()),
+                custody,
+            )
+        });
     }
 
     assert!(

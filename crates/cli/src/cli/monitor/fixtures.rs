@@ -207,6 +207,14 @@ pub(super) fn in_turns<T>(
     )
 }
 
+/// [`in_turns`] over `repo`, keeping nothing after.
+pub(super) fn in_fresh_custody<T>(repo: &std::path::Path, f: impl FnOnce(&mut Custody) -> T) -> T {
+    in_turns(
+        &mut crate::cli::turn_custody::Turns::new(repo.to_path_buf()),
+        f,
+    )
+}
+
 /// Run `f` with sources hosting `hosted` and holding `pending`, both
 /// handed back after.
 pub(super) fn in_sources<T>(

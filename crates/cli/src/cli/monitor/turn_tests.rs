@@ -2183,7 +2183,9 @@ async fn a_compaction_rearms_the_park_that_replaces_the_stops() {
     let mut hosted = std::collections::BTreeMap::new();
     let mut admit = |clients: &mut Vec<Client>, client: Client, turns: &mut Turns| {
         let mut leaving = in_sources(&mut hosted, &mut Vec::new(), |sources| {
-            admit_into(root, clients, client, Some(&state), sources)
+            in_custody(turns, &mut recovery, |custody| {
+                admit_into(root, clients, client, Some(&state), sources, custody)
+            })
         });
         leaving.extend(in_sources(&mut hosted, &mut Vec::new(), |sources| {
             in_custody(turns, &mut recovery, |custody| {
@@ -2523,13 +2525,17 @@ impl Reached<'_> {
         assert!(client.holder.is_none(), "it holds nothing for the session");
         assert!(waiter(&client).is_none(), "and is nobody's waiter");
         let parked: Vec<u64> = self.clients.iter().map(|c| c.conn).collect();
-        self.leaving.extend(admit_into(
-            self.root,
-            &mut self.clients,
-            client,
-            Some(self.state),
-            &mut Sources::hosting(Default::default()),
-        ));
+        self.leaving
+            .extend(in_custody(&mut self.turns, &mut self.recovery, |custody| {
+                admit_into(
+                    self.root,
+                    &mut self.clients,
+                    client,
+                    Some(self.state),
+                    &mut Sources::hosting(Default::default()),
+                    custody,
+                )
+            }));
         assert_eq!(
             self.clients.iter().map(|c| c.conn).collect::<Vec<_>>()[..parked.len()],
             parked[..],
@@ -2699,12 +2705,19 @@ async fn the_subagent_hooks_hold_a_parked_agents_work_and_release_it_with_no_sto
     let mut park = Hook::carrying(root, &author, &stop, ours);
     let client = admitted(theirs, root, &heard_tx).await;
     let conn = client.conn;
-    monitor.leaving.extend(admit_into(
-        root,
-        &mut monitor.clients,
-        client,
-        Some(&state),
-        &mut Sources::hosting(Default::default()),
+    monitor.leaving.extend(in_custody(
+        &mut monitor.turns,
+        &mut monitor.recovery,
+        |custody| {
+            admit_into(
+                root,
+                &mut monitor.clients,
+                client,
+                Some(&state),
+                &mut Sources::hosting(Default::default()),
+                custody,
+            )
+        },
     ));
     monitor.leaving.extend(in_custody(
         &mut monitor.turns,

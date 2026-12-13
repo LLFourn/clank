@@ -1,6 +1,6 @@
 {
   "tool": "agy",
-  "note": "Hook payloads recorded from agy 1.5.25 by the antigravity-agent-tool research (2026-12-07), the continuation cap's Stops from agy 1.5.27 by agy-first-live-fixes (2026-12-10), and two conversations' transcript_full.jsonl from agy 1.5.29 by agy-turns-clank-can-read (2026-12-11). Canceled, errored and subagent Stops were not recorded (agy ran no Stop for a turn Esc cancelled); the tests that use those shapes say they are synthetic. Three more by agy-wakes-from-a-background-wait (2026-12-13, agy 1.5.30): a background command's exit waking the idle agent, and a SessionStart system message and a sandboxed wait reaching the model.",
+  "note": "Hook payloads recorded from agy 1.5.25 by the antigravity-agent-tool research (2026-12-07), the continuation cap's Stops from agy 1.5.27 by agy-first-live-fixes (2026-12-10), and two conversations' transcript_full.jsonl from agy 1.5.29 by agy-turns-clank-can-read (2026-12-11). Canceled, errored and subagent Stops were not recorded (agy ran no Stop for a turn Esc cancelled); the tests that use those shapes say they are synthetic. Three more by agy-wakes-from-a-background-wait (2026-12-13, agy 1.5.30): a background command's exit waking the idle agent, and a SessionStart system message and a sandboxed wait reaching the model. One more by agy-keeps-its-wait (2026-12-13, agy 1.5.30): the Stop of a continuation turn a background exit was folded into.",
   "recorded": [
     {
       "file": "session_start.json",
@@ -92,6 +92,13 @@
       "version": "1.5.30",
       "date": "2026-12-13",
       "provenance": "Recorded by a hook in a scratch workspace's .agents/hooks.json that saved its stdin, with the user-wide clank hook and `clank` itself answered by a PATH shim; agy --version printed 1.5.30. Paths under the scratch directory and the home directory are rewritten to /scratch and /home/user; nothing else is changed. The Stop of the turn the background `clank run`'s exit woke in transcript_background_wake.jsonl: executionNum 0."
+    },
+    {
+      "file": "stop_after_folded_wake.json",
+      "hook": "Stop",
+      "version": "1.5.30",
+      "date": "2026-12-13",
+      "provenance": "Recorded by a hook in a scratch workspace's .agents/hooks.json that saved its stdin, with the user-wide clank hook and `clank` itself answered by a PATH shim; agy --version printed 1.5.30, gemini-4-neon-low in Auto mode, interactively in a pty. Paths under the scratch directory and the home directory are rewritten to /scratch and /home/user; nothing else is changed. The hook continued the conversation's first Stop asking for a background `sleep 1; echo done`; the command's exit was folded into that continuation turn, whose one Stop this is: executionNum 1, continuationActive true."
     }
   ]
 }

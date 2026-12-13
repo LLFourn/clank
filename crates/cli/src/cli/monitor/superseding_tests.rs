@@ -66,13 +66,16 @@ fn agent() -> Served {
 }
 
 fn admit(repo: &std::path::Path, clients: &mut Vec<Client>, client: Client) {
-    let _ = admit_into(
-        repo,
-        clients,
-        client,
-        None,
-        &mut Sources::hosting(Default::default()),
-    );
+    let _ = in_fresh_custody(repo, |custody| {
+        admit_into(
+            repo,
+            clients,
+            client,
+            None,
+            &mut Sources::hosting(Default::default()),
+            custody,
+        )
+    });
 }
 
 /// The wait admitted last is the session's: the older one is told it
@@ -196,24 +199,30 @@ async fn a_dispatched_delivery_stands() {
     let state = crate::repo_state::RepoState::empty(repo.path().to_path_buf());
     let mut clients = Vec::new();
     let (first, mut first_queue, mut first_farewell) = parked(agent(), holder("session-a1"));
-    let _ = admit_into(
-        repo.path(),
-        &mut clients,
-        first,
-        Some(&state),
-        &mut Sources::hosting(Default::default()),
-    );
+    in_fresh_custody(repo.path(), |custody| {
+        admit_into(
+            repo.path(),
+            &mut clients,
+            first,
+            Some(&state),
+            &mut Sources::hosting(Default::default()),
+            custody,
+        )
+    });
     let served: Note = serde_json::from_str(first_queue.recv().await.unwrap().trim_end()).unwrap();
     assert!(matches!(served, Note::Items { .. }), "{served:?}");
 
     let (second, mut second_queue, _f) = parked(agent(), holder("session-a1"));
-    let _ = admit_into(
-        repo.path(),
-        &mut clients,
-        second,
-        Some(&state),
-        &mut Sources::hosting(Default::default()),
-    );
+    in_fresh_custody(repo.path(), |custody| {
+        admit_into(
+            repo.path(),
+            &mut clients,
+            second,
+            Some(&state),
+            &mut Sources::hosting(Default::default()),
+            custody,
+        )
+    });
     assert!(
         first_farewell.try_recv().is_err(),
         "a dispatched wait was superseded after the fact"
