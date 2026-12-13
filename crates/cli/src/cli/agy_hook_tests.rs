@@ -43,12 +43,15 @@ fn an_unreadable_payload_is_a_diagnostic() {
     assert!(route(r#"{"hookEventName":"Stop"}"#).is_err());
 }
 
-/// A bare `clank wait` agy runs in a `run_command` of a bound conversation
-/// under auto mode is that conversation's automatic wait: its session is
-/// the one agy exports, and its delivery is recorded for it. Under auto
-/// off, or as a hook's own child, it is no automatic wait.
+/// The `clank wait` agy is asked to arm, run in a `run_command` of a
+/// bound conversation under auto mode, is that conversation's automatic
+/// wait: its session is the one agy exports, and its delivery is recorded
+/// for it. Under auto off it is no wait at all, never a manual one, with
+/// or without the legacy `--automatic`; as a hook's own child it is
+/// manual.
 #[test]
 fn a_bare_wait_in_an_agy_conversation_is_its_automatic_wait() {
+    use super::super::wait::{Route, route};
     use crate::agent_env::Stated;
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().canonicalize().unwrap();
@@ -69,44 +72,36 @@ fn a_bare_wait_in_an_agy_conversation_is_its_automatic_wait() {
     let session = clank_core::SessionId::parse("795158a8-a08a-4892-8567-a20f154479c0").unwrap();
     crate::agent_store::bind_session_to_agent(&repo, &label, Tool::Agy, &session).unwrap();
     let env = Stated::saying(&[(agy::SESSION_ENV, session.as_str())]).at(&repo, &repo);
-    let mut args = super::super::WaitArgs {
-        repo: None,
-        author: None,
-        die_with_owner: false,
-        deliver_to_session: None,
-        turn_end: false,
-        automatic: true,
-        json: false,
-        events: vec![],
-        r#for: None,
-        peek: false,
-        no_cache: false,
+    let mut args = {
+        use clap::Parser;
+        let command = agy::ARM_WAIT.split('`').nth(1).expect("a quoted command");
+        match crate::cli::command::Cli::try_parse_from(command.split_whitespace())
+            .unwrap()
+            .command
+        {
+            crate::cli::command::Command::Wait(w) => w.wait,
+            _ => panic!("{command} is not a wait"),
+        }
     };
-    let (found, author, binding) = super::super::wait::automatic(&args, &env)
-        .unwrap()
-        .expect("automatic");
+    let Route::Automatic(found, author, binding) = route(&args, &env).unwrap() else {
+        panic!("a bare wait under auto on is automatic");
+    };
     assert_eq!((found, author), (repo.clone(), label.clone()));
     assert_eq!(
         binding.holder().map(|h| (h.tool, h.session)),
         Some((Tool::Agy, session.as_str().to_string()))
     );
     args.die_with_owner = true;
-    assert!(
-        super::super::wait::automatic(&args, &env)
-            .unwrap()
-            .is_none()
-    );
+    assert!(matches!(route(&args, &env).unwrap(), Route::Manual));
     args.die_with_owner = false;
     crate::agent_store::set_auto_mode(&repo, &label, clank_core::AutoMode::Off).unwrap();
-    assert!(
-        super::super::wait::automatic(&args, &env)
-            .unwrap()
-            .is_none()
-    );
-    assert!(matches!(
-        super::super::wait::route(&args, &env).unwrap(),
-        super::super::wait::Route::Quiet
-    ));
+    for legacy in [false, true] {
+        args.automatic = legacy;
+        assert!(
+            matches!(route(&args, &env).unwrap(), Route::Quiet),
+            "--automatic {legacy}"
+        );
+    }
 }
 
 /// agy's wire: a request for the wait or a check-in continues the Stop

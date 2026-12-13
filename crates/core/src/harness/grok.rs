@@ -36,7 +36,7 @@ pub static ADAPTER: Adapter = Adapter {
 pub const HOOK_EVENT_VAR: &str = "GROK_HOOK_EVENT";
 
 /// The request that arms Grok's background wait.
-pub const ARM_WAIT: &str = "Run `clank wait --automatic` as one background terminal task \
+pub const ARM_WAIT: &str = "Run `clank wait` as one background terminal task \
      (block_until_ms: 0, with no positive timeout), then finish the turn. Its completion wakes \
      you. Do not poll it or launch a second wait.";
 

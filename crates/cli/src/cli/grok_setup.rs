@@ -143,7 +143,7 @@ fn probe_result(result: Result<Value>) -> Capabilities {
             stop: false,
             candidate: false,
             failure: Some(
-                "configured Grok ACP initialize failed or exceeded its bounded budget; upgrade/check that executable, or use auto off and an explicit manual wait",
+                "configured Grok ACP initialize failed or exceeded its bounded budget; upgrade/check that executable, or use auto off and a manual wait run outside the Grok session",
             ),
         },
     }

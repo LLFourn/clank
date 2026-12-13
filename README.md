@@ -1128,8 +1128,10 @@ auto-mode drives it:
   once. When the monitor holds no background wait for the conversation, the
   hook continues the agent once with
   `{"decision":"continue","reason":…}`, which agy injects as a system
-  message asking it to run `clank wait --automatic` as a background
-  `run_command` (`BypassSandbox: true`, `WaitMsBeforeAsync: 500`). The wait
+  message asking it to run `clank wait` as a background
+  `run_command` (`BypassSandbox: true`, `WaitMsBeforeAsync: 500`). A wait
+  run in an agy or Grok session is that session's automatic wait; with auto
+  mode off it exits at once rather than waiting manually. The wait
   connects to the monitor, and when there is work it prints the items and
   exits; agy wakes the idle agent with that output in a fresh execution,
   whose next Stop asks for the next wait. A wait that never registers is

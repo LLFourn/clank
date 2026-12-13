@@ -61,7 +61,7 @@ pub const MAX_CONTINUATIONS: u64 = 10;
 /// The request that arms agy's background wait. Only a command run outside
 /// agy's terminal sandbox reaches the monitor's socket: inside it the
 /// connect fails `Operation not permitted` (1.5.30).
-pub const ARM_WAIT: &str = "Run `clank wait --automatic` as one background run_command \
+pub const ARM_WAIT: &str = "Run `clank wait` as one background run_command \
      (BypassSandbox: true, WaitMsBeforeAsync: 500, no NotificationTimeoutSeconds), then finish \
      the turn. Its exit wakes you. Do not poll it or start a second wait.";
 
