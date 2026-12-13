@@ -373,13 +373,14 @@ async fn rejected_timer_edits_preserve_drivers_and_their_accepted_delivery_spec(
         let state = crate::repo_state::RepoState::empty(repo.path().to_owned());
         let mut sources = Sources::hosting(std::mem::take(&mut hosts));
         assert!(
-            admit_into(
+            in_fresh_custody(repo.path(), |custody| admit_into(
                 repo.path(),
                 &mut clients,
                 client,
                 Some(&state),
                 &mut sources,
-            )
+                custody,
+            ))
             .is_empty()
         );
         hosts = sources.into_hosted();

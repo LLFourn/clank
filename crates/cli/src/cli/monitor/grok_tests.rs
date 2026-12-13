@@ -65,7 +65,9 @@ fn joining(
     client: Client,
 ) -> Vec<tokio::task::JoinHandle<Wrote>> {
     in_sources(&mut Default::default(), &mut Vec::new(), |sources| {
-        admit_into(repo, clients, client, None, sources)
+        in_fresh_custody(repo, |custody| {
+            admit_into(repo, clients, client, None, sources, custody)
+        })
     })
 }
 

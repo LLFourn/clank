@@ -136,6 +136,7 @@ pub(super) fn admit_into(
     client: Client,
     state: Option<&crate::repo_state::RepoState>,
     sources: &mut Sources,
+    custody: &mut Custody,
 ) -> Vec<tokio::task::JoinHandle<Wrote>> {
     let mut leaving = Vec::new();
     // EOF closes each writer's receiver. Remove those connections before
@@ -191,6 +192,15 @@ pub(super) fn admit_into(
     *clients = kept;
     for old in older {
         leaving.extend(supersede(old));
+    }
+    // Registered before it is presented to: a wait owed work on arrival
+    // is answered and retired below, never reaching the list `tend`
+    // registers from, and its agent's Stop would go on believing the
+    // wait it asked for never came.
+    if let (Served::Agent { author }, None) = (&client.who, &client.report) {
+        custody.watch(author, client.conn, || {
+            crate::cli::turn_custody::Gathered::of(repo, author, None)
+        });
     }
     let mut arriving = vec![client];
     if let Some(state) = state {
@@ -978,8 +988,14 @@ impl Clients {
             .report
             .as_ref()
             .is_some_and(|r| !r.report.reaches_agent());
-        self.leaving
-            .extend(admit_into(repo, &mut self.list, client, state, sources));
+        self.leaving.extend(admit_into(
+            repo,
+            &mut self.list,
+            client,
+            state,
+            sources,
+            custody,
+        ));
         if let Some(author) = reporting {
             // Read afresh, as a newcomer's items are: the cached
             // backlog may still hold a row acknowledged since.
