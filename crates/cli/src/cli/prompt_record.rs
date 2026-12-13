@@ -1,10 +1,13 @@
-//! A harness's own record that it accepted a prompt: Claude's transcript
-//! or Codex's rollout, read only past a mark taken before clank types.
+//! A harness's own record that it accepted a prompt: Claude's transcript,
+//! Codex's rollout or agy's `transcript_full.jsonl`, read only past a mark
+//! taken before clank types.
 //!
 //! Claude writes a `user` record when it takes a prompt idle and a
 //! `queue-operation` enqueue when it takes one busy, each holding the whole
-//! text; Codex's rollout records a `user_message`. Nothing else here says a
-//! prompt arrived.
+//! text; Codex's rollout records a `user_message`. agy writes a
+//! `USER_INPUT` step when the prompt's turn starts, so a prompt queued
+//! behind a running turn is recorded only once that turn is over (1.5.30,
+//! `docs/harness-support.toml`). Nothing else here says a prompt arrived.
 
 use clank_core::Tool;
 use clank_core::ids::AgentLabel;
@@ -253,7 +256,13 @@ pub(crate) fn input(tool: Tool, line: &str) -> Option<String> {
             }
             v.pointer("/payload/message")?.as_str()?.to_string()
         }
-        Tool::Grok | Tool::OpenCode | Tool::Agy => return None,
+        Tool::Agy => {
+            if v.get("type")?.as_str()? != "USER_INPUT" || v.get("status")?.as_str()? != "DONE" {
+                return None;
+            }
+            super::recovery::agy_request(v.get("content")?.as_str()?)
+        }
+        Tool::Grok | Tool::OpenCode => return None,
     };
     (!text.starts_with("<task-notification>")).then_some(text)
 }
@@ -371,6 +380,23 @@ pub(crate) mod fixtures {
         serde_json::json!({
             "type": "event_msg",
             "payload": {"type": "user_message", "message": text},
+        })
+        .to_string()
+    }
+
+    /// agy's record of a prompt, as 1.5.30 wrote one taken idle: the text
+    /// wrapped in `<USER_REQUEST>`, the metadata it adds after it.
+    pub(crate) fn agy_user(text: &str) -> String {
+        serde_json::json!({
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-13T10:44:58Z",
+            "content": format!(
+                "<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current \
+                 local time is: 2026-12-13T21:44:58+11:00.\n</ADDITIONAL_METADATA>"
+            ),
         })
         .to_string()
     }
@@ -566,6 +592,21 @@ mod tests {
             assert_eq!(input(Tool::Claude, &line), None, "{line}");
         }
         assert_eq!(input(Tool::Codex, &claude_user("hi")), None);
+        assert_eq!(input(Tool::Agy, &agy_user("hi")).as_deref(), Some("hi"));
+        assert_eq!(
+            input(Tool::Agy, &agy_user("line one\nline two")).as_deref(),
+            Some("line one\nline two")
+        );
+        let agy_not = [
+            r#"{"step_index":2,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"hi"}"#,
+            r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"hi"}"#,
+            r#"{"step_index":4,"source":"MODEL","type":"RUN_COMMAND","status":"DONE","content":"hi"}"#,
+            r#"{"step_index":5,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"CANCELED","content":"<USER_REQUEST>\nhi\n</USER_REQUEST>"}"#,
+        ];
+        for line in agy_not {
+            assert_eq!(input(Tool::Agy, line), None, "{line}");
+        }
+        assert_eq!(input(Tool::Agy, &codex_user("hi")), None);
     }
 
     /// Claude's paste wrapping comes off, at the start, in the middle with
