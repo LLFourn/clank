@@ -22,15 +22,17 @@ binding. Main/command dispatch does not preload repo policy for hooks.
 
 The monitor records question observations even without a viewer. The separate
 question broker owns remote answer transport; its policy/state reads are not
-executed by the hook command. Grok continuation interpretation, including legacy
-outage markers, happens in monitor custody before those markers are cleared.
+executed by the hook command. Grok and agy continuation interpretation, including
+legacy outage markers, happens in monitor custody before those markers are cleared.
 
 If attachment/reconnection or a hook deadline expires without a verdict, the
 hook emits a transport diagnostic. It neither manufactures a wake nor marks
 work delivered. Automatic progress may stop until the monitor becomes available
 and a new hook/wait runs. OpenCode can renew its wait without a model turn.
-A Claude, Codex or agy Stop has no deadline: its wait holds until the monitor
-answers or the harness ends the hook.
+A Claude or Codex Stop has no deadline: its wait holds until the monitor
+answers or the harness ends the hook. A Grok or agy Stop hands off and never
+parks: unanswered within its budget, it asks for the agent's background wait,
+whose own attach asks the monitor what the Stop could not.
 
 The `hook_is_a_messenger` integration gate covers the adapters, carrier and
 identity helpers. Runtime regressions additionally exercise malformed policy

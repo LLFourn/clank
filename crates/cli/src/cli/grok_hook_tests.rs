@@ -1,10 +1,11 @@
 use super::*;
 use crate::agent_env::Stated;
+use crate::agent_store::binding_matches;
 use crate::cli::teams_config::{AgentDescription, RosterRole};
 use clank_core::{AutoMode, SessionId};
 use serde_json::json;
 
-const ARM: &str = crate::cli::wake_render::ARM_WAIT;
+const ARM: &str = clank_core::harness::grok::ARM_WAIT;
 
 /// The wait a continuation asks for, parsed as Grok would run it.
 fn armed_wait(continuation: &str) -> super::super::WaitArgs {
@@ -128,7 +129,8 @@ fn handle_with(
     };
     let g = crate::cli::turn_custody::Gathered::of(repo, &label, None).waiting(wait_registered);
     let frame = crate::cli::turn_custody::frame_of(
-        g.handoff_verdict(&input.session_id, input.stop_hook_active),
+        g.handoff_verdict(Tool::Grok, &input.session_id, input.stop_hook_active),
+        Tool::Grok,
     );
     Ok(wire(&frame).0.map(|out| {
         let block: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -340,19 +342,19 @@ fn automatic_wait_accepts_same_repo_and_rejects_other_repo_or_stale_session() {
         no_cache: false,
     };
     assert!(
-        super::super::wait::automatic_grok(&args, &env)
+        super::super::wait::automatic(&args, &env)
             .unwrap()
             .is_some()
     );
     args.repo = Some(repo.join("."));
     assert!(
-        super::super::wait::automatic_grok(&args, &env)
+        super::super::wait::automatic(&args, &env)
             .unwrap()
             .is_some()
     );
     let (_other, other, _, _, _) = fixture();
     args.repo = Some(other);
-    assert!(super::super::wait::automatic_grok(&args, &env).is_err());
+    assert!(super::super::wait::automatic(&args, &env).is_err());
     args.repo = None;
     let nested = repo.join("docs/deep");
     std::fs::create_dir_all(&nested).unwrap();
@@ -361,14 +363,14 @@ fn automatic_wait_accepts_same_repo_and_rejects_other_repo_or_stale_session() {
         ("GROK_SESSION_ID", session.as_str()),
     ])
     .at(&repo, &nested);
-    let found = super::super::wait::automatic_grok(&args, &in_subdir).unwrap();
+    let found = super::super::wait::automatic(&args, &in_subdir).unwrap();
     assert_eq!(
         found.map(|(r, ..)| r),
         Some(repo.clone()),
         "from a subdirectory"
     );
     crate::agent_store::release_binding(&repo, &label, &session).unwrap();
-    assert!(super::super::wait::automatic_grok(&args, &env).is_err());
+    assert!(super::super::wait::automatic(&args, &env).is_err());
 }
 
 /// A native Grok session working in a subdirectory of its repo is that

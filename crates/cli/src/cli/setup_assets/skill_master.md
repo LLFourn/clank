@@ -116,7 +116,9 @@ must amend BEFORE anything else proceeds. Three ways to break it:
   whoever becomes master. An answer is delivered once, best effort, in a
   wake, and deleted as that wake is emitted: no later wake repeats it and
   `clank block list` shows only what is open or undelivered, so act on an
-  answer when it arrives.
+  answer when it arrives. An answer too long for your wake arrives as a
+  line naming `clank block read <name>`: run it to read the answer whole,
+  which delivers it.
   When something you need was refused by a permission check, raise it
   with `--permission` (and `--suggest "<the message that would lift it>"`):
   the human answers by typing into your terminal, so the answer arrives as

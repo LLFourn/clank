@@ -184,20 +184,25 @@ const WORK_LOOP_OPENCODE: WorkLoop = WorkLoop {
   turn; work finds you.",
 };
 
-/// agy's Stop hook holds its loop like Codex's, and a `continue` from it is
-/// injected as a system message before the loop runs again.
+/// agy's Stop hands off like Grok's: a `continue` asks for the background
+/// wait, whose exit wakes the idle agent.
 const WORK_LOOP_AGY: WorkLoop = WorkLoop {
     arrival: "\
-- **Act on Stop-hook work IMMEDIATELY, then end your turn.** When you
-  end a turn, clank holds agy's Stop hook until there is work, then
-  continues you with the items as a system message. Run `clank status`
-  if you need more than the hint carries (short SHAs resolve wherever a
-  `<sha>` is wanted).
-  Each item is a one-line hint: kind, plan, short sha.",
+- **Keep one background wait, armed when clank asks.** When you end a
+  turn with no wait running, clank's Stop hook continues you once with
+  the request to arm it: run `clank wait --automatic` as one background
+  `run_command` with `BypassSandbox: true` and `WaitMsBeforeAsync: 500`,
+  and no `NotificationTimeoutSeconds`, then end your turn. Inside agy's
+  sandbox it cannot reach clank's monitor. Its exit wakes you with the
+  items: act on them IMMEDIATELY, then end your turn, and the Stop hook
+  asks for the next wait. A failed wait is not proof that work was
+  handled. Each item is a one-line hint: kind, plan, short sha; run
+  `clank status` if you need more than the hint carries.",
     prohibition: "\
-- **NEVER poll.** Do not run `clank wait` yourself or re-run `clank
-  status` waiting for state to change. End your turn; the Stop hook owns
-  the wait and continues you when there is work.",
+- **NEVER poll.** Start `clank wait` only when clank asks, never a
+  second one and never in the foreground, and do not re-run `clank
+  status` waiting for state to change. Use `clank auto off` for manual
+  operation. Waiting never acknowledges work.",
 };
 
 /// How a tool starts `clank run` without blocking its own turn: the run
@@ -213,8 +218,9 @@ pub(crate) fn background_run(tool: Tool) -> &'static str {
         Tool::Grok => "via `run_terminal_command` with `block_until_ms: 0`",
         Tool::OpenCode => "via `shell` with `background: true`",
         // agy's schema bounds WaitMsBeforeAsync to 500..=10000 and keeps
-        // `IsDaemon` for processes that never end, which a run is not.
-        Tool::Agy => "via `run_command` with `WaitMsBeforeAsync: 500`",
+        // `IsDaemon` for processes that never end, which a run is not. A
+        // run talks to the monitor, which agy's sandbox blocks.
+        Tool::Agy => "via `run_command` with `WaitMsBeforeAsync: 500` and `BypassSandbox: true`",
     }
 }
 
@@ -1943,7 +1949,7 @@ impl HookKind for GrokHook {
         self.event
     }
     fn timeout(&self) -> u64 {
-        super::grok_hook::RUNNER_TIMEOUT_SECS
+        super::handoff_hook::RUNNER_TIMEOUT_SECS
     }
 }
 
@@ -3241,6 +3247,12 @@ mod tests {
         assert!(mo.contains("NEVER run `clank wait` yourself"));
         assert!(!mo.contains("Keep a `clank wait` armed"));
         assert!(!mo.contains("run_in_background"));
+        // agy's Stop hands off: it arms one background wait outside the
+        // sandbox when the hook asks, and never parks.
+        let my = compose_skill(Role::Master, Tool::Agy);
+        assert!(my.contains("BypassSandbox: true"));
+        assert!(my.contains("Start `clank wait` only when clank asks"));
+        assert!(!my.contains("holds agy's Stop hook"));
         // Async Claude also keeps the wait in its Stop hook.
         let ma = compose_skill_with(Role::Master, Tool::Claude, true);
         assert!(ma.contains("Work arrives on its own"));

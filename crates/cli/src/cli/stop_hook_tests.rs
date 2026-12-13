@@ -582,7 +582,7 @@ async fn groks_own_deadline_asks_for_its_wait_and_writes_nothing() {
                     assert!(frame.presentation().is_none());
                     let (out, err) = crate::cli::grok_hook::wire(frame);
                     let block: serde_json::Value = serde_json::from_str(&out.unwrap()).unwrap();
-                    assert_eq!(block["reason"], crate::cli::wake_render::ARM_WAIT);
+                    assert_eq!(block["reason"], clank_core::harness::grok::ARM_WAIT);
                     assert_eq!(err, None);
                     None
                 },
@@ -697,7 +697,9 @@ async fn groks_installed_timeout_covers_the_exchange_cleanup_and_emission() {
     tokio::time::timeout(ceiling, async {
         tokio::time::sleep(std::time::Duration::from_secs(3)).await; // process startup
         let got = await_verdict_under_deadline(
-            Some((tokio::time::Instant::now() + crate::cli::grok_hook::HANDOFF_BUDGET).into_std()),
+            Some(
+                (tokio::time::Instant::now() + crate::cli::handoff_hook::HANDOFF_BUDGET).into_std(),
+            ),
             Tool::Grok,
             false,
             &mut Lifetime::Unbound,
@@ -2522,10 +2524,10 @@ fn agy_args() -> StopHookArgs {
 const AGY_SESSION: &str = "795158a8-a08a-4892-8567-a20f154479c0";
 
 /// The command setup installs, fed agy's recorded turn end: the Stop is
-/// carried to the monitor as a turn end of the bound conversation, and
-/// the monitor's verdict comes back as agy's `continue` on stdout.
+/// handed off to the monitor for the bound conversation, never parked,
+/// and the monitor's verdict comes back as agy's `continue` on stdout.
 #[tokio::test]
-async fn an_agy_turn_end_is_carried_and_its_verdict_framed_for_agy() {
+async fn an_agy_turn_end_is_handed_off_and_its_verdict_framed_for_agy() {
     let dir = init_repo();
     let repo = dunce::canonicalize(dir.path()).unwrap();
     bind_tool(&repo, "agy", AGY_SESSION, Tool::Agy);
@@ -2535,12 +2537,26 @@ async fn an_agy_turn_end_is_carried_and_its_verdict_framed_for_agy() {
     );
     run(agy_args(), &mut host).await.unwrap();
     let carried = host.carried.borrow().clone();
-    let [Report::TurnEnd { stop, .. }] = carried.as_slice() else {
+    let [
+        Report::Handoff {
+            tool,
+            session,
+            continued,
+            tasks,
+            capped,
+            place,
+            ..
+        },
+    ] = carried.as_slice()
+    else {
         panic!("{carried:?}")
     };
-    assert_eq!((stop.tool, stop.session.as_str()), (Tool::Agy, AGY_SESSION));
-    assert_eq!(stop.tasks, TaskSnapshot::Unavailable);
-    assert!(!stop.capped);
+    assert_eq!((*tool, session.as_str()), (Tool::Agy, AGY_SESSION));
+    assert!(!continued);
+    assert_eq!(*tasks, TaskSnapshot::Unavailable);
+    assert!(!capped);
+    assert!(place.is_some());
+    assert!(!carried[0].parks());
     assert_eq!(
         String::from_utf8_lossy(&host.stdout),
         "{\"decision\":\"continue\",\"reason\":\"work\"}\n"
@@ -2548,9 +2564,9 @@ async fn an_agy_turn_end_is_carried_and_its_verdict_framed_for_agy() {
     assert_eq!(host.exit, Some(HOOK_OK_EXIT));
 }
 
-/// A Stop a clank continuation led to is carried like any other: whether
-/// the agent goes on is the monitor's verdict, so one it answers with
-/// silence lets agy stop, and the hook never continues on its own.
+/// A Stop a clank continuation led to is handed off saying so: whether the
+/// agent goes on is the monitor's verdict, so one it answers with silence
+/// lets agy stop, and the hook never continues on its own.
 #[tokio::test]
 async fn a_continued_agy_stop_is_continued_only_by_the_monitor() {
     let dir = init_repo();
@@ -2559,12 +2575,18 @@ async fn a_continued_agy_stop_is_continued_only_by_the_monitor() {
     let mut host = Fed::new(
         agy_recorded("stop_continued.json", &repo, AGY_SESSION),
         vec![Frame::bare(WireVerdict::Silent {
-            why: SilentReason::AutoOff,
+            why: SilentReason::WaitArmed,
         })],
     );
     run(agy_args(), &mut host).await.unwrap();
     assert!(
-        matches!(host.carried.borrow().as_slice(), [Report::TurnEnd { .. }]),
+        matches!(
+            host.carried.borrow().as_slice(),
+            [Report::Handoff {
+                continued: true,
+                ..
+            }]
+        ),
         "{:?}",
         host.carried.borrow()
     );
@@ -2572,9 +2594,9 @@ async fn a_continued_agy_stop_is_continued_only_by_the_monitor() {
     assert_eq!(host.exit, Some(HOOK_OK_EXIT));
 }
 
-/// agy's recorded Stop past its continuation cap is carried as a turn end
-/// that says so, placed at the latest turn of its transcript, and the
-/// monitor's silence for it lets agy stop with nothing written.
+/// agy's recorded Stop past its continuation cap is handed off saying so,
+/// placed at the latest turn of its transcript, and the monitor's silence
+/// for it lets agy stop with nothing written.
 #[tokio::test]
 async fn an_agy_stop_past_the_cap_is_carried_saying_so() {
     let dir = init_repo();
@@ -2602,13 +2624,44 @@ async fn an_agy_stop_past_the_cap_is_carried_saying_so() {
     );
     run(agy_args(), &mut host).await.unwrap();
     let carried = host.carried.borrow().clone();
-    let [Report::TurnEnd { stop, .. }] = carried.as_slice() else {
+    let [Report::Handoff { capped, place, .. }] = carried.as_slice() else {
         panic!("{carried:?}")
     };
-    assert!(stop.capped);
-    assert_eq!(stop.place.turn.as_deref(), Some("7"));
-    assert!(stop.place.read_to.is_some());
+    assert!(capped);
+    let place = place.as_ref().expect("placed");
+    assert_eq!(place.turn.as_deref(), Some("7"));
+    assert!(place.read_to.is_some());
     assert!(host.stdout.is_empty(), "{:?}", host.stdout);
+    assert_eq!(host.exit, Some(HOOK_OK_EXIT));
+}
+
+/// An agy Stop the monitor leaves unanswered within the handoff's budget
+/// still asks for the wait, whose own attach asks the monitor what the
+/// Stop could not; the hook gives up within that budget, never parking.
+#[tokio::test(start_paused = true)]
+async fn an_agy_stop_left_unanswered_asks_for_its_wait_within_its_budget() {
+    let dir = init_repo();
+    let repo = dunce::canonicalize(dir.path()).unwrap();
+    bind_tool(&repo, "agy", AGY_SESSION, Tool::Agy);
+    let mut host = Fed::new(
+        agy_recorded("stop_turn_end.json", &repo, AGY_SESSION),
+        vec![],
+    );
+    let began = tokio::time::Instant::now();
+    run(agy_args(), &mut host).await.unwrap();
+    assert!(
+        began.elapsed()
+            < crate::cli::handoff_hook::HANDOFF_BUDGET + std::time::Duration::from_secs(1),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&host.stdout),
+        format!(
+            "{}\n",
+            clank_core::harness::agy::decision(clank_core::harness::agy::ARM_WAIT)
+        )
+    );
     assert_eq!(host.exit, Some(HOOK_OK_EXIT));
 }
 

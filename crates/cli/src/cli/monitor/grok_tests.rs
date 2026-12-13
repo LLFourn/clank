@@ -6,6 +6,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 fn fixture() -> (tempfile::TempDir, AgentLabel, SessionId) {
     let temp = tempfile::tempdir().unwrap();
+    crate::cli::config::without_user_layer::for_repo(temp.path());
     let author = AgentLabel::parse("grok").unwrap();
     crate::cli::agent::add_repo_roster_agent(
         temp.path(),
@@ -140,6 +141,7 @@ async fn an_attending_groks_background_wait_delivers_a_new_event() {
     use clank_core::turn_policy::AttendRequest;
 
     let repo = TempRepo::new();
+    crate::cli::config::without_user_layer::for_repo(repo.path());
     let author = AgentLabel::parse("grok").unwrap();
     crate::cli::agent::add_repo_roster_agent(
         repo.path(),
@@ -185,11 +187,14 @@ async fn an_attending_groks_background_wait_delivers_a_new_event() {
         )
         .unwrap();
     let handoff = Report::Handoff {
+        tool: Tool::Grok,
         tasks: clank_core::turn_policy::TaskSnapshot::Unavailable,
         hook_started: None,
         session: session.clone(),
         continued: false,
         deadline: u64::MAX,
+        place: None,
+        capped: false,
     };
     let frame = turns.answer(&author, 1, &handoff, true, &g).unwrap();
     assert_eq!(
@@ -347,11 +352,14 @@ async fn reporting(
             holder: None,
             has_cli_sources: false,
             turn_end: Some(crate::cli::turn_wire::Report::Handoff {
+                tool: Tool::Grok,
                 tasks: clank_core::turn_policy::TaskSnapshot::Unavailable,
                 hook_started: None,
                 session: session.clone(),
                 continued: false,
                 deadline: u64::MAX,
+                place: None,
+                capped: false,
             }),
         },
     };
@@ -524,7 +532,7 @@ async fn groks_check_in_rides_its_stop_and_never_its_background_wait() {
         "{text}"
     );
     assert!(
-        !text.contains(crate::cli::wake_render::ARM_WAIT),
+        !text.contains(clank_core::harness::grok::ARM_WAIT),
         "its wait is registered: {text}"
     );
     assert_eq!(turns.carrier(conn), Some(&author));
@@ -545,11 +553,11 @@ async fn groks_check_in_rides_its_stop_and_never_its_background_wait() {
 /// Starts each of Grok's hook children on a thread of this process, as
 /// `clank wait --turn-end` would run it, reaching the test's monitor over
 /// these connections, one per attempt, and no monitor once they are spent.
-struct InProcess(std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>);
+pub(super) struct InProcess(pub(super) std::sync::Mutex<Vec<std::os::unix::net::UnixStream>>);
 
 impl InProcess {
     /// A child with one connection to a monitor, and the monitor's end.
-    fn reaching() -> (Self, tokio::net::UnixStream) {
+    pub(super) fn reaching() -> (Self, tokio::net::UnixStream) {
         let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
         theirs.set_nonblocking(true).unwrap();
         (
@@ -613,7 +621,7 @@ async fn grok_stop(
 fn arm_wait() -> String {
     format!(
         "{}\n",
-        serde_json::json!({"decision": "block", "reason": crate::cli::wake_render::ARM_WAIT})
+        serde_json::json!({"decision": "block", "reason": clank_core::harness::grok::ARM_WAIT})
     )
 }
 
@@ -650,7 +658,8 @@ async fn a_grok_stop_the_monitor_answers_late_still_arms_its_wait() {
         clients
     });
     let ours = std::sync::Mutex::new(Some(ours));
-    let binding = crate::cli::wait::WaitBinding::automatic_grok(SessionId::parse(SESSION).unwrap());
+    let binding =
+        crate::cli::wait::WaitBinding::automatic(Tool::Grok, SessionId::parse(SESSION).unwrap());
     let (items, _) = tokio::time::timeout(
         Duration::from_secs(30),
         crate::cli::wait::monitored(

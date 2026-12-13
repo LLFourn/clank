@@ -204,6 +204,8 @@ const SITES: &[Site] = &[
     site("cli/src/cli/status_tui/mod.rs", "run_tui", "recv_until", 0, Scheduled, "an overlay's copied hint, until it is due to go"),
     site("cli/src/cli/status_tui/mod.rs", "run_tui", "recv_until", 1, Scheduled, "the spinner, a timer falling due, clocks on screen, and a refresh event's REBUILD_MIN throttle; a failed rebuild waits for its inputs to move or `s`, a failed replacement for the installation to change"),
     site("cli/src/cli/status_watch.rs", "StatusWatch::wait", "recv_timeout", 0, Throttle, "after a wake, takes the burst within COALESCE; a failed refresh waits for its inputs to move"),
+    site("cli/src/cli/agy_hook.rs", "report", "deadline", 0, OneShot, "an agy handoff's one budget from hook entry, named to the monitor: unanswered by it, the Stop asks for the agent's wait and ends, re-arming nothing"),
+    site("cli/src/cli/grok_hook.rs", "report", "deadline", 0, OneShot, "a Grok handoff's one budget from hook entry, named to the monitor: unanswered by it, the Stop asks for the agent's wait and ends, re-arming nothing"),
     site("cli/src/cli/stop_hook.rs", "OwnedWait::verdict_until", "timeout", 0, OneShot, "the wait's last words once its stdout ended"),
     site("cli/src/cli/stop_hook.rs", "OwnedWait::shutdown", "timeout", 0, OneShot, "the wait's exit, for ABANDON_GRACE"),
     site("cli/src/cli/stop_hook.rs", "under_deadline", "timeout_at", 0, Helper, "the caller's future, until its deadline if it has one"),

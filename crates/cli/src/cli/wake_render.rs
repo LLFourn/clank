@@ -801,7 +801,10 @@ fn task_line(t: &clank_core::turn_policy::TaskSummary) -> String {
 /// The text a notice wakes with. A declaration notice answers the agent's
 /// own `clank attend`: it says what the name matched and what is listed,
 /// so the agent can declare by the right name.
-pub(crate) fn notice_text(notice: &clank_core::turn_policy::Notice) -> String {
+pub(crate) fn notice_text(
+    notice: &clank_core::turn_policy::Notice,
+    tool: clank_core::Tool,
+) -> String {
     use clank_core::turn_policy::Notice;
     let lines = |tasks: &[clank_core::turn_policy::TaskSummary]| {
         tasks.iter().map(task_line).collect::<Vec<_>>().join("\n")
@@ -834,7 +837,10 @@ pub(crate) fn notice_text(notice: &clank_core::turn_policy::Notice) -> String {
             matches.len(),
             lines(matches)
         ),
-        Notice::ArmWait => ARM_WAIT.to_string(),
+        Notice::ArmWait => clank_core::harness::of(tool)
+            .arm_wait()
+            .unwrap_or_default()
+            .to_string(),
         Notice::CheckIn(lines) => check_in_text(lines),
         Notice::RunEnded { desc } => format!(
             "Run \"{desc}\" ended. Collect its output and exit status where you started it."
@@ -844,10 +850,6 @@ pub(crate) fn notice_text(notice: &clank_core::turn_policy::Notice) -> String {
 
 /// Grok's native handoff: the background wait whose completion is the
 /// agent's next wake.
-pub(crate) const ARM_WAIT: &str = "Run `clank wait --automatic` as one background terminal task \
-     (block_until_ms: 0, with no positive timeout), then finish the turn. Its completion wakes \
-     you. Do not poll it or launch a second wait.";
-
 /// The one check-in for every entry owed one, written for an agent with
 /// no context. It must not read as an error or as work, and every value in
 /// its recipe is filled in, so it can be pasted.
@@ -965,46 +967,67 @@ mod tests {
             kind: Some(kind.into()),
             description: Some(name.into()),
         };
-        let text = notice_text(&Notice::NoMatch {
-            name: "it's".into(),
-            live: vec![task("a25", "subagent", "sleeper")],
-        });
+        let text = notice_text(
+            &Notice::NoMatch {
+                name: "it's".into(),
+                live: vec![task("a25", "subagent", "sleeper")],
+            },
+            clank_core::Tool::Claude,
+        );
         assert!(
             text.contains("`clank attend 'it'\\''s'` matched no background task"),
             "{text}"
         );
         assert!(text.contains("  - subagent \"sleeper\" (a25)"), "{text}");
-        let none = notice_text(&Notice::NoMatch {
-            name: "x".into(),
-            live: vec![],
-        });
+        let none = notice_text(
+            &Notice::NoMatch {
+                name: "x".into(),
+                live: vec![],
+            },
+            clank_core::Tool::Claude,
+        );
         assert!(none.contains("lists no background work"), "{none}");
-        let text = notice_text(&Notice::Ambiguous {
-            name: "twin".into(),
-            matches: vec![
-                task("a1", "subagent", "twin"),
-                task("a2", "subagent", "twin"),
-            ],
-        });
+        let text = notice_text(
+            &Notice::Ambiguous {
+                name: "twin".into(),
+                matches: vec![
+                    task("a1", "subagent", "twin"),
+                    task("a2", "subagent", "twin"),
+                ],
+            },
+            clank_core::Tool::Claude,
+        );
         assert!(text.contains("matched 2 listed tasks"), "{text}");
         assert!(text.contains("(a1)") && text.contains("(a2)"), "{text}");
-        let text = notice_text(&Notice::Untrackable {
-            name: "solo".into(),
-            task: TaskSummary {
-                id: None,
-                kind: Some("subagent".into()),
-                description: Some("solo".into()),
+        let text = notice_text(
+            &Notice::Untrackable {
+                name: "solo".into(),
+                task: TaskSummary {
+                    id: None,
+                    kind: Some("subagent".into()),
+                    description: Some("solo".into()),
+                },
             },
-        });
+            clank_core::Tool::Claude,
+        );
         assert!(text.contains("carries no id"), "{text}");
         assert!(!text.contains("matched no"), "{text}");
         assert!(text.contains("  - subagent \"solo\""), "{text}");
     }
 
+    /// The request for a background wait is in the words of the harness
+    /// that runs it.
     #[test]
-    fn a_notice_is_its_fixed_text() {
+    fn a_request_for_the_wait_is_in_its_harness_s_words() {
+        use clank_core::Tool;
         use clank_core::turn_policy::Notice;
-        assert_eq!(notice_text(&Notice::ArmWait), ARM_WAIT);
+        assert_eq!(
+            notice_text(&Notice::ArmWait, Tool::Grok),
+            clank_core::harness::grok::ARM_WAIT
+        );
+        let agy = notice_text(&Notice::ArmWait, Tool::Agy);
+        assert_eq!(agy, clank_core::harness::agy::ARM_WAIT);
+        assert!(agy.contains("BypassSandbox: true"), "{agy}");
     }
 
     /// The heartbeat a parked hook wakes with at its deadline cannot be

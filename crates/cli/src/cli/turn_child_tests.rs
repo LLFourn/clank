@@ -14,6 +14,7 @@ pub(crate) fn repo_with(tool: clank_core::Tool, owed: bool) -> (tempfile::TempDi
     use crate::cli::github::log::{EventLog, Transport as Wal};
     let repo = tempfile::tempdir().unwrap();
     crate::test_git::init(repo.path());
+    crate::cli::config::without_user_layer::for_repo(repo.path());
     let author = AgentLabel::parse("claude").unwrap();
     crate::cli::agent::add_repo_roster_agent(
         repo.path(),
@@ -99,11 +100,14 @@ pub(crate) fn handoff() -> Report {
 
 pub(crate) fn handoff_by(deadline: u64) -> Report {
     Report::Handoff {
+        tool: clank_core::Tool::Grok,
         tasks: clank_core::turn_policy::TaskSnapshot::Unavailable,
         hook_started: None,
         session: clank_core::SessionId::parse(SESSION).unwrap(),
         continued: false,
         deadline,
+        place: None,
+        capped: false,
     }
 }
 

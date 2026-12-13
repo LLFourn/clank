@@ -1,9 +1,12 @@
 //! Google Antigravity's CLI (`agy`). Its hooks are native: one `hooks.json`
 //! entry per event, a camelCase payload naming the `conversationId` on
 //! stdin, and JSON on stdout. Its Stop hook runs synchronously and holds
-//! the agent loop until it answers; `{"decision":"continue","reason":…}`
-//! re-enters the loop with the reason injected as a system message, at
-//! most [`MAX_CONTINUATIONS`] times before a person's next message.
+//! the agent loop until it answers, so clank never parks it: the Stop is a
+//! handoff, answered at once, that asks the agent to run its own background
+//! `clank wait` when none is registered. That wait's exit wakes the idle
+//! model in a fresh execution. `{"decision":"continue","reason":…}`
+//! re-enters the loop with the reason injected as a system message, at most
+//! [`MAX_CONTINUATIONS`] times in one execution.
 //!
 //! What clank reads of a payload is only what [`Event`] names: the
 //! conversation, its root, the cwd, its transcript, and on a Stop why the
@@ -27,11 +30,11 @@ pub static ADAPTER: Adapter = Adapter {
     session_env: SESSION_ENV,
     start_sends_transcript: true,
     behaviour: Behaviour {
-        stop: Stop::Blocking,
-        deadline: Deadline::HarnessEnds,
+        stop: Stop::Handoff,
+        deadline: Deadline::NeverParks,
         lists_background_tasks: false,
-        reports_background_completion: false,
-        session_start_reaches_model: false,
+        reports_background_completion: true,
+        session_start_reaches_model: true,
     },
     recorded: include_str!("../../tests/fixtures/agy/manifest.json"),
     answer,
@@ -47,12 +50,25 @@ pub const SESSION_ENV: &str = "ANTIGRAVITY_CONVERSATION_ID";
 /// person or the harness cut short.
 const TURN_ENDED: &str = "NO_TOOL_CALL";
 
-/// How many times agy 1.5.27 lets Stop hooks continue one turn (observed,
-/// `docs/harness-support.toml`). The Stop after the last of them still
-/// reads [`TURN_ENDED`], and agy drops a `continue` from it unseen: no
-/// system message, no model call, no further Stop. A person's next
-/// message starts the count again.
+/// How many times agy 1.5.27 lets Stop hooks continue one execution
+/// (observed, `docs/harness-support.toml`). The Stop after the last of them
+/// still reads [`TURN_ENDED`], and agy drops a `continue` from it unseen: no
+/// system message, no model call, no further Stop. A person's next message
+/// starts the count again, and so does a background command's exit that
+/// wakes the idle model (1.5.30).
 pub const MAX_CONTINUATIONS: u64 = 10;
+
+/// The request that arms agy's background wait. Only a command run outside
+/// agy's terminal sandbox reaches the monitor's socket: inside it the
+/// connect fails `Operation not permitted` (1.5.30).
+pub const ARM_WAIT: &str = "Run `clank wait --automatic` as one background run_command \
+     (BypassSandbox: true, WaitMsBeforeAsync: 500, no NotificationTimeoutSeconds), then finish \
+     the turn. Its exit wakes you. Do not poll it or start a second wait.";
+
+/// agy 1.5.30 cut a background command's output above about 9,800
+/// characters to its head and tail in the wake (observed), so a wake stays
+/// under this.
+pub const WAKE_OUTPUT_LIMIT: usize = 9_000;
 
 fn answer(outcome: &HookOutcome) -> Answer {
     match outcome {
@@ -141,9 +157,9 @@ impl Event {
         }
     }
 
-    /// Whether a Stop hook already continued this turn. agy 1.5.25 left
-    /// `continuationActive` false on every Stop after a continuation and
-    /// counted them in `executionNum` instead, so either one says so.
+    /// Whether a Stop hook already continued this execution. agy 1.5.25
+    /// left `continuationActive` false on every Stop after a continuation
+    /// and counted them in `executionNum` instead, so either one says so.
     pub fn continued(&self) -> bool {
         self.continuation_active || self.execution_num > 0
     }
@@ -241,6 +257,16 @@ mod tests {
         assert_eq!(stop.execution_num, 1);
         assert!(stop.continued());
         assert!(stop.stop_input().stop_hook_active);
+    }
+
+    /// The Stop of a turn a background command's exit woke: a fresh
+    /// execution, which no Stop hook has continued.
+    #[test]
+    fn a_recorded_stop_after_a_background_wake_is_no_continuation() {
+        let stop = event("stop_after_background_wake.json");
+        assert_eq!(stop.kind(), Kind::TurnEnd);
+        assert_eq!(stop.execution_num, 0);
+        assert!(!stop.continued());
     }
 
     /// The other hooks agy runs are nothing clank acts on.

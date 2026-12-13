@@ -1535,6 +1535,9 @@ fn a_grok_handoff_is_answered_without_waiting_for_a_fold() {
         session: sid("session-one"),
         continued: false,
         deadline: u64::MAX,
+        tool: Tool::Grok,
+        place: None,
+        capped: false,
     };
     let frame = turns
         .answer(&author, 1, &handoff, true, &unfolded)
@@ -1542,7 +1545,7 @@ fn a_grok_handoff_is_answered_without_waiting_for_a_fold() {
     assert_eq!(frame.verdict, WireVerdict::Notify);
     assert_eq!(
         frame.rendered.as_deref(),
-        Some(super::super::wake_render::ARM_WAIT)
+        Some(clank_core::harness::grok::ARM_WAIT)
     );
     let frame = turns
         .answer(
@@ -1573,13 +1576,16 @@ fn a_grok_handoff_is_answered_without_waiting_for_a_fold() {
         session: sid("session-one"),
         continued: false,
         deadline: u64::MAX,
+        tool: Tool::Grok,
+        place: None,
+        capped: false,
     };
     let running = listed(serde_json::json!([{"id": "g1", "type": "subagent",
         "status": "running", "description": SUBAGENT, "agentType": "explore"}]));
     let frame = turns.answer(&author, 6, &running, true, &unfolded).unwrap();
     assert_eq!(
         frame.rendered.as_deref(),
-        Some(super::super::wake_render::ARM_WAIT)
+        Some(clank_core::harness::grok::ARM_WAIT)
     );
     assert_eq!(
         turns.state(&author).unwrap().attendances[0].task(),
@@ -2378,6 +2384,9 @@ fn a_stale_monitor_answers_no_report_and_writes_no_turn_state() {
             tasks: clank_core::turn_policy::TaskSnapshot::Unavailable,
             hook_started: later(),
             deadline: u64::MAX,
+            tool: Tool::Grok,
+            place: None,
+            capped: false,
         },
     ] {
         assert_eq!(turns.answer(&fixture.author, 1, &report, true, &g), None);

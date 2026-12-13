@@ -397,7 +397,33 @@ pub struct ReviewSection {
 /// skipping it would apply the wrong settings without saying so.
 pub fn load(repo_root: &Path) -> anyhow::Result<Config> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
+    #[cfg(test)]
+    let home = without_user_layer::home_for(repo_root, home);
     load_with_home(repo_root, home.as_deref())
+}
+
+/// Test repos whose [`load`] reads no user layer: the monitor serves a
+/// wait in the test's own thread pool, which no test can give a `HOME`
+/// of its own, so the developer's `~/.clank/config.json` would decide it.
+#[cfg(test)]
+pub(crate) mod without_user_layer {
+    use std::path::{Path, PathBuf};
+
+    static REPOS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+    /// [`super::load`] of `repo` reads no user layer from now on.
+    pub(crate) fn for_repo(repo: &Path) {
+        let repo = dunce::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+        REPOS.lock().unwrap().push(repo);
+    }
+
+    pub(super) fn home_for(repo: &Path, home: Option<PathBuf>) -> Option<PathBuf> {
+        let repo = dunce::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+        match REPOS.lock().unwrap().contains(&repo) {
+            true => None,
+            false => home,
+        }
+    }
 }
 
 /// Home-explicit [`load`] — for in-process callers (query cores,

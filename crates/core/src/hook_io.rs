@@ -179,6 +179,9 @@ silent_reasons! {
     OwnerGone,
     /// A native handoff's `clank wait` already carries the next wake.
     WaitArmed,
+    /// The wait a native handoff last asked for never registered, so it is
+    /// not asked for again until the agent's next Stop.
+    WaitNeverRegistered,
     /// A person's command waits for this agent's idle prompt.
     UserCommand,
     /// The harness would drop a continuation of this Stop.

@@ -10687,6 +10687,13 @@ pub(crate) mod tests {
     /// hook's continuation.
     const AGY_ESC_PARKED: &str = "transcript_esc_parked_stop.jsonl";
 
+    /// Recorded around agy's own background tasks: a `clank wait` and a
+    /// `clank run` left running, their exits waking the model, and Esc.
+    const AGY_BACKGROUND_WAKE: &str = "transcript_background_wake.jsonl";
+    /// Recorded with a SessionStart system message, and a wait that failed
+    /// inside agy's sandbox.
+    const AGY_SANDBOXED_WAIT: &str = "transcript_session_start_sandboxed_wait.jsonl";
+
     fn agy_read(file: &str, steps: usize) -> Snapshot {
         let mut reader = RecordReader::new(Tool::Agy, "c");
         let mut snap = Snapshot::default();
@@ -10701,6 +10708,59 @@ pub(crate) mod tests {
     fn latest_of(snap: &Snapshot) -> (&str, &Outcome) {
         let t = snap.latest().unwrap();
         (t.id.as_str(), &t.outcome)
+    }
+
+    /// A background task agy runs, the agent's own `clank wait` included,
+    /// opens no turn: its step stays RUNNING in the record long after the
+    /// turn that started it ended. The SYSTEM_MESSAGE agy writes when such a
+    /// task exits while the model is idle starts a turn, and one written
+    /// within a turn is part of it. A task message held across a turn Esc
+    /// cancelled starts the turn the person's next line joins.
+    #[test]
+    fn agys_background_tasks_open_no_turn_and_their_wakes_start_one() {
+        let armed = agy_read(AGY_BACKGROUND_WAKE, 4);
+        assert_eq!(latest_of(&armed), ("0", &Outcome::Completed));
+        assert_eq!(
+            latest_of(&agy_read(AGY_BACKGROUND_WAKE, 7)),
+            ("4", &Outcome::Interrupted)
+        );
+        assert_eq!(
+            latest_of(&agy_read(AGY_BACKGROUND_WAKE, 14)),
+            ("10", &Outcome::Completed),
+            "a daemon wait left running is no turn"
+        );
+        assert_eq!(
+            latest_of(&agy_read(AGY_BACKGROUND_WAKE, 15)),
+            ("14", &Outcome::Running),
+            "the wait's exit woke the model"
+        );
+        assert_eq!(
+            latest_of(&agy_read(AGY_BACKGROUND_WAKE, 18)),
+            ("14", &Outcome::Completed),
+            "the next wait it armed is no turn"
+        );
+        let whole = agy_read(AGY_BACKGROUND_WAKE, usize::MAX);
+        assert_eq!(
+            whole.ids().collect::<Vec<_>>(),
+            ["0", "4", "7", "8", "10", "14", "18", "22"]
+        );
+        assert_eq!(latest_of(&whole), ("22", &Outcome::Completed));
+        assert!(
+            whole
+                .latest()
+                .unwrap()
+                .text
+                .as_deref()
+                .is_some_and(|t| t.contains("finished with result"))
+        );
+
+        let sandboxed = agy_read(AGY_SANDBOXED_WAIT, usize::MAX);
+        assert_eq!(
+            sandboxed.ids().collect::<Vec<_>>(),
+            ["0", "5"],
+            "a SessionStart's system message is the first turn's"
+        );
+        assert_eq!(latest_of(&sandboxed), ("5", &Outcome::Completed));
     }
 
     /// agy's record as it stood at each recorded moment: a turn the model

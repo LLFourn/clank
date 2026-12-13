@@ -15,9 +15,11 @@ use clank_core::harness::grok::{self, Event as Input, Kind};
 use clank_core::turn_policy::TaskSnapshot;
 use clank_core::{AgentLabel, Tool};
 
+#[cfg(test)]
+use super::handoff_hook::HANDOFF_BUDGET;
+use super::handoff_hook::remaining_budget;
 use super::turn_wire::{Frame, Report, WireVerdict};
 use crate::agent_env::{Ambient, Process};
-use crate::agent_store::binding_matches;
 
 /// Route one native event: bind or release on the session's ends, and for
 /// a bound Stop that ended a turn, the label it reports for.
@@ -68,26 +70,15 @@ fn hook_repo(explicit: Option<&Path>, cwd: &Path) -> Result<PathBuf> {
 /// listing, never an empty one.
 fn report(input: Input, hook_started: clank_core::turn_policy::Ms, continued: bool) -> Report {
     Report::Handoff {
+        tool: Tool::Grok,
         session: input.session_id,
         continued,
         tasks: TaskSnapshot::listed(input.background_tasks),
         hook_started: Some(hook_started),
-        deadline: hook_started.saturating_add(HANDOFF_BUDGET.as_millis() as u64),
+        deadline: super::handoff_hook::deadline(hook_started),
+        place: None,
+        capped: false,
     }
-}
-
-/// Routing and the monitor exchange share this budget from hook entry.
-pub(super) const HANDOFF_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// The runner starts its clock before this binary enters the hook. Leave
-/// ten seconds for process startup and framing, in addition to the entire
-/// exchange and its bounded cooperative child shutdown. Installation and
-/// validation use this same ceiling; a five-second runner cannot carry it.
-pub(super) const RUNNER_TIMEOUT_SECS: u64 =
-    HANDOFF_BUDGET.as_secs() + super::stop_hook::ABANDON_GRACE.as_secs() + 10;
-
-fn remaining_budget(elapsed: std::time::Duration) -> std::time::Duration {
-    HANDOFF_BUDGET.saturating_sub(elapsed)
 }
 
 pub(super) async fn hook(args: super::StopHookArgs) -> Result<()> {
@@ -140,9 +131,8 @@ pub(super) async fn hook(args: super::StopHookArgs) -> Result<()> {
     Ok(())
 }
 
-/// Carry a routed Stop's `report` for `label` through a child `spawner`
-/// starts, and write the answer on Grok's wire within `budget`, while the
-/// report's session still holds the label.
+/// Carry a routed Stop's `report` for `label` on Grok's wire
+/// ([`super::handoff_hook::hand_off`]).
 pub(super) async fn hand_off(
     spawner: &dyn super::stop_hook::Spawn,
     repo: &Path,
@@ -152,68 +142,26 @@ pub(super) async fn hand_off(
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) {
-    let bound = report.session().as_str().to_string();
-    super::stop_hook::answer_with(spawner, repo, label, &bound, report, budget, |frame| {
-        print(&still_bound(repo, label, &bound, frame.clone()), out, err)
-    })
-    .await;
+    super::handoff_hook::hand_off(spawner, repo, label, report, budget, out, err).await;
 }
 
-/// Write `frame` on Grok's wire: how writing its decision went, or `None`
-/// when it has none.
 fn print(
     frame: &Frame,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> Option<std::io::Result<()>> {
-    let (decision, diagnostic) = wire(frame);
-    if let Some(diagnostic) = diagnostic {
-        let _ = writeln!(err, "{diagnostic}");
-    }
-    decision.map(|decision| {
-        writeln!(out, "{decision}")?;
-        out.flush()
-    })
+    super::handoff_hook::print(Tool::Grok, frame, out, err)
 }
 
-/// The monitor's answer as it is about to be written, while `session`
-/// still holds the label: one authorized for a binding replaced while it
-/// was in transit is not this session's.
+#[cfg(test)]
 fn still_bound(repo: &Path, label: &AgentLabel, session: &str, frame: Frame) -> Frame {
-    match binding_matches(repo, label, Tool::Grok, session) {
-        true => frame,
-        false => Frame::bare(WireVerdict::Silent {
-            why: clank_core::SilentReason::StaleBinding,
-        }),
-    }
+    super::handoff_hook::still_bound(repo, label, Tool::Grok, session, frame)
 }
 
-/// Grok's wire for a verdict: a request for the wait, or a check-in, blocks
-/// the Stop with its reason; so does a handoff left unanswered, with the
-/// request for the wait, whose own attach asks the monitor what the Stop
-/// could not; a diagnostic goes to stderr; anything else says nothing.
+/// Grok's wire for a verdict ([`super::handoff_hook::wire`]).
+#[cfg(test)]
 pub(super) fn wire(frame: &Frame) -> (Option<String>, Option<String>) {
-    match &frame.verdict {
-        WireVerdict::Notify | WireVerdict::Deliver { .. } => (
-            Some(grok::block(frame.rendered.as_deref().unwrap_or_default())),
-            None,
-        ),
-        WireVerdict::Unanswered { .. } => (Some(grok::block(super::wake_render::ARM_WAIT)), None),
-        WireVerdict::Silent { .. } => (None, None),
-        WireVerdict::Diagnostic { message } => (
-            None,
-            Some(format!(
-                "clank: Grok lifecycle unavailable: {message}. Pending work remains intact; check \
-                 setup or use `clank auto off` for manual operation."
-            )),
-        ),
-        other => (
-            None,
-            Some(format!(
-                "clank: Grok lifecycle got a verdict it cannot frame: {other:?}"
-            )),
-        ),
-    }
+    super::handoff_hook::wire(Tool::Grok, frame)
 }
 
 #[cfg(test)]

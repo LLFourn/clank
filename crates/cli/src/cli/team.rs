@@ -86,6 +86,19 @@ fn typed_user_config(
     })
 }
 
+/// The HOME whose user-global auto default applies to `label` running
+/// `tool`: a Grok launch profile can run Grok under a HOME of its own.
+pub(crate) fn auto_mode_home(
+    repo: &std::path::Path,
+    label: &clank_core::AgentLabel,
+    tool: clank_core::Tool,
+) -> Option<std::path::PathBuf> {
+    match tool {
+        clank_core::Tool::Grok => super::grok_setup::launch_home(repo, label),
+        _ => std::env::var_os("HOME").map(std::path::PathBuf::from),
+    }
+}
+
 /// Resolve a label's EFFECTIVE auto-mode (`auto-mode-default-on`):
 /// the explicit per-agent setting if any, else the `~/.clank`
 /// user-global default, else Off. THE single resolution entry

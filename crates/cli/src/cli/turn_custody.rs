@@ -71,8 +71,8 @@ impl Gathered {
             .map(|(bound, _)| bound.id);
         let config = crate::agent_store::load_agent_config(repo, author);
         let home = match &binding {
-            Some((Tool::Grok, _)) => super::grok_setup::launch_home(repo, author),
-            _ => std::env::var_os("HOME").map(PathBuf::from),
+            Some((tool, _)) => super::team::auto_mode_home(repo, author, *tool),
+            None => std::env::var_os("HOME").map(PathBuf::from),
         };
         let auto = config
             .as_ref()
@@ -112,28 +112,49 @@ impl Gathered {
         self
     }
 
-    /// Grok's native Stop for `session`, as the monitor would answer it
-    /// before its listing is applied to any declaration.
-    pub(crate) fn handoff_verdict(&self, session: &SessionId, continued: bool) -> Verdict {
+    /// The native handoff Stop of `tool` for `session`, as the monitor
+    /// would answer it with no custody of the agent's to step.
+    pub(crate) fn handoff_verdict(
+        &self,
+        tool: Tool,
+        session: &SessionId,
+        continued: bool,
+    ) -> Verdict {
         clank_core::turn_policy::handoff_verdict(
-            &self.handoff(session, continued, TaskSnapshot::Unavailable, None),
-            &facts(self, Some(Tool::Grok), &[], &Process),
+            &self.handoff(
+                tool,
+                session,
+                continued,
+                TaskSnapshot::Unavailable,
+                None,
+                None,
+                false,
+            ),
+            false,
+            &facts(self, Some(tool), &[], &Process),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handoff(
         &self,
+        tool: Tool,
         session: &SessionId,
         continued: bool,
         tasks: TaskSnapshot,
         hook_started: Option<Ms>,
+        place: Option<clank_core::turn_policy::TurnPlace>,
+        capped: bool,
     ) -> Handoff {
         Handoff {
+            tool,
             session: session.clone(),
             wait_registered: self.waiter,
             continued: continued && self.outage_session.as_ref() != Some(session),
             tasks,
             hook_started,
+            place,
+            capped,
         }
     }
 
@@ -702,24 +723,30 @@ impl Turns {
         let permit = self.authority.permit().ok()?;
         let event = match report {
             Report::Handoff {
+                tool,
                 session,
                 continued,
                 tasks,
                 hook_started,
+                place,
+                capped,
                 ..
             } => {
                 let event = Event::NativeTurnEnd(g.handoff(
+                    *tool,
                     session,
                     *continued,
                     tasks.clone(),
                     *hook_started,
+                    place.clone(),
+                    *capped,
                 ));
                 let stepped = first
-                    .then(|| self.step_under(author, g, Some(Tool::Grok), event, &permit))
+                    .then(|| self.step_under(author, g, Some(*tool), event, &permit))
                     .flatten();
                 let verdict = match stepped {
                     Some(Output::Verdict(verdict)) => verdict,
-                    _ => g.handoff_verdict(session, *continued),
+                    _ => g.handoff_verdict(*tool, session, *continued),
                 };
                 return Some(self.frame(author, conn, report, verdict, permit, g));
             }
@@ -792,7 +819,7 @@ impl Turns {
                 }
                 for notice in &notices {
                     text.push_str("\n\n");
-                    text.push_str(&super::wake_render::notice_text(notice));
+                    text.push_str(&super::wake_render::notice_text(notice, tool));
                 }
                 let text = text.trim_start().to_string();
                 // A session start's context earns receipts only where it
@@ -826,7 +853,7 @@ impl Turns {
                 }
                 Frame::text(WireVerdict::Deliver { presentation }, text)
             }
-            other => frame_of(other),
+            other => frame_of(other, tool),
         }
     }
 
@@ -914,7 +941,7 @@ impl Turns {
             return;
         }
         custody.park = Some(conn);
-        custody.state.unwatched = None;
+        custody.state.watched();
         self.persist(author, None);
     }
 
@@ -1209,13 +1236,14 @@ impl Turns {
 
 /// The frame a verdict that presents nothing is: its wire form and the
 /// text it wakes with, if any.
-pub(crate) fn frame_of(verdict: Verdict) -> Frame {
+pub(crate) fn frame_of(verdict: Verdict, tool: Tool) -> Frame {
     match verdict {
         Verdict::Silent(why) => Frame::bare(WireVerdict::Silent {
             why: match why {
                 SilentWhy::StaleBinding => SilentReason::StaleBinding,
                 SilentWhy::AutoOff => SilentReason::AutoOff,
                 SilentWhy::WaitArmed => SilentReason::WaitArmed,
+                SilentWhy::WaitNeverRegistered => SilentReason::WaitNeverRegistered,
                 SilentWhy::UserCommand => SilentReason::UserCommand,
                 SilentWhy::ContinuationCapped => SilentReason::ContinuationCapped,
             },
@@ -1225,7 +1253,7 @@ pub(crate) fn frame_of(verdict: Verdict) -> Frame {
             WireVerdict::Notify,
             notices
                 .iter()
-                .map(super::wake_render::notice_text)
+                .map(|notice| super::wake_render::notice_text(notice, tool))
                 .collect::<Vec<_>>()
                 .join("\n\n"),
         ),

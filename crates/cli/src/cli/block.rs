@@ -11,7 +11,54 @@ pub async fn run(args: BlockArgs) -> anyhow::Result<()> {
         BlockCmd::Ask(a) => create(a, &crate::agent_env::Process),
         BlockCmd::Answer(a) => run_unblock(a).await,
         BlockCmd::List(a) => list(a.repo.as_deref()),
+        BlockCmd::Read(a) => read(a, &crate::agent_env::Process, &mut std::io::stdout().lock()),
     }
+}
+
+/// Write `args.name`'s answer owed to the calling session's agent to `out`
+/// whole, as a wake renders it, and record it delivered, which deletes its
+/// block, only once the write landed while that session still holds the
+/// label and the pair on disk is still the answer written.
+pub(super) fn read(
+    args: super::BlockReadArgs,
+    env: &dyn crate::agent_env::Ambient,
+    out: &mut impl std::io::Write,
+) -> anyhow::Result<()> {
+    let repo = resolve_repo(args.repo.as_deref())?;
+    let author = crate::agent_env::resolve_identity_in(&repo, env)?;
+    let (tool, session) = crate::agent_env::detect_session_in(env)?.ok_or_else(|| {
+        anyhow::anyhow!("block read needs a bound agent session; `clank block list` shows answers")
+    })?;
+    let current = || crate::agent_store::binding_matches(&repo, &author, tool, session.as_str());
+    anyhow::ensure!(
+        current(),
+        "this agent session is no longer bound; no answer was read"
+    );
+    let owed = Blocks::read(&repo)
+        .owed(&repo, &author)
+        .into_iter()
+        .find(|owed| owed.carries.name == args.name)
+        .ok_or_else(|| anyhow::anyhow!("no answer to `{}` is owed to `{author}`", args.name))?;
+    let item = clank_core::wait::WaitItem::Unblocked {
+        answer: owed.answer,
+        carries: owed.carries,
+    };
+    super::wait::emit_checked(std::slice::from_ref(&item), false, None, out)?;
+    anyhow::ensure!(
+        current(),
+        "agent binding changed during the answer's output; it was not recorded delivered"
+    );
+    let mirrored = super::wake_render::mirror(&[item], None);
+    super::presentation::record_delivered(
+        &repo,
+        &author,
+        tool,
+        session.as_str(),
+        &super::wake_render::carried(&mirrored),
+        current,
+        &crate::upgrade::process().settling(),
+    );
+    Ok(())
 }
 
 fn root(repo: &Path) -> PathBuf {

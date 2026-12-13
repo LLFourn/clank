@@ -166,7 +166,7 @@ binds the session, Stop requests one ordinary background wait, and SessionEnd
 releases that session's binding. Setup removes the retired Clank-owned tool hooks
 while preserving unrelated user hooks.
 agy gets a hook named `clank` in its user-wide `~/.gemini/config/hooks.json`
-(SessionStart binds the conversation, Stop holds the turn like Codex's);
+(SessionStart binds the conversation, Stop hands off like Grok's);
 setup replaces only that named hook and keeps every other one.
 For a custom Grok launch profile, use
 `clank setup --grok-agent <label> --repo <repo>` to install its hooks and
@@ -691,7 +691,7 @@ Run `clank <cmd> --help` for details; the skills carry the depth.
 | `stash` | Set a plan's commits aside (bare or `push`, like `git stash`) / `pop` restores / `show` / `drop` / `list` |
 | `pick` | Copy plans (commits + files) from another branch (`--from`) |
 | `purge` | Strip a plan's `.clank/` artifacts from history (`--drop` = all of it) |
-| `block` | Questions only the human can answer: the master's `block ask` (`--permission` for a refused permission, see *Permission blocks*), the human's `block answer` (`--nudge` types the answer into the agent's terminal), and `block list` to read what is still open or undelivered. Delivering an answer deletes its block; the agent acknowledges nothing |
+| `block` | Questions only the human can answer: the master's `block ask` (`--permission` for a refused permission, see *Permission blocks*), the human's `block answer` (`--nudge` types the answer into the agent's terminal), `block list` to read what is still open or undelivered, and the agent's `block read` for an answer too long for its wake, which prints it whole and records it delivered. Delivering an answer deletes its block; the agent acknowledges nothing |
 | `config` | Read/write typed config values (repo or `--global`): `review.adhoc_feedback`, `review.plan_feedback`, `review.require_commit_prefix`, `hooks.blocked`, `diff.editor.command`, `diff.wait`, `finish.autosquash`, `recovery.blind_nudge`, `recovery.stall_warn`, `recovery.stall_nudge` |
 | `export` | Dump the repo's roster config as JSON |
 
@@ -925,15 +925,15 @@ it again while the work runs; new work still wakes it.
   form). Clank registers the run with the monitor, then becomes the
   command (same pid, stdio and exit status). When that process is gone,
   by exit, kill or a reused pid, the run is no longer attended. On
-  Claude and Grok clank sends nothing and leaves the run's end to the
-  harness: Grok's source says it reports its background tasks' ends,
-  while Claude's doing so has not been recorded (each claim's evidence is
-  in `docs/harness-support.toml`). Codex 0.167.2 was observed never to
-  continue an agent parked in its synchronous Stop hook when a background
-  command exits, and nothing shows OpenCode doing so. agy 1.5.25 was
-  observed to wait for a parked Stop hook before telling its agent a
-  background command ended. On those three clank
-  tells the agent's session, at its next Stop, that the run ended. The notice belongs to the session that
+  Claude, Grok and agy clank sends nothing and leaves the run's end to the
+  harness: Grok's source says it reports its background tasks' ends, agy
+  1.5.30 was observed to wake its idle agent when a background command
+  ended, and Claude's doing so has not been recorded (each claim's
+  evidence is in `docs/harness-support.toml`). Codex 0.167.2 was observed
+  never to continue an agent parked in its synchronous Stop hook when a
+  background command exits, and nothing shows OpenCode doing so. On those
+  two clank tells the agent's session, at its next Stop, that the run
+  ended. The notice belongs to the session that
   started the run: a rebind drops it, and a notice whose wake fails to
   send is not sent again. Clank never knows the exit status: output and status
   are wherever the run was launched. Background work started without
@@ -1124,30 +1124,57 @@ auto-mode drives it:
   unload as a possible cause: typing into the pane reloads an unloaded
   location.
 - **agy** (Google's Antigravity CLI) — its Stop hook holds agy's loop, so
-  clank parks there as on Codex and continues the agent with
-  `{"decision":"continue","reason":…}`, which agy injects as a system message.
-  The conversation is identified by the `ANTIGRAVITY_CONVERSATION_ID` agy
-  exports into its hooks and `run_command` shells. A Stop the person
-  cancelled, an errored one, and a subagent's are left alone. Esc while the
-  hook is parked kills it and gives the prompt back.
+  clank never parks there: like Grok's, the Stop is a handoff answered at
+  once. When the monitor holds no background wait for the conversation, the
+  hook continues the agent once with
+  `{"decision":"continue","reason":…}`, which agy injects as a system
+  message asking it to run `clank wait --automatic` as a background
+  `run_command` (`BypassSandbox: true`, `WaitMsBeforeAsync: 500`). The wait
+  connects to the monitor, and when there is work it prints the items and
+  exits; agy wakes the idle agent with that output in a fresh execution,
+  whose next Stop asks for the next wait. A wait that never registers is
+  not asked for again at the Stop its own failure's wake ends, so one that
+  cannot reach the monitor does not keep the agent turning. A wake prints
+  at most 9,000 bytes, under the length at which agy cuts a command's
+  output: the items that fit whole, which are recorded as delivered, and
+  the rest left owed for the next wait. An item too long for any wake is
+  never printed whole or recorded: the wake carries a one-line hint naming
+  it and the command that prints it whole and records its delivery,
+  `clank block read <name>` for a block answer and `clank events read
+  <selector>` for an event; `clank wait --json` lists such items under
+  `oversized`, each with that command. The item stays owed until that read
+  delivers it. A
+  launch or resume (`--conversation`, which runs no SessionStart) opens with
+  a turn whose Stop asks for the wait. The conversation is identified by
+  the `ANTIGRAVITY_CONVERSATION_ID` agy exports into its hooks and
+  `run_command` shells. A Stop the person cancelled, an errored one, and a
+  subagent's are left alone. agy tells the agent itself when a background
+  `clank run` ends, so clank sends no run-ended notice of its own.
 
   clank reads the agent's turns from the transcript agy names in its hooks
-  (`transcript_full.jsonl`): your message or a Stop hook's continuation
-  starts a turn, the model's answer ends it, and a step you cancelled with
-  Esc ends it interrupted, which `clank status` shows as `INTERRUPTED`. agy
-  writes nothing when Esc cancels the model mid-answer, so that turn reads as
-  open, nor when Esc kills a parked hook, so the agent reads as idle at the
-  turn the model ended, and `unreachable` once no hook waits. clank reads no
-  agy input line, so it never types into an agy pane on its own. What was
-  observed, and on which version, is in `docs/harness-support.toml`.
+  (`transcript_full.jsonl`): your message, a Stop hook's continuation, or
+  agy's system message for a background task that ended while the agent was
+  idle starts a turn, the model's answer ends it, and a step you cancelled
+  with Esc ends it interrupted, which `clank status` shows as
+  `INTERRUPTED`. The background wait itself never reads as a turn: an idle
+  agent with its wait connected is idle, and one whose record shows a turn
+  running is working whatever is connected. agy writes nothing when Esc
+  cancels the model mid-answer, so that turn reads as open. Esc during a turn
+  leaves the background wait running, but if it then exits, agy holds the
+  wake until you type, and the work it printed reaches the agent with your
+  next line. clank reads no agy input line, so it never types into an agy
+  pane on its own. What was observed, and on which version, is in
+  `docs/harness-support.toml`.
 
-  agy 1.5.27 lets Stop hooks continue a turn ten times; from the Stop after
-  the tenth it drops a `continue` without telling the model. clank carries
-  that Stop to its monitor marked as capped, and the monitor answers it
-  without delivering anything, so an agy agent clank has woken ten times
-  since you last typed to it stops being woken. With work owed, `clank
-  status` says `waiting for you · agy's continuation cap`: type anything
-  into it and the count starts again.
+  agy 1.5.27 lets Stop hooks continue one execution ten times; from the Stop
+  after the tenth it drops a `continue` without telling the model. Every
+  wake from a background wait starts a fresh execution, and each spends at
+  most the one continuation that asks for the next wait, so the cap is only
+  a fallback, reached when every wake fails. clank carries a Stop at the cap
+  to its monitor marked as capped, and the monitor answers it without
+  delivering anything; with work owed, `clank status` says `waiting for you
+  · agy's continuation cap`: type anything into it and the count starts
+  again.
 
   agy's Auto mode, its default, runs the agent's commands in its terminal
   sandbox. Commands that only read and write the repo's `.clank/` work
@@ -1155,10 +1182,14 @@ auto-mode drives it:
   clank's user-wide state in `~/.clank/` (`clank status` failed reading
   `~/.clank/config.json`; the agent library; `clank send --repo` into
   another repository), and whatever talks to the repo's monitor over its
-  socket under `/tmp/clank-socks/`, which includes `clank attend` and
-  `clank run`, the commands every skill uses to mark background work. No
-  sandbox rule has been shown to let either through, so approve those
-  commands to run outside agy's sandbox when it asks.
+  socket under `/tmp/clank-socks/`, which includes `clank wait`, `clank
+  attend` and `clank run`. So the wait, and the skills' `clank run`, are run
+  with `BypassSandbox: true`; agy 1.5.30's Auto mode started those without
+  asking, after a few seconds' check of its own. A wait run inside the
+  sandbox fails at once, and agy shows the agent that failure. In a mode
+  that asks before every command, a `permissions.allow` rule
+  `command(clank wait)` in agy's `settings.json` lets the wait start without
+  asking you.
 
 ### An agent's launch
 
@@ -1835,8 +1866,8 @@ does not mark them woken. Legacy acknowledged events get double ticks; pending
 legacy events remain `?` until a real wake or explicit read.
 
 Clank records the first wake for each exact inbox copy in its existing WAL.
-Generic Codex, Claude, OpenCode and agy continuations, Claude and Codex SessionStart context,
-the native Grok background wait, and explicit event reads record
+Generic Codex, Claude, OpenCode and agy continuations, Claude, Codex and agy SessionStart
+context, the native Grok and agy background waits, and explicit event reads record
 successful delivery after flush and binding validation. Failed output or stale
 sessions leave the state unchanged. A crash or storage error after output can conservatively leave `?`;
 the event stays owed, and a later real wake can record it. Callback configuration,
@@ -1913,8 +1944,8 @@ raw filesystem views are not instrumented: this is an explicit delivery boundary
 not proof of model cognition or enforcement against direct filesystem access.
 
 Supported presentations are generic Codex, Claude, OpenCode and agy Stop-hook wakes,
-Claude's and Codex's SessionStart additional-context output, and explicit `events read`.
-Native Grok handoffs record local delivery evidence but do not dispatch backend
+Claude's, Codex's and agy's SessionStart context output, and explicit `events read`.
+Native Grok and agy background waits record local delivery evidence but do not dispatch backend
 receipt callbacks; arbitrary backend/file reads are outside this version. `events list`, `show`, `ack`,
 plain `wait`, and `wait --peek` do not notify. Peek includes pending configured source
 rows without starting producers; a SessionStart adapter that emits that result owns
