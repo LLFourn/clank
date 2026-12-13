@@ -14,8 +14,8 @@ pub(crate) enum Composer {
     /// Something a person typed.
     Draft,
     /// The input is in the harness's shell mode, where ordinary text runs
-    /// as a command: Claude's bounded input line opens with `!` in place
-    /// of its prompt, Codex's typed text opens with `!`.
+    /// as a command: Claude's and agy's bounded input line opens with `!`
+    /// in place of its prompt, Codex's typed text opens with `!`.
     Shell,
     /// The input could not be found, bounded or read.
     Unreadable,
@@ -37,9 +37,17 @@ fn prompt(tool: Tool) -> Option<char> {
     match tool {
         Tool::Claude => Some('❯'),
         Tool::Codex => Some('›'),
-        Tool::Grok | Tool::OpenCode | Tool::Agy => None,
+        Tool::Agy => Some('>'),
+        Tool::Grok | Tool::OpenCode => None,
     }
 }
+
+/// The colour agy 1.5.30 draws its live prompt glyph in. Each prompt it
+/// took is echoed above with the same glyph in bold 34, which is history.
+const AGY_GLYPH: &str = "94";
+
+/// The colour agy draws its placeholder in, where the others draw dim.
+const AGY_FAINT: &str = "90";
 
 /// The placeholders a harness draws, dim, in an empty input. Dim text that
 /// is not one of these is not known to be a placeholder.
@@ -58,22 +66,26 @@ fn placeholder(tool: Tool, text: &str) -> bool {
             "Use /skills to list available skills",
         ]
         .contains(&text),
-        Tool::Grok | Tool::OpenCode | Tool::Agy => false,
+        // Cut to the pane's width with `...`, so only its opening is known.
+        Tool::Agy => text.starts_with("Auto mode: "),
+        Tool::Grok | Tool::OpenCode => false,
     }
 }
 
-/// One screen character, whether it was drawn dim, and its background.
+/// One screen character, whether it was drawn dim, and its colours.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Cell {
     c: char,
     dim: bool,
+    fg: Option<String>,
     bg: Option<String>,
 }
 
 /// Read `tool`'s input from `screen`, a dump of its pane with its colours
 /// kept. The input is the last line opening with the harness's prompt and
 /// every line it spans, blank ones included: Claude's between its two
-/// rules, Codex's the band of background it is drawn on. An input that
+/// rules and agy's likewise, Codex's the band of background it is drawn
+/// on. An input that
 /// cannot be bounded that way, or with nothing drawn under it, is
 /// unreadable.
 pub(crate) fn composer(tool: Tool, screen: &str) -> Composer {
@@ -84,13 +96,19 @@ pub(crate) fn composer(tool: Tool, screen: &str) -> Composer {
         return Composer::Unreadable;
     };
     let text = |l: &[Cell]| l.iter().map(|c| c.c).collect::<String>();
-    // Claude draws `!` where its prompt glyph was while in bash mode, so a
-    // line opening with either may be the input.
+    // Claude and agy draw `!` where their prompt glyph was while in bash
+    // mode, so a line opening with either may be the input.
     let opens = |l: &[Cell]| {
-        let t = text(l);
-        let t = t.trim_start();
-        t.starts_with(glyph) || (tool == Tool::Claude && t.starts_with(SHELL))
+        let Some(c) = l.iter().find(|c| !c.c.is_whitespace()) else {
+            return false;
+        };
+        match tool {
+            Tool::Claude => c.c == glyph || c.c == SHELL,
+            Tool::Agy => (c.c == glyph && c.fg.as_deref() == Some(AGY_GLYPH)) || c.c == SHELL,
+            _ => c.c == glyph,
+        }
     };
+    let faint = |c: &Cell| c.dim || (tool == Tool::Agy && c.fg.as_deref() == Some(AGY_FAINT));
     let Some(start) = lines.iter().rposition(|l| opens(l)) else {
         return Composer::Unreadable;
     };
@@ -106,7 +124,7 @@ pub(crate) fn composer(tool: Tool, screen: &str) -> Composer {
     let (above, spans) = match tool {
         // Claude's upper rule is sometimes labelled; its lower one is not
         // assumed to be.
-        Tool::Claude => (
+        Tool::Claude | Tool::Agy => (
             start.checked_sub(1).is_some_and(|i| rule(&lines[i])),
             lines[start + 1..].iter().position(|l| rule(l)),
         ),
@@ -133,7 +151,7 @@ pub(crate) fn composer(tool: Tool, screen: &str) -> Composer {
     if typed.is_empty() {
         return Composer::Empty;
     }
-    if typed.iter().any(|c| !c.dim) {
+    if typed.iter().any(|c| !faint(c)) {
         // Codex runs a line opening with `!` as a local shell command, so
         // text appended to such a draft would run with it.
         if tool == Tool::Codex && typed.first().is_some_and(|c| c.c == SHELL) {
@@ -149,15 +167,23 @@ pub(crate) fn composer(tool: Tool, screen: &str) -> Composer {
     }
 }
 
-/// Whether `screen` shows the hint Claude draws while a turn runs. Only
-/// Claude's: no other harness is sent a key that depends on it.
-pub(crate) fn claude_turn_running(screen: &str) -> bool {
+/// Whether `screen` shows the footer `tool` draws while a turn runs: only
+/// Claude's and agy's, the harnesses whose interrupt key is sent only then
+/// (`pane_input::deliver`). agy 1.5.30 says `esc to cancel` while a turn
+/// runs and `Press up to edit queued messages` while a line waits behind
+/// it.
+pub(crate) fn turn_running(tool: Tool, screen: &str) -> bool {
     let text: String = screen
         .lines()
         .filter_map(cells)
         .flat_map(|l| l.into_iter().map(|c| c.c))
-        .collect();
-    text.to_lowercase().contains("esc to interrupt")
+        .collect::<String>()
+        .to_lowercase();
+    match tool {
+        Tool::Claude => text.contains("esc to interrupt"),
+        Tool::Agy => text.contains("esc to cancel") || text.contains("edit queued messages"),
+        Tool::Codex | Tool::Grok | Tool::OpenCode => false,
+    }
 }
 
 /// `line`'s characters with their dimness and background, or `None` when
@@ -165,6 +191,7 @@ pub(crate) fn claude_turn_running(screen: &str) -> bool {
 fn cells(line: &str) -> Option<Vec<Cell>> {
     let mut out = Vec::new();
     let mut dim = false;
+    let mut fg: Option<String> = None;
     let mut bg: Option<String> = None;
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
@@ -172,6 +199,7 @@ fn cells(line: &str) -> Option<Vec<Cell>> {
             out.push(Cell {
                 c,
                 dim,
+                fg: fg.clone(),
                 bg: bg.clone(),
             });
             continue;
@@ -192,10 +220,12 @@ fn cells(line: &str) -> Option<Vec<Cell>> {
             match p {
                 "" | "0" => {
                     dim = false;
+                    fg = None;
                     bg = None;
                 }
                 "2" => dim = true,
                 "22" => dim = false,
+                "39" => fg = None,
                 "49" => bg = None,
                 // A colour's own numbers, `5;n` or `2;r;g;b`, are not
                 // attributes: a `2` among them is not dim.
@@ -208,11 +238,16 @@ fn cells(line: &str) -> Option<Vec<Cell>> {
                         }
                         _ => None,
                     }?;
-                    if p == "48" {
-                        bg = Some(colour);
+                    match p {
+                        "38" => fg = Some(colour),
+                        "48" => bg = Some(colour),
+                        _ => {}
                     }
                 }
                 p if p.len() == 2 && p.starts_with('4') => bg = Some(p.to_string()),
+                p if p.len() == 2 && (p.starts_with('3') || p.starts_with('9')) => {
+                    fg = Some(p.to_string())
+                }
                 _ => {}
             }
         }
@@ -235,6 +270,25 @@ pub(crate) mod fixtures {
         format!(
             "❯ an old prompt\n● done\n\n{RULE}\n{}\n{RULE}\n  {DIM}? for shortcuts{RESET}",
             input.join("\n")
+        )
+    }
+
+    /// agy's input between its rules, a leading `>` drawn in its glyph's
+    /// colour, under an echo of an earlier prompt with the same glyph in
+    /// another, and its idle footer.
+    pub(crate) fn agy(input: &[&str]) -> String {
+        let rule = format!("\u{1b}[90m{RULE}{RESET}");
+        let rows: Vec<String> = input
+            .iter()
+            .enumerate()
+            .map(|(i, l)| match (i, l.strip_prefix('>')) {
+                (0, Some(rest)) => format!("\u{1b}[94m>{RESET}{rest}"),
+                _ => l.to_string(),
+            })
+            .collect();
+        format!(
+            "{rule}\n\u{1b}[34;1m> an old prompt{RESET}\n  done\n\n{rule}\n{}\n{rule}\n\u{1b}[90m? for shortcuts{RESET}",
+            rows.join("\n")
         )
     }
 
@@ -315,8 +369,8 @@ mod tests {
             "✻ Thinking… (3s · {DIM}esc to interrupt{RESET})\n{}",
             claude(&["❯ "])
         );
-        assert!(claude_turn_running(&running));
-        assert!(!claude_turn_running(&claude(&["❯ "])));
+        assert!(turn_running(Tool::Claude, &running));
+        assert!(!turn_running(Tool::Claude, &claude(&["❯ "])));
     }
 
     /// Dim text is a placeholder only when it is a known one: anything
@@ -499,6 +553,109 @@ mod tests {
         assert_eq!(
             composer(Tool::Claude, &claude(&["❯ \u{1b}]8;;x"])),
             Composer::Unreadable
+        );
+    }
+
+    /// A screen agy 1.5.30 drew, as `zellij action dump-screen --ansi`
+    /// captured it (2026-12-13, a 50-column pane; `docs/harness-support.toml`).
+    fn captured(name: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/agy_screens/{name}.ansi",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    /// agy's input between its two rules: empty idle, after an Esc, while
+    /// a turn runs or with a line queued behind it, and under its launch
+    /// placeholder, is empty; text typed into it, over one line or two, or
+    /// opening with a `!` after clank's space, is a draft.
+    #[test]
+    fn agys_captured_inputs_read_as_drawn() {
+        for name in [
+            "idle-after-turn",
+            "after-idle-esc",
+            "running-empty-input",
+            "queued-right-after-cr",
+            "fresh-idle",
+        ] {
+            assert_eq!(
+                composer(Tool::Agy, &captured(name)),
+                Composer::Empty,
+                "{name}"
+            );
+        }
+        for name in ["draft-single", "multiline-lf", "space-bang-draft"] {
+            assert_eq!(
+                composer(Tool::Agy, &captured(name)),
+                Composer::Draft,
+                "{name}"
+            );
+        }
+    }
+
+    /// The synthetic agy input reads as the captured ones do.
+    #[test]
+    fn agys_synthetic_input_reads_as_captured() {
+        assert_eq!(composer(Tool::Agy, &agy(&["> "])), Composer::Empty);
+        assert_eq!(composer(Tool::Agy, &agy(&[">  x"])), Composer::Draft);
+        assert_eq!(composer(Tool::Agy, &agy(&["!"])), Composer::Shell);
+    }
+
+    /// agy's footer says a turn runs, or that a line waits behind one; idle,
+    /// even straight after an Esc, it says neither.
+    #[test]
+    fn agys_footer_is_a_running_turn() {
+        assert!(turn_running(Tool::Agy, &captured("running-empty-input")));
+        assert!(turn_running(Tool::Agy, &captured("queued-right-after-cr")));
+        for idle in [
+            "idle-after-turn",
+            "after-idle-esc",
+            "fresh-idle",
+            "draft-single",
+        ] {
+            assert!(!turn_running(Tool::Agy, &captured(idle)), "{idle}");
+        }
+    }
+
+    /// agy's bash mode puts `!` where its prompt glyph was, with or
+    /// without a command typed after it.
+    #[test]
+    fn agys_bash_mode_is_shell() {
+        assert_eq!(
+            composer(Tool::Agy, &captured("bang-empty")),
+            Composer::Shell
+        );
+        assert_eq!(
+            composer(Tool::Agy, &captured("bang-echo-hi")),
+            Composer::Shell
+        );
+    }
+
+    /// agy echoes each prompt it took with its own glyph, and its slash
+    /// menu marks the chosen row with one under the input: neither is an
+    /// input, so a screen whose input is cut off, or covered by the menu,
+    /// is unreadable rather than read from either.
+    #[test]
+    fn agys_echoes_and_menu_are_not_its_input() {
+        assert_eq!(
+            composer(Tool::Agy, &captured("slash-popup")),
+            Composer::Unreadable
+        );
+        let idle = captured("idle-after-turn");
+        let lines: Vec<&str> = idle.lines().collect();
+        let input = lines
+            .iter()
+            .rposition(|l| l.contains("\u{1b}[94m"))
+            .expect("the live glyph");
+        let cut = lines[..input].join("\n");
+        assert!(cut.contains("> say PING-IDLE"), "an echo remains");
+        assert_eq!(composer(Tool::Agy, &cut), Composer::Unreadable);
+        let placeholder = captured("fresh-idle").replace("Auto mode:", "Plan mode:");
+        assert_eq!(
+            composer(Tool::Agy, &placeholder),
+            Composer::Unreadable,
+            "faint, but not a known placeholder"
         );
     }
 }

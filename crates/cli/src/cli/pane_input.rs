@@ -600,7 +600,7 @@ impl From<Failed> for Unconfirmed {
 }
 
 fn readable(tool: Tool) -> bool {
-    matches!(tool, Tool::Claude | Tool::Codex)
+    matches!(tool, Tool::Claude | Tool::Codex | Tool::Agy)
 }
 
 fn unreadable(tool: Tool) -> String {
@@ -620,11 +620,12 @@ const POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// Past Codex's paste window, so its submit key is a key.
 const CODEX_PASTE_WINDOW: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// Type `text` into an empty Claude or Codex input, submit it once, and
-/// confirm it by the harness's own record, under the lock the caller
-/// holds. With `interrupt`, the tool's interrupt key goes first: to Codex
-/// always, to Claude only while its turn runs, since a key typed straight
-/// after an idle Claude's Esc is swallowed.
+/// Type `text` into an empty input, submit it once, and confirm it by the
+/// harness's own record, under the lock the caller holds. With
+/// `interrupt`, the tool's interrupt key goes first: to Codex always, to
+/// Claude and agy only while a turn runs, since a key typed straight after
+/// an idle Claude's Esc is swallowed and a second Esc soon after an idle
+/// agy's opens its rewind.
 ///
 /// Any input but an empty one, before the text or after the interrupt, is
 /// left untouched. The text goes in after a space, so the one character a
@@ -654,7 +655,7 @@ async fn deliver(
         Some(marked) => marked,
         None => Err("its record could not be read in time".into()),
     };
-    if interrupt && (target.tool != Tool::Claude || first.busy) {
+    if interrupt && (!matches!(target.tool, Tool::Claude | Tool::Agy) || first.busy) {
         attempt.interrupt().await?;
         let now = attempt.look().await;
         attempt.empty(now)?;
@@ -685,7 +686,7 @@ fn enter_argv(pane: &str) -> Vec<String> {
 #[derive(Debug, Clone, Copy)]
 struct Look {
     input: Composer,
-    /// Claude's interrupt hint is on screen.
+    /// The harness's running-turn footer is on screen.
     busy: bool,
 }
 
@@ -727,7 +728,7 @@ impl<T: Terminal> Attempt<'_, T> {
         };
         Look {
             input: super::composer::composer(tool, &screen),
-            busy: tool == Tool::Claude && super::composer::claude_turn_running(&screen),
+            busy: super::composer::turn_running(tool, &screen),
         }
     }
 
@@ -943,10 +944,10 @@ pub(crate) async fn type_user_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::composer::fixtures::{claude, codex};
+    use crate::cli::composer::fixtures::{agy, claude, codex};
     use crate::cli::prompt_record::{
         self,
-        fixtures::{claude_enqueue, claude_user, codex_user},
+        fixtures::{agy_user, claude_enqueue, claude_user, codex_user},
     };
     use std::cell::{Cell, RefCell};
     use std::time::Duration;
@@ -978,13 +979,14 @@ mod tests {
         }
     }
 
-    /// The screen each tool shows with an empty, ordinary input. Grok,
-    /// OpenCode and agy have no readable input, so theirs is never consulted.
+    /// The screen each tool shows with an empty, ordinary input. Grok and
+    /// OpenCode have no readable input, so theirs is never consulted.
     fn idle(tool: Tool) -> Option<String> {
         match tool {
             Tool::Claude => Some(claude(&["❯ "])),
             Tool::Codex => Some(codex(&["› "])),
-            Tool::Grok | Tool::OpenCode | Tool::Agy => None,
+            Tool::Agy => Some(agy(&["> "])),
+            Tool::Grok | Tool::OpenCode => None,
         }
     }
 
@@ -1015,7 +1017,11 @@ mod tests {
 
     /// `text` in `tool`'s input, one row a line.
     fn input(tool: Tool, text: &str) -> String {
-        let glyph = if tool == Tool::Claude { '❯' } else { '›' };
+        let glyph = match tool {
+            Tool::Claude => '❯',
+            Tool::Agy => '>',
+            _ => '›',
+        };
         let rows: Vec<String> = text
             .split('\n')
             .enumerate()
@@ -1025,19 +1031,24 @@ mod tests {
             })
             .collect();
         let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
-        if tool == Tool::Claude {
-            claude(&rows)
-        } else {
-            codex(&rows)
+        match tool {
+            Tool::Claude => claude(&rows),
+            Tool::Agy => agy(&rows),
+            _ => codex(&rows),
         }
     }
 
     /// Claude's screen while a turn runs.
     fn busy(text: &str) -> String {
-        format!(
-            "✻ Thinking… (3s · esc to interrupt)\n{}",
-            input(Tool::Claude, text)
-        )
+        busy_in(Tool::Claude, text)
+    }
+
+    /// `text` in `tool`'s input with the footer it draws while a turn runs.
+    fn busy_in(tool: Tool, text: &str) -> String {
+        match tool {
+            Tool::Agy => input(tool, text).replace("? for shortcuts", "esc to cancel"),
+            _ => format!("✻ Thinking… (3s · esc to interrupt)\n{}", input(tool, text)),
+        }
     }
 
     /// What a scripted pane has been sent, and when.
@@ -1169,6 +1180,7 @@ mod tests {
     fn record(tool: Tool, text: &str) -> String {
         match tool {
             Tool::Codex => codex_user(text),
+            Tool::Agy => agy_user(text),
             _ => claude_user(text),
         }
     }
@@ -1295,7 +1307,7 @@ mod tests {
         /// `keys` after the interrupt this path sends an idle `tool`.
         fn then(self, tool: Tool, keys: &[&str]) -> Vec<String> {
             let lead = match (self, tool) {
-                (Path::Submit, _) | (_, Tool::Claude) => None,
+                (Path::Submit, _) | (_, Tool::Claude | Tool::Agy) => None,
                 _ => Some(ESC),
             };
             lead.iter().chain(keys).map(|k| k.to_string()).collect()
@@ -1324,11 +1336,11 @@ mod tests {
 
     /// For every provider whose input can be read: the message after a
     /// space in one write, its own submit key once, a second after it, and
-    /// the harness's record of it confirms it. An idle Claude gets no
-    /// interrupt key; Codex gets one on every interrupting path.
+    /// the harness's record of it confirms it. An idle Claude or agy gets
+    /// no interrupt key; Codex gets one on every interrupting path.
     #[tokio::test(start_paused = true)]
     async fn every_path_types_once_submits_once_and_is_confirmed_by_the_record() {
-        for tool in [Tool::Claude, Tool::Codex] {
+        for tool in [Tool::Claude, Tool::Codex, Tool::Agy] {
             for path in PATHS {
                 let h = Harness::new(tool);
                 assert_eq!(
@@ -1351,35 +1363,37 @@ mod tests {
         }
     }
 
-    /// Claude gets Esc only while its turn runs: busy, Esc then the text;
-    /// idle, the text alone. A path that never interrupts sends no Esc
-    /// either way.
+    /// Claude and agy get Esc only while a turn runs: busy, Esc then the
+    /// text; idle, the text alone. A path that never interrupts sends no
+    /// Esc either way.
     #[tokio::test(start_paused = true)]
-    async fn claude_is_interrupted_only_while_its_turn_runs() {
-        for path in PATHS {
-            let h = Harness::new(Tool::Claude).screen(|s| {
-                let shown = s.pending().unwrap_or_default();
-                Some(match s.count(ESC) {
-                    0 => busy(&shown),
-                    _ => input(Tool::Claude, &shown),
-                })
-            });
-            assert_eq!(
-                path.send(&h, PAYLOAD).await,
-                Got::Delivered(Delivered::Whole),
-                "{path:?}"
-            );
-            let expected: &[&str] = match path {
-                Path::Submit => &[TEXT, ENTER],
-                Path::Wake | Path::Nudge => &[ESC, TEXT, ENTER],
-            };
-            assert_eq!(h.keys(), expected, "{path:?}");
-            let idle = Harness::new(Tool::Claude);
-            assert_eq!(
-                path.send(&idle, PAYLOAD).await,
-                Got::Delivered(Delivered::Whole)
-            );
-            assert_eq!(idle.keys(), [TEXT, ENTER], "{path:?}");
+    async fn claude_and_agy_are_interrupted_only_while_a_turn_runs() {
+        for tool in [Tool::Claude, Tool::Agy] {
+            for path in PATHS {
+                let h = Harness::new(tool).screen(move |s| {
+                    let shown = s.pending().unwrap_or_default();
+                    Some(match s.count(ESC) {
+                        0 => busy_in(tool, &shown),
+                        _ => input(tool, &shown),
+                    })
+                });
+                assert_eq!(
+                    path.send(&h, PAYLOAD).await,
+                    Got::Delivered(Delivered::Whole),
+                    "{tool:?} {path:?}"
+                );
+                let expected: &[&str] = match path {
+                    Path::Submit => &[TEXT, ENTER],
+                    Path::Wake | Path::Nudge => &[ESC, TEXT, ENTER],
+                };
+                assert_eq!(h.keys(), expected, "{tool:?} {path:?}");
+                let idle = Harness::new(tool);
+                assert_eq!(
+                    path.send(&idle, PAYLOAD).await,
+                    Got::Delivered(Delivered::Whole)
+                );
+                assert_eq!(idle.keys(), [TEXT, ENTER], "{tool:?} {path:?}");
+            }
         }
     }
 
@@ -1391,13 +1405,13 @@ mod tests {
         let spaced = format!(" {PAYLOAD}");
         let drafts = ["half a thought", PAYLOAD, &spaced, &PAYLOAD[1..], "x"];
         for draft in drafts {
-            for tool in [Tool::Claude, Tool::Codex] {
+            for tool in [Tool::Claude, Tool::Codex, Tool::Agy] {
                 for running in [false, true] {
                     for path in PATHS {
                         let draft = draft.to_string();
                         let h = Harness::new(tool).screen(move |_| {
-                            Some(match tool == Tool::Claude && running {
-                                true => busy(&draft),
+                            Some(match tool != Tool::Codex && running {
+                                true => busy_in(tool, &draft),
                                 false => input(tool, &draft),
                             })
                         });
@@ -1418,16 +1432,18 @@ mod tests {
     /// the outcome is an interrupt delivered, its message unconfirmed.
     #[tokio::test(start_paused = true)]
     async fn after_an_interrupt_only_an_empty_input_is_typed_into() {
-        for tool in [Tool::Claude, Tool::Codex] {
+        for tool in [Tool::Claude, Tool::Codex, Tool::Agy] {
             let afters = [
                 Some(input(tool, "a person's draft")),
                 None,
                 Some(match tool {
                     Tool::Claude => "❯ old\n╭ Allow? ╮".to_string(),
+                    Tool::Agy => "\u{1b}[94m>\u{1b}[m \n never ends".to_string(),
                     _ => "› \n never ends".to_string(),
                 }),
                 Some(match tool {
                     Tool::Claude => claude(&["! "]),
+                    Tool::Agy => agy(&["!"]),
                     _ => codex(&["› !git"]),
                 }),
             ];
@@ -1435,7 +1451,7 @@ mod tests {
                 for path in [Path::Wake, Path::Nudge] {
                     let shown = after.clone();
                     let h = Harness::new(tool).screen(move |s| match s.count(ESC) {
-                        0 if tool == Tool::Claude => Some(busy("")),
+                        0 if tool != Tool::Codex => Some(busy_in(tool, "")),
                         0 => Some(input(tool, "")),
                         _ => shown.clone(),
                     });
@@ -1502,7 +1518,7 @@ mod tests {
     /// outcome is indeterminate.
     #[tokio::test(start_paused = true)]
     async fn a_late_record_and_a_new_draft_get_no_second_key() {
-        for tool in [Tool::Claude, Tool::Codex] {
+        for tool in [Tool::Claude, Tool::Codex, Tool::Agy] {
             for (late, got) in [
                 (Duration::from_secs(4), Got::Delivered(Delivered::Whole)),
                 (Duration::from_secs(60), Got::Indeterminate),
@@ -1537,7 +1553,7 @@ mod tests {
     /// indeterminate and the key is not pressed again.
     #[tokio::test(start_paused = true)]
     async fn a_lost_submit_key_is_not_replayed() {
-        for tool in [Tool::Claude, Tool::Codex] {
+        for tool in [Tool::Claude, Tool::Codex, Tool::Agy] {
             for path in PATHS {
                 let h = Harness::new(tool)
                     .screen(move |s| {
@@ -1690,7 +1706,7 @@ mod tests {
     /// by its deadline, never sends its submit key, and claims nothing.
     #[tokio::test(start_paused = true)]
     async fn a_slow_terminal_never_gets_a_submit_key_past_the_deadline() {
-        for tool in [Tool::Claude, Tool::Codex] {
+        for tool in [Tool::Claude, Tool::Codex, Tool::Agy] {
             for path in PATHS {
                 let mut h = Harness::new(tool);
                 h.lag = Some(Duration::from_secs(4));
@@ -1921,13 +1937,20 @@ mod tests {
         assert_eq!(say.written.borrow()[0].last().unwrap(), expect);
     }
 
-    /// Claude and Codex: every path class is refused, writing nothing, on a
-    /// shell composer, an unreadable dump, a dump that never came, and for
-    /// Codex a `!` draft. Only the web bridge's `say` still types after a
-    /// person's draft.
+    /// Claude, Codex and agy: every path class is refused, writing nothing,
+    /// on a shell composer, an unreadable dump, a dump that never came, and
+    /// for Codex a `!` draft. Only the web bridge's `say` still types after
+    /// a person's draft.
     #[tokio::test(start_paused = true)]
-    async fn claude_and_codex_refuse_a_pane_not_read_as_ordinary() {
+    async fn readable_harnesses_refuse_a_pane_not_read_as_ordinary() {
         let refused = [
+            (Tool::Agy, Some(agy(&["! echo hi"]))),
+            (Tool::Agy, Some(agy(&["!"]))),
+            (
+                Tool::Agy,
+                Some("\u{1b}[94m>\u{1b}[m \n never ends".to_string()),
+            ),
+            (Tool::Agy, None),
             (Tool::Claude, Some(claude(&["! git push"]))),
             (Tool::Claude, Some(claude(&["! "]))),
             (Tool::Claude, Some("❯ old\n╭ Allow? ╮".to_string())),
@@ -1954,6 +1977,7 @@ mod tests {
         for (tool, screen) in [
             (Tool::Claude, claude(&["❯ half a thought"])),
             (Tool::Codex, codex(&["› half a thought"])),
+            (Tool::Agy, agy(&[">  half a thought"])),
         ] {
             let say = fake(Some(screen));
             say_on(&say, "7", tool, &Admitted::new("x")).await.unwrap();

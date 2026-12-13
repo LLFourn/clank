@@ -457,7 +457,7 @@ fn agy(v: &serde_json::Value, ended: bool) -> Option<Fact> {
 
 /// What a person typed, out of the `<USER_REQUEST>` agy wraps it in,
 /// ahead of the metadata it adds.
-fn agy_request(content: &str) -> String {
+pub(crate) fn agy_request(content: &str) -> String {
     content
         .strip_prefix("<USER_REQUEST>\n")
         .and_then(|rest| rest.split_once("\n</USER_REQUEST>"))
@@ -8253,6 +8253,7 @@ pub(crate) mod tests {
     fn the_production_selector_follows_the_candidate() {
         assert_eq!(transport_for(Tool::Claude), Ok(Transport::Typed));
         assert_eq!(transport_for(Tool::Codex), Ok(Transport::Typed));
+        assert_eq!(transport_for(Tool::Agy), Ok(Transport::Typed));
         assert_eq!(transport_for(Tool::OpenCode), Ok(Transport::Helper));
         assert_eq!(
             transport_for(Tool::Grok),
@@ -10974,8 +10975,9 @@ pub(crate) mod tests {
 
     /// An agent whose last turn ended at agy's continuation cap waits for a
     /// person, and says why; once its record moves past that turn the cap
-    /// says nothing. The recorded continuation after it stands in for the
-    /// person's next message, which is a newer turn too.
+    /// says nothing, and the agent is recovered like any other. The
+    /// recorded continuation after it stands in for the person's next
+    /// message, which is a newer turn too.
     #[test]
     fn an_agy_agent_past_the_continuation_cap_waits_for_you() {
         use crate::cli::agent_state::{Case, HandsOff};
@@ -11012,18 +11014,14 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
         );
         touched(&mut d, &record, now + 1);
-        assert_eq!(
-            case_of(dir.path()),
-            Some(Case::HandsOff(HandsOff::CannotResume(
-                crate::cli::resume::NO_CANDIDATE.into()
-            )))
-        );
+        assert_eq!(case_of(dir.path()), Some(Case::Recovering));
     }
 
-    /// A Stop that was not capped holds nothing for a person.
+    /// A Stop that was not capped holds nothing for a person: the agent is
+    /// recovered.
     #[test]
     fn an_uncapped_agy_stop_is_not_the_cap() {
-        use crate::cli::agent_state::{Case, HandsOff};
+        use crate::cli::agent_state::Case;
         let dir = tempfile::tempdir().unwrap();
         let uncapped = |record: &Path| {
             let mut stop = capped_at(record);
@@ -11031,11 +11029,6 @@ pub(crate) mod tests {
             stop
         };
         agy_agent(dir.path(), AGY_ESC_PARKED, 7, uncapped, 100);
-        assert_eq!(
-            case_of(dir.path()),
-            Some(Case::HandsOff(HandsOff::CannotResume(
-                crate::cli::resume::NO_CANDIDATE.into()
-            )))
-        );
+        assert_eq!(case_of(dir.path()), Some(Case::Recovering));
     }
 }

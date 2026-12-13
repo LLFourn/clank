@@ -27,16 +27,10 @@ pub(crate) enum Resume {
 /// How clank may resume a harness of `tool`, if at all.
 pub(crate) fn candidate(tool: Tool) -> Option<Resume> {
     match tool {
-        Tool::Claude | Tool::Codex => Some(Resume::TypedSubmit),
+        Tool::Claude | Tool::Codex | Tool::Agy => Some(Resume::TypedSubmit),
         Tool::OpenCode => Some(Resume::Plugin),
         // Typed input cancels a running Grok turn (D-grok:418).
         Tool::Grok => None,
-        // agy 1.5.25 queues a typed line and Enter behind a running turn,
-        // and behind a parked Stop hook, cancelling neither (observed
-        // 2026-12-07 in a scratch pty). clank reads agy's record but not its
-        // input line, which has a bash mode (`!`) no captured screen tells
-        // apart yet, so nothing typed is admitted (`pane_input::readable`).
-        Tool::Agy => None,
     }
 }
 
@@ -80,6 +74,23 @@ pub(crate) const EVIDENCE: &[Evidence] = &[
               was never written: Codex is resumed with Tab, never Enter. A person's draft \
               typed after clank's last look is submitted with the hint.",
     },
+    Evidence {
+        tool: Tool::Agy,
+        resume: Resume::TypedSubmit,
+        from: "1.5.30",
+        how: "agy 1.5.30 (its --version) in a 50-column pane of a throwaway detached zellij \
+              0.46.0 session, a scratch workspace and conversation, gemini-4-neon-low in Auto \
+              mode, observed 2026-12-13: with a 60-line answer turn running, `write-chars` of \
+              a leading space and a line, then a CR, showed the line under the turn as \
+              `▸ say PING-QUEUED (alt+m to send immediately)` with `Press up to edit queued \
+              messages`; the answer ran to its end and the line ran as the next turn. agy \
+              recorded the line's USER_INPUT only when the running turn ended (6.8s after the \
+              CR here, 12ms after the answer), so a line queued behind a turn longer than the \
+              attempt is unconfirmed, never sent again. Idle, the same keys were recorded \
+              0.07-0.25s after the CR. 2026-12-07, agy 1.5.25 in a scratch pty: the same, and \
+              behind a parked Stop hook. A person's draft typed after clank's last look is \
+              submitted with the hint.",
+    },
 ];
 
 /// Why a harness is not resumed.
@@ -89,22 +100,22 @@ pub(crate) const NO_CANDIDATE: &str = "this harness has no way to resume that ca
 mod tests {
     use super::*;
 
-    /// Claude and Codex are typed into, OpenCode is handed to its plugin,
-    /// and Grok is never resumed.
+    /// Claude, Codex and agy are typed into, OpenCode is handed to its
+    /// plugin, and Grok is never resumed.
     #[test]
     fn the_tool_decides_the_candidate() {
         assert_eq!(candidate(Tool::Claude), Some(Resume::TypedSubmit));
         assert_eq!(candidate(Tool::Codex), Some(Resume::TypedSubmit));
+        assert_eq!(candidate(Tool::Agy), Some(Resume::TypedSubmit));
         assert_eq!(candidate(Tool::OpenCode), Some(Resume::Plugin));
         assert_eq!(candidate(Tool::Grok), None);
-        assert_eq!(candidate(Tool::Agy), None);
     }
 
     /// Every typed candidate is explained by an observation, and the
     /// evidence names only what the candidates use.
     #[test]
     fn the_evidence_explains_each_typed_candidate() {
-        for tool in [Tool::Claude, Tool::Codex] {
+        for tool in [Tool::Claude, Tool::Codex, Tool::Agy] {
             assert!(EVIDENCE.iter().any(|e| e.tool == tool), "{tool:?}");
         }
         for e in EVIDENCE {
