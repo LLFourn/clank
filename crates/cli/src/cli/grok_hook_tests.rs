@@ -25,8 +25,11 @@ fn armed_wait(continuation: &str) -> super::super::WaitArgs {
 /// wait it arms is where auto-off is honoured: with auto off, whether off
 /// at the Stop or switched off before the wait starts, it neither waits
 /// automatically nor falls through to a manual wait that would deliver.
+/// Inside the session a bare wait is that wait whoever typed it, and a
+/// legacy `--automatic` changes nothing; outside it a wait is manual.
 #[test]
 fn an_armed_wait_under_auto_off_is_quiet_not_manual() {
+    use super::super::wait::{Route, route};
     let (_temp, repo, label, session, env) = fixture();
     handle(
         &input(&repo, &session, "session_start", json!([])),
@@ -44,25 +47,25 @@ fn an_armed_wait_under_auto_off_is_quiet_not_manual() {
         .as_str()
         .unwrap()
         .to_string();
-    let args = armed_wait(&reason);
-    assert!(args.automatic, "{reason}");
-    assert!(matches!(
-        super::super::wait::route(&args, &env).unwrap(),
-        super::super::wait::Route::Automatic(..)
-    ));
+    let armed = armed_wait(&reason);
+    let legacy = armed_wait("`clank wait --automatic`");
+    assert!(!armed.automatic, "{reason}");
+    for args in [&armed, &legacy] {
+        assert!(matches!(route(args, &env).unwrap(), Route::Automatic(..)));
+    }
     crate::agent_store::set_auto_mode(&repo, &label, AutoMode::Off).unwrap();
-    assert!(matches!(
-        super::super::wait::route(&args, &env).unwrap(),
-        super::super::wait::Route::Quiet
-    ));
-    let manual = armed_wait("`clank wait`");
-    assert!(
-        matches!(
-            super::super::wait::route(&manual, &env).unwrap(),
-            super::super::wait::Route::Manual
-        ),
-        "a wait the person asked for still runs"
-    );
+    for args in [&armed, &legacy] {
+        assert!(matches!(route(args, &env).unwrap(), Route::Quiet));
+    }
+    let outside = Stated::saying(&[]).at(&repo, &repo);
+    for args in [&armed, &legacy] {
+        assert!(matches!(route(args, &outside).unwrap(), Route::Manual));
+    }
+    let mut explicit = armed_wait("`clank wait --peek`");
+    assert!(matches!(route(&explicit, &env).unwrap(), Route::Manual));
+    explicit.peek = false;
+    explicit.die_with_owner = true;
+    assert!(matches!(route(&explicit, &env).unwrap(), Route::Manual));
 }
 
 #[test]
@@ -341,20 +344,18 @@ fn automatic_wait_accepts_same_repo_and_rejects_other_repo_or_stale_session() {
         peek: false,
         no_cache: false,
     };
-    assert!(
-        super::super::wait::automatic(&args, &env)
-            .unwrap()
-            .is_some()
-    );
+    let automatic = |args: &super::super::WaitArgs, env: &Stated| {
+        super::super::wait::route(args, env).map(|route| match route {
+            super::super::wait::Route::Automatic(repo, ..) => Some(repo),
+            _ => None,
+        })
+    };
+    assert!(automatic(&args, &env).unwrap().is_some());
     args.repo = Some(repo.join("."));
-    assert!(
-        super::super::wait::automatic(&args, &env)
-            .unwrap()
-            .is_some()
-    );
+    assert!(automatic(&args, &env).unwrap().is_some());
     let (_other, other, _, _, _) = fixture();
     args.repo = Some(other);
-    assert!(super::super::wait::automatic(&args, &env).is_err());
+    assert!(automatic(&args, &env).is_err());
     args.repo = None;
     let nested = repo.join("docs/deep");
     std::fs::create_dir_all(&nested).unwrap();
@@ -363,14 +364,13 @@ fn automatic_wait_accepts_same_repo_and_rejects_other_repo_or_stale_session() {
         ("GROK_SESSION_ID", session.as_str()),
     ])
     .at(&repo, &nested);
-    let found = super::super::wait::automatic(&args, &in_subdir).unwrap();
     assert_eq!(
-        found.map(|(r, ..)| r),
+        automatic(&args, &in_subdir).unwrap(),
         Some(repo.clone()),
         "from a subdirectory"
     );
     crate::agent_store::release_binding(&repo, &label, &session).unwrap();
-    assert!(super::super::wait::automatic(&args, &env).is_err());
+    assert!(automatic(&args, &env).is_err());
 }
 
 /// A native Grok session working in a subdirectory of its repo is that

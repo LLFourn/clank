@@ -140,7 +140,10 @@ pub async fn run(args: WaitArgs) -> anyhow::Result<()> {
         Route::Automatic(repo, author, binding) => {
             return run_automatic(args, &repo, &author, &binding).await;
         }
-        Route::Quiet => return Ok(()),
+        Route::Quiet => {
+            eprintln!("automatic wait skipped: Clank auto mode is off");
+            return Ok(());
+        }
         Route::Manual => {}
     }
     let json = args.json;
@@ -186,31 +189,20 @@ pub async fn run(args: WaitArgs) -> anyhow::Result<()> {
 #[derive(Debug)]
 pub(super) enum Route {
     Automatic(PathBuf, AgentLabel, WaitBinding),
-    /// An `--automatic` wait with no automatic session to wait for: auto
-    /// mode is off, or this is no session of a harness that hands off. Its
-    /// continuation was decided before auto changed, or by a hook that
-    /// could not ask.
+    /// A wait inside a hand-off session whose agent is not in auto mode:
+    /// the session's wait is its automatic one, so with auto off there is
+    /// none to run, whoever asked for it.
     Quiet,
     Manual,
 }
 
+/// A wait that finds a hand-off harness session in its environment is
+/// that session's automatic wait and nothing else; without one it is a
+/// manual wait. The launch cwd fixes the repository; `--repo` can restate
+/// it but cannot move this automatic waiter elsewhere.
 pub(super) fn route(args: &WaitArgs, env: &dyn crate::agent_env::Ambient) -> anyhow::Result<Route> {
-    Ok(match automatic(args, env)? {
-        Some((repo, author, binding)) => Route::Automatic(repo, author, binding),
-        None if args.automatic => Route::Quiet,
-        None => Route::Manual,
-    })
-}
-
-/// Native session identity of a harness whose Stop hands off is enough.
-/// The launch cwd fixes the repository; `--repo` can restate it but cannot
-/// move this automatic waiter elsewhere.
-pub(super) fn automatic(
-    args: &WaitArgs,
-    env: &dyn crate::agent_env::Ambient,
-) -> anyhow::Result<Option<(PathBuf, AgentLabel, WaitBinding)>> {
     if args.peek || args.r#for.is_some() || args.die_with_owner {
-        return Ok(None);
+        return Ok(Route::Manual);
     }
     let Some((tool, raw)) = crate::agent_env::SESSION_VARS
         .iter()
@@ -221,7 +213,7 @@ pub(super) fn automatic(
                 .map(|raw| (*tool, raw))
         })
     else {
-        return Ok(None);
+        return Ok(Route::Manual);
     };
     let session = clank_core::SessionId::parse(&raw)?;
     let cwd = env
@@ -233,7 +225,7 @@ pub(super) fn automatic(
     if crate::cli::team::resolve_effective_auto_mode(cfg.as_ref(), env.home().as_deref())?
         == clank_core::AutoMode::Off
     {
-        return Ok(None);
+        return Ok(Route::Quiet);
     }
     let repo = match args.repo.as_deref() {
         Some(path) => resolve_repo(Some(path))?,
@@ -254,7 +246,7 @@ pub(super) fn automatic(
         WaitPolicy::Automatic { home: env.home() },
     );
     binding.ensure_current(&repo, &author)?;
-    Ok(Some((repo, author, binding)))
+    Ok(Route::Automatic(repo, author, binding))
 }
 
 async fn run_automatic(
@@ -265,7 +257,7 @@ async fn run_automatic(
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
         args.events.is_empty(),
-        "an automatic wait uses monitor-hosted sources; configure wait_events or use auto off for invocation-only --event sources"
+        "an automatic wait uses monitor-hosted sources; configure wait_events, or run a wait with invocation-only --event sources outside the session"
     );
     let (items, cwd) = monitored(
         repo,

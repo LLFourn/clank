@@ -190,7 +190,7 @@ const WORK_LOOP_AGY: WorkLoop = WorkLoop {
     arrival: "\
 - **Keep one background wait, armed when clank asks.** When you end a
   turn with no wait running, clank's Stop hook continues you once with
-  the request to arm it: run `clank wait --automatic` as one background
+  the request to arm it: run `clank wait` as one background
   `run_command` with `BypassSandbox: true` and `WaitMsBeforeAsync: 500`,
   and no `NotificationTimeoutSeconds`, then end your turn. Inside agy's
   sandbox it cannot reach clank's monitor. Its exit wakes you with the
