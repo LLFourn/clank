@@ -225,6 +225,39 @@ impl Adapter {
         }
     }
 
+    /// Whether this harness's Stop hands off to a background `clank wait`
+    /// the agent runs itself, rather than holding a wait in the hook.
+    pub fn hands_off(&self) -> bool {
+        self.behaviour.stop == Stop::Handoff
+    }
+
+    /// What asks the agent to arm its background `clank wait`, in this
+    /// harness's own tool words: `None` where the Stop does not hand off.
+    pub fn arm_wait(&self) -> Option<&'static str> {
+        match self.protocol {
+            Protocol::GrokNative => Some(grok::ARM_WAIT),
+            Protocol::AgyNative => Some(agy::ARM_WAIT),
+            Protocol::Common => None,
+        }
+    }
+
+    /// Whether a background command's exit that wakes the idle agent starts
+    /// a turn whose Stop the harness does not mark as continued (agy 1.5.30,
+    /// observed): that mark then cannot tell a failed wait's own wake from
+    /// a new turn.
+    pub fn wakes_read_as_fresh(&self) -> bool {
+        matches!(self.protocol, Protocol::AgyNative)
+    }
+
+    /// The longest a background wait's output may be and still reach the
+    /// agent's wake whole: `None` where no limit is known.
+    pub fn wake_output_limit(&self) -> Option<usize> {
+        match self.protocol {
+            Protocol::AgyNative => Some(agy::WAKE_OUTPUT_LIMIT),
+            Protocol::Common | Protocol::GrokNative => None,
+        }
+    }
+
     /// A SessionStart's answer adding `context` to the session.
     pub fn session_start_answer(&self, context: &str) -> String {
         match self.protocol {
@@ -481,7 +514,6 @@ mod tests {
     fn a_deadline_means_what_the_harness_s_stop_makes_it() {
         assert_eq!(of(Tool::Claude).deadline_verdict(), DeadlineVerdict::ReArm);
         assert_eq!(of(Tool::Codex).deadline_verdict(), DeadlineVerdict::ReArm);
-        assert_eq!(of(Tool::Agy).deadline_verdict(), DeadlineVerdict::ReArm);
         assert_eq!(
             of(Tool::OpenCode).deadline_verdict(),
             DeadlineVerdict::RenewWait
@@ -492,6 +524,27 @@ mod tests {
                 "hook: Grok native handoffs do not use the in-hook wait route".into()
             )
         );
+        assert_eq!(
+            of(Tool::Agy).deadline_verdict(),
+            DeadlineVerdict::Failed(
+                "hook: agy (Antigravity CLI) native handoffs do not use the in-hook wait route"
+                    .into()
+            )
+        );
+    }
+
+    /// Exactly the harnesses whose Stop hands off say how the agent arms
+    /// its wait.
+    #[test]
+    fn a_harness_that_hands_off_says_how_its_wait_is_armed() {
+        for adapter in all() {
+            assert_eq!(
+                adapter.arm_wait().is_some(),
+                adapter.hands_off(),
+                "{}",
+                adapter.name
+            );
+        }
     }
 
     #[test]

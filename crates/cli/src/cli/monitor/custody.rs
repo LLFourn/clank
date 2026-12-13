@@ -1018,6 +1018,10 @@ mod recovery_tests;
 mod grok_tests;
 
 #[cfg(test)]
+#[path = "agy_tests.rs"]
+mod agy_tests;
+
+#[cfg(test)]
 #[path = "turn_tests.rs"]
 mod turn_tests;
 

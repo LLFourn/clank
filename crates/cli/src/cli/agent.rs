@@ -1459,8 +1459,9 @@ struct ComposedLaunch {
 ///   orchestrator reacts to the turn ending: claude/codex via their
 ///   stop hook, opencode via the clank plugin's settled-execution
 ///   handler — opencode-agent-tool M1; a wait instruction here
-///   would double-trigger). Grok uses a native background handoff and gets
-///   [`DEFAULT_AUTO_PROMPT_GROK`] instead.
+///   would double-trigger). Grok and agy use a native background handoff
+///   and get [`DEFAULT_AUTO_PROMPT_GROK`] and [`DEFAULT_AUTO_PROMPT_AGY`]
+///   instead.
 /// - Does NOT expose orchestration internals (no "stop hook",
 ///   no "work loop") — agent only learns contextual location.
 ///
@@ -1475,6 +1476,13 @@ pub(super) const DEFAULT_AUTO_PROMPT_GROK: &str = "Session resumed. End your tur
     native Clank Stop guard can check whether your wait is registered. If it requests arming, run \
     `clank wait` with run_terminal_command and block_until_ms: 0. Keep exactly one \
     background wait; cancel an existing task before replacing it.";
+
+/// agy runs no SessionStart on a resumed conversation, so the launch's own
+/// turn reaches the Stop hook that asks for the wait; arming before it
+/// could race the wait's registration into a second one.
+pub(super) const DEFAULT_AUTO_PROMPT_AGY: &str = "Session resumed. End your turn now, without \
+    running anything: clank's Stop hook asks you to arm your background `clank wait` when you \
+    have none, and says how.";
 
 /// Resolve the initial prompt for an agent-start invocation.
 ///
@@ -1505,7 +1513,8 @@ pub(super) fn resolve_initial_prompt(
         // Background completion, rather than Stop, carries delivered work.
         return Some(match tool {
             Tool::Grok => DEFAULT_AUTO_PROMPT_GROK.to_string(),
-            Tool::Claude | Tool::Codex | Tool::Agy => DEFAULT_AUTO_PROMPT.to_string(),
+            Tool::Agy => DEFAULT_AUTO_PROMPT_AGY.to_string(),
+            Tool::Claude | Tool::Codex => DEFAULT_AUTO_PROMPT.to_string(),
             // The plugin arms OpenCode's wait when its session is created
             // or first seen idle; an acknowledgement would only spend a
             // model turn.
@@ -5029,6 +5038,18 @@ mod tests {
         assert!(!out.contains("background: true"));
     }
 
+    /// A fresh or resumed agy launch arms through its first Stop: agy runs
+    /// no SessionStart on a resumed conversation, so this turn is the one
+    /// that reaches the Stop hook.
+    #[test]
+    fn resolve_initial_prompt_agy_default_reaches_the_stop_that_arms() {
+        let out = resolve_initial_prompt(None, AutoMode::On, Tool::Agy).unwrap();
+        assert_eq!(out, DEFAULT_AUTO_PROMPT_AGY);
+        assert!(out.contains("End your turn"));
+        assert!(out.contains("clank wait"));
+        assert_eq!(resolve_initial_prompt(None, AutoMode::Off, Tool::Agy), None);
+    }
+
     #[test]
     fn resolve_initial_prompt_returns_none_when_auto_off_and_declaration_unset() {
         for tool in [Tool::Claude, Tool::Codex, Tool::Grok] {
@@ -5898,7 +5919,9 @@ mod tests {
         );
     }
 
-    /// A bound agy agent resumes its own conversation by id.
+    /// A bound agy agent resumes its own conversation by id, with the turn
+    /// whose Stop asks it to arm its wait: a resumed conversation runs no
+    /// SessionStart.
     #[test]
     fn a_bound_agy_agent_resumes_its_conversation() {
         let session = Session {
@@ -5923,7 +5946,7 @@ mod tests {
                 "--settings",
                 r#"{"trustedWorkspaces":["/repo"]}"#,
                 "-i",
-                "repo · sky — Session resumed."
+                &format!("repo · sky — {DEFAULT_AUTO_PROMPT_AGY}"),
             ]
         );
     }

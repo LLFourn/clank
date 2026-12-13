@@ -282,33 +282,162 @@ fn received_then(s: &SessionId, item: &[OwedItem], attend: Event) -> SessionStat
     st
 }
 
+/// agy's native Stop, placed in its record as its hook reads it.
+fn agy_stop(wait_registered: bool, continued: bool, capped: bool) -> Event {
+    Event::NativeTurnEnd(Handoff {
+        tool: Tool::Agy,
+        session: session(),
+        wait_registered,
+        continued,
+        tasks: TaskSnapshot::Unavailable,
+        hook_started: later(),
+        place: Some(TurnPlace {
+            turn: Some("4".into()),
+            ..TurnPlace::default()
+        }),
+        capped,
+    })
+}
+
 /// A Stop agy would drop a continuation of is kept as the turn's end,
-/// saying so, and answered at once: owed work is not spent on it, and
-/// nothing parks, owed or not.
+/// saying so, and answered at once with nothing: owed work is not spent on
+/// it and no wait is asked for, owed or not.
 #[test]
 fn a_capped_turn_end_is_recorded_and_never_delivered_on() {
     let s = session();
     let a = owed("event:a", "read:a");
     for owed in [&a[..], &[]] {
         let mut st = SessionState::new(s.clone());
-        let capped = TurnEndReport {
-            capped: true,
-            ..report(Tool::Agy)
-        };
         assert_eq!(
-            verdict(st.step(Event::TurnEnd(capped), &facts(T0, &s, owed))),
+            verdict(st.step(agy_stop(false, true, true), &facts(T0, &s, owed))),
             Verdict::Silent(SilentWhy::ContinuationCapped),
             "{owed:?}"
         );
         assert!(st.stopped.as_ref().is_some_and(|s| s.capped), "{owed:?}");
         assert_eq!(st.outstanding, None, "{owed:?}");
+        assert_eq!(st.wait_asked, None, "{owed:?}");
     }
     let mut st = SessionState::new(s.clone());
-    assert!(matches!(
-        verdict(st.step(Event::TurnEnd(report(Tool::Agy)), &facts(T0, &s, &a))),
-        Verdict::Deliver { .. }
-    ));
-    assert!(st.stopped.as_ref().is_some_and(|s| !s.capped));
+    assert_eq!(
+        verdict(st.step(agy_stop(true, false, false), &facts(T0, &s, &a))),
+        Verdict::Silent(SilentWhy::WaitArmed)
+    );
+    assert!(
+        st.stopped
+            .as_ref()
+            .is_some_and(|s| !s.capped && s.turn.as_deref() == Some("4"))
+    );
+}
+
+/// An agy wait asked for and never registered is not asked for again at
+/// the Stop its own exit's wake ends, which agy does not mark continued: a
+/// wait that cannot reach the monitor would otherwise be asked for after
+/// every wake its failure gives. A registration answers the ask, so a wait
+/// that delivered and exited is asked for again; so is one after the Stop
+/// that answered a failed ask.
+#[test]
+fn an_agy_wait_that_never_registers_is_asked_for_once() {
+    let s = session();
+    let mut st = SessionState::new(s.clone());
+    let ask = Verdict::Notify(vec![Notice::ArmWait]);
+    assert_eq!(
+        verdict(st.step(agy_stop(false, false, false), &facts(T0, &s, &[]))),
+        ask
+    );
+    assert_eq!(
+        verdict(st.step(agy_stop(false, true, false), &facts(T0, &s, &[]))),
+        Verdict::Silent(SilentWhy::WaitArmed),
+        "the asked turn's own continuation: its wait may be registering"
+    );
+    assert_eq!(
+        verdict(st.step(agy_stop(false, false, false), &facts(T0, &s, &[]))),
+        Verdict::Silent(SilentWhy::WaitNeverRegistered),
+        "the failed wait's own wake"
+    );
+    assert_eq!(
+        verdict(st.step(agy_stop(false, false, false), &facts(T0, &s, &[]))),
+        ask,
+        "a later Stop asks again"
+    );
+    st.watched();
+    assert_eq!(st.wait_asked, None);
+    assert_eq!(
+        verdict(st.step(agy_stop(false, false, false), &facts(T0, &s, &[]))),
+        ask,
+        "a wait that registered, delivered and exited is asked for again"
+    );
+}
+
+/// A wait that registers, delivers work already owed and exits within the
+/// very execution that asked for it leaves the continuation's Stop with
+/// no waiter: that Stop asks again rather than leave the agent deaf. A
+/// continuation whose wait has not registered yet still waits for it.
+#[test]
+fn an_agy_wait_that_delivers_within_its_asking_turn_is_asked_for_again() {
+    let s = session();
+    let mut st = SessionState::new(s.clone());
+    let ask = Verdict::Notify(vec![Notice::ArmWait]);
+    assert_eq!(
+        verdict(st.step(agy_stop(false, false, false), &facts(T0, &s, &[]))),
+        ask
+    );
+    st.watched();
+    assert_eq!(
+        verdict(st.step(agy_stop(false, true, false), &facts(T0, &s, &[]))),
+        ask,
+        "the asked wait registered and exited within the continuation"
+    );
+    assert_eq!(
+        verdict(st.step(agy_stop(false, true, false), &facts(T0, &s, &[]))),
+        Verdict::Silent(SilentWhy::WaitArmed),
+        "that ask's own wait may still be registering"
+    );
+    assert_eq!(
+        verdict(st.step(agy_stop(false, true, true), &facts(T0, &s, &[]))),
+        Verdict::Silent(SilentWhy::ContinuationCapped),
+        "the cap still bounds the execution"
+    );
+}
+
+/// More than ten work items in a row, each delivered by the wait's exit:
+/// every wake is a fresh agy execution, so its Stop is no continuation,
+/// asks for the next wait once, and that ask's continuation is the only
+/// continuation the execution spends. The cap is never reached.
+#[test]
+fn an_agy_agent_is_woken_for_work_more_than_ten_times_without_the_cap() {
+    let s = session();
+    let mut st = SessionState::new(s.clone());
+    for wake in 0..=crate::harness::agy::MAX_CONTINUATIONS + 2 {
+        assert_eq!(
+            verdict(st.step(agy_stop(false, false, false), &facts(T0, &s, &[]))),
+            Verdict::Notify(vec![Notice::ArmWait]),
+            "wake {wake}"
+        );
+        assert_eq!(
+            verdict(st.step(agy_stop(false, true, false), &facts(T0, &s, &[]))),
+            Verdict::Silent(SilentWhy::WaitArmed),
+            "wake {wake}"
+        );
+        st.watched();
+    }
+}
+
+/// Grok's continuation flag is the only evidence of an asked turn it has:
+/// a Stop that is no continuation asks again, as it always has.
+#[test]
+fn a_grok_stop_that_is_no_continuation_asks_again() {
+    let s = session();
+    let mut st = SessionState::new(s.clone());
+    for _ in 0..3 {
+        assert_eq!(
+            verdict(st.step(
+                native(&s, false, TaskSnapshot::Unavailable),
+                &facts(T0, &s, &[])
+            )),
+            Verdict::Notify(vec![Notice::ArmWait])
+        );
+        assert_eq!(st.wait_asked, None);
+    }
 }
 
 /// A turn end with nothing attended is the plain owed-work decision for
@@ -945,17 +1074,67 @@ fn a_codex_run_ending_wakes_its_parked_agent_once() {
     assert_eq!(again, Verdict::Park, "told once");
 }
 
-/// agy holds a background command's end until its parked Stop answers
-/// (1.5.25, observed), so a run ending under the park is clank's to tell.
+/// agy tells its idle agent itself when a background command ends (1.5.30,
+/// recorded): a `clank run` started as a background run_command exits, agy
+/// writes the task's end as a SYSTEM_MESSAGE naming it, the model runs on
+/// it, and that turn's Stop is a fresh execution. So clank retires the run
+/// holding no notice that would wake the agent a second time, and the
+/// handoff Stop of agy's wake carries none.
 #[test]
 fn an_agy_run_ending_wakes_its_parked_agent() {
+    let steps: Vec<serde_json::Value> =
+        crate::harness::fixtures::recorded("agy", "transcript_background_wake.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+    let content = |step: &serde_json::Value| step["content"].as_str().unwrap_or("").to_string();
+    let (started, task) = steps
+        .iter()
+        .enumerate()
+        .find_map(|(at, step)| {
+            let text = content(step);
+            (step["status"] == "RUNNING" && text.contains("Task Description: clank run")).then(
+                || {
+                    let id = text
+                        .split("task id: ")
+                        .nth(1)
+                        .and_then(|rest| rest.lines().next())
+                        .unwrap()
+                        .to_string();
+                    (at, id)
+                },
+            )
+        })
+        .expect("a background `clank run` was recorded");
+    let woke = steps
+        .iter()
+        .position(|step| {
+            step["type"] == "SYSTEM_MESSAGE"
+                && content(step).contains(&format!("Task id \"{task}\" finished"))
+        })
+        .expect("agy told the model the run ended");
+    assert!(woke > started + 1, "the turn that started it ended first");
+    assert_eq!(steps[started + 1]["type"], "PLANNER_RESPONSE");
+    assert_eq!(
+        steps[woke + 1]["source"],
+        "MODEL",
+        "the model ran on agy's wake"
+    );
+    let wake_stop: serde_json::Value = serde_json::from_str(&crate::harness::fixtures::recorded(
+        "agy",
+        "stop_after_background_wake.json",
+    ))
+    .unwrap();
+    assert_eq!(wake_stop["executionNum"], 0);
+
     let s = session();
     let mut st = SessionState::new(s.clone());
     st.step(run("test run", 7001), &facts(T0, &s, &[]));
-    assert_eq!(verdict(st.step(stop(), &facts(T0, &s, &[]))), Verdict::Park);
     assert!(st.end_gone_runs(&DEAD, Tool::Agy));
-    let v = verdict(st.step(parked(), &facts(T0 + MINUTE, &s, &[])));
-    assert_eq!(run_ended(&v), ["test run"], "{v:?}");
+    assert!(st.feedback.is_empty(), "agy's own wake tells the agent");
+    let v = verdict(st.step(agy_stop(true, false, false), &facts(T0 + MINUTE, &s, &[])));
+    assert_eq!(v, Verdict::Silent(SilentWhy::WaitArmed));
+    assert!(run_ended(&v).is_empty(), "{v:?}");
 }
 
 /// A run that goes while the agent is working, or before its Stop
@@ -1633,21 +1812,24 @@ fn quieted_work_is_neither_presented_nor_counted() {
 fn a_native_handoff_asks_for_one_wait_through_the_drive_gate() {
     let s = session();
     let handoff = |wait_registered, continued| Handoff {
+        tool: Tool::Grok,
         session: s.clone(),
         wait_registered,
         continued,
         tasks: TaskSnapshot::Unavailable,
         hook_started: None,
+        place: None,
+        capped: false,
     };
     let on = facts(T0, &s, &[]);
     assert_eq!(
-        handoff_verdict(&handoff(false, false), &on),
+        handoff_verdict(&handoff(false, false), false, &on),
         Verdict::Notify(vec![Notice::ArmWait]),
         "no registered waiter: arm one"
     );
     for (registered, continued) in [(true, false), (false, true), (true, true)] {
         assert_eq!(
-            handoff_verdict(&handoff(registered, continued), &on),
+            handoff_verdict(&handoff(registered, continued), false, &on),
             Verdict::Silent(SilentWhy::WaitArmed),
             "registered {registered}, continued {continued}"
         );
@@ -1657,7 +1839,7 @@ fn a_native_handoff_asks_for_one_wait_through_the_drive_gate() {
         ..facts(T0, &s, &[])
     };
     assert_eq!(
-        handoff_verdict(&handoff(false, false), &off),
+        handoff_verdict(&handoff(false, false), false, &off),
         Verdict::Silent(SilentWhy::AutoOff)
     );
     let unroled = Facts {
@@ -1665,12 +1847,12 @@ fn a_native_handoff_asks_for_one_wait_through_the_drive_gate() {
         ..facts(T0, &s, &[])
     };
     assert_eq!(
-        handoff_verdict(&handoff(false, false), &unroled),
+        handoff_verdict(&handoff(false, false), false, &unroled),
         Verdict::Failed("not on the roster".into())
     );
     let other = other_session();
     assert_eq!(
-        handoff_verdict(&handoff(false, false), &facts(T0, &other, &[])),
+        handoff_verdict(&handoff(false, false), false, &facts(T0, &other, &[])),
         Verdict::Silent(SilentWhy::StaleBinding)
     );
 }
@@ -2441,11 +2623,14 @@ fn grok_listing(tasks: serde_json::Value) -> TaskSnapshot {
 
 fn native(s: &SessionId, wait_registered: bool, tasks: TaskSnapshot) -> Event {
     Event::NativeTurnEnd(Handoff {
+        tool: Tool::Grok,
         session: s.clone(),
         wait_registered,
         continued: false,
         tasks,
         hook_started: later(),
+        place: None,
+        capped: false,
     })
 }
 

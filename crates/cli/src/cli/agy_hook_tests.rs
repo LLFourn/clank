@@ -42,3 +42,97 @@ fn an_unreadable_payload_is_a_diagnostic() {
     assert!(route("not json").is_err());
     assert!(route(r#"{"hookEventName":"Stop"}"#).is_err());
 }
+
+/// A bare `clank wait` agy runs in a `run_command` of a bound conversation
+/// under auto mode is that conversation's automatic wait: its session is
+/// the one agy exports, and its delivery is recorded for it. Under auto
+/// off, or as a hook's own child, it is no automatic wait.
+#[test]
+fn a_bare_wait_in_an_agy_conversation_is_its_automatic_wait() {
+    use crate::agent_env::Stated;
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().canonicalize().unwrap();
+    crate::test_git::init(&repo);
+    let label = AgentLabel::parse("sky").unwrap();
+    crate::cli::agent::add_repo_roster_agent(
+        &repo,
+        &label,
+        crate::cli::teams_config::AgentDescription {
+            tool: Tool::Agy,
+            launch: None,
+            initial_prompt: None,
+        },
+        crate::cli::teams_config::RosterRole::Master,
+    )
+    .unwrap();
+    crate::agent_store::set_auto_mode(&repo, &label, clank_core::AutoMode::On).unwrap();
+    let session = clank_core::SessionId::parse("795158a8-a08a-4892-8567-a20f154479c0").unwrap();
+    crate::agent_store::bind_session_to_agent(&repo, &label, Tool::Agy, &session).unwrap();
+    let env = Stated::saying(&[(agy::SESSION_ENV, session.as_str())]).at(&repo, &repo);
+    let mut args = super::super::WaitArgs {
+        repo: None,
+        author: None,
+        die_with_owner: false,
+        deliver_to_session: None,
+        turn_end: false,
+        automatic: true,
+        json: false,
+        events: vec![],
+        r#for: None,
+        peek: false,
+        no_cache: false,
+    };
+    let (found, author, binding) = super::super::wait::automatic(&args, &env)
+        .unwrap()
+        .expect("automatic");
+    assert_eq!((found, author), (repo.clone(), label.clone()));
+    assert_eq!(
+        binding.holder().map(|h| (h.tool, h.session)),
+        Some((Tool::Agy, session.as_str().to_string()))
+    );
+    args.die_with_owner = true;
+    assert!(
+        super::super::wait::automatic(&args, &env)
+            .unwrap()
+            .is_none()
+    );
+    args.die_with_owner = false;
+    crate::agent_store::set_auto_mode(&repo, &label, clank_core::AutoMode::Off).unwrap();
+    assert!(
+        super::super::wait::automatic(&args, &env)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        super::super::wait::route(&args, &env).unwrap(),
+        super::super::wait::Route::Quiet
+    ));
+}
+
+/// agy's wire: a request for the wait or a check-in continues the Stop
+/// with its text, an unanswered handoff asks for the wait in agy's words,
+/// silence writes nothing, and a diagnostic goes to stderr.
+#[test]
+fn the_wire_frames_what_the_monitor_said_for_agy() {
+    use super::super::turn_wire::{Frame, WireVerdict};
+    let wire = |frame: &Frame| super::super::handoff_hook::wire(Tool::Agy, frame);
+    assert_eq!(
+        wire(&Frame::text(WireVerdict::Notify, "arm".into())),
+        (Some(agy::decision("arm")), None)
+    );
+    assert_eq!(
+        wire(&Frame::bare(WireVerdict::Unanswered { why: "late".into() })),
+        (Some(agy::decision(agy::ARM_WAIT)), None)
+    );
+    assert_eq!(
+        wire(&Frame::bare(WireVerdict::Silent {
+            why: clank_core::SilentReason::WaitNeverRegistered
+        })),
+        (None, None)
+    );
+    let (out, err) = wire(&Frame::bare(WireVerdict::Diagnostic {
+        message: "no roster".into(),
+    }));
+    assert_eq!(out, None);
+    assert!(err.is_some_and(|e| e.contains("no roster")));
+}

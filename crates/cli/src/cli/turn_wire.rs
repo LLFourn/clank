@@ -2,7 +2,9 @@
 //! child carries in its hello, the verdicts the monitor answers with, and
 //! the one delivery result the child forwards on the same connection.
 
-use clank_core::turn_policy::{ChildReport, Ms, PresentationId, TaskSnapshot, TurnEndReport};
+use clank_core::turn_policy::{
+    ChildReport, Ms, PresentationId, TaskSnapshot, TurnEndReport, TurnPlace,
+};
 use clank_core::{HookOutcome, SessionId, SilentReason, Tool};
 
 /// The `deadline` a report names when its hook has none: a Claude or Codex
@@ -34,21 +36,33 @@ pub(crate) enum Report {
         session: SessionId,
         deadline: Ms,
     },
-    /// Grok's native Stop, answered at once and never parked. Whether its
-    /// background wait is running is the monitor's own registration, not
-    /// anything the hook saw.
+    /// The native Stop of a harness whose Stop hands off, answered at once
+    /// and never parked. Whether its background wait is running is the
+    /// monitor's own registration, not anything the hook saw.
     Handoff {
+        /// A hook from before other harnesses handed off sends none: it
+        /// was Grok's.
+        #[serde(default = "grok")]
+        tool: Tool,
         session: SessionId,
-        /// Grok's raw stopHookActive flag. The monitor distinguishes a
-        /// wait-arm continuation from a legacy outage continuation.
+        /// Whether a Stop hook already continued this turn, as the harness
+        /// says. The monitor distinguishes a wait-arm continuation from a
+        /// legacy outage continuation.
         continued: bool,
-        /// Grok's `backgroundTasks`, read only for declarations.
+        /// The harness's listing, read only for declarations.
         #[serde(default)]
         tasks: TaskSnapshot,
         /// When the hook started, by its own clock.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hook_started: Option<Ms>,
         deadline: Ms,
+        /// Where the Stop sits in the agent's record, where the adapter can
+        /// place it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<TurnPlace>,
+        /// The harness drops a continuation of this Stop.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        capped: bool,
     },
     /// Claude's SubagentStop or SubagentStart: evidence about what the
     /// agent declared, recorded and acknowledged at once. It is no Stop
@@ -66,7 +80,7 @@ impl Report {
         match self {
             Report::TurnEnd { stop, .. } | Report::Compacted { stop, .. } => stop.tool,
             Report::SessionStart { tool, .. } | Report::Child { tool, .. } => *tool,
-            Report::Handoff { .. } => Tool::Grok,
+            Report::Handoff { tool, .. } => *tool,
         }
     }
 
@@ -111,6 +125,10 @@ impl Report {
     pub(crate) fn reaches_agent(&self) -> bool {
         !matches!(self, Report::Child { .. })
     }
+}
+
+fn grok() -> Tool {
+    Tool::Grok
 }
 
 /// What the hook is told to do, already reduced to what its wire can say.

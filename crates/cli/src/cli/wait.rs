@@ -41,7 +41,7 @@ enum WaitPolicy {
     Manual,
     // Check effective auto-mode on existing monitor notes/local beats too,
     // including manual/global edits. Manual waits never inherit this policy.
-    AutomaticGrok { home: Option<std::path::PathBuf> },
+    Automatic { home: Option<std::path::PathBuf> },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -54,12 +54,10 @@ pub(crate) struct WaitNoWork;
 
 #[cfg(test)]
 impl WaitBinding {
-    /// The binding a bare `clank wait` takes in automatic Grok `session`.
-    pub(crate) fn automatic_grok(session: clank_core::SessionId) -> Self {
-        WaitBinding(
-            Some((clank_core::Tool::Grok, session)),
-            WaitPolicy::AutomaticGrok { home: None },
-        )
+    /// The binding a bare `clank wait` takes in automatic `session` of
+    /// `tool`, a harness whose Stop hands off.
+    pub(crate) fn automatic(tool: clank_core::Tool, session: clank_core::SessionId) -> Self {
+        WaitBinding(Some((tool, session)), WaitPolicy::Automatic { home: None })
     }
 }
 
@@ -102,14 +100,14 @@ impl WaitBinding {
         // Auto policy shares the binding check's read. No second config read
         // is added to the existing idle monitor notes/local beats.
         let loaded = crate::agent_store::load_agent_config(repo, author);
-        if let WaitPolicy::AutomaticGrok { home } = &self.1 {
+        if let WaitPolicy::Automatic { home } = &self.1 {
             let cfg = loaded
                 .as_ref()
                 .map_err(|error| anyhow::anyhow!("{error:#}"))?;
             anyhow::ensure!(
                 crate::cli::team::resolve_effective_auto_mode(cfg.as_ref(), home.as_deref())?
                     == clank_core::AutoMode::On,
-                "automatic Grok wait cancelled: Clank auto mode is off"
+                "automatic wait cancelled: Clank auto mode is off"
             );
         }
         let Some((tool, session)) = &self.0 else {
@@ -140,7 +138,7 @@ pub async fn run(args: WaitArgs) -> anyhow::Result<()> {
     }
     match route(&args, &crate::agent_env::Process)? {
         Route::Automatic(repo, author, binding) => {
-            return run_automatic_grok(args, &repo, &author, &binding).await;
+            return run_automatic(args, &repo, &author, &binding).await;
         }
         Route::Quiet => return Ok(()),
         Route::Manual => {}
@@ -189,45 +187,48 @@ pub async fn run(args: WaitArgs) -> anyhow::Result<()> {
 pub(super) enum Route {
     Automatic(PathBuf, AgentLabel, WaitBinding),
     /// An `--automatic` wait with no automatic session to wait for: auto
-    /// mode is off, or this is no Grok session. Its continuation was
-    /// decided before auto changed, or by a hook that could not ask.
+    /// mode is off, or this is no session of a harness that hands off. Its
+    /// continuation was decided before auto changed, or by a hook that
+    /// could not ask.
     Quiet,
     Manual,
 }
 
 pub(super) fn route(args: &WaitArgs, env: &dyn crate::agent_env::Ambient) -> anyhow::Result<Route> {
-    Ok(match automatic_grok(args, env)? {
+    Ok(match automatic(args, env)? {
         Some((repo, author, binding)) => Route::Automatic(repo, author, binding),
         None if args.automatic => Route::Quiet,
         None => Route::Manual,
     })
 }
 
-/// Native session identity is enough. The launch cwd fixes the repository;
-/// `--repo` can restate it but cannot move this automatic waiter elsewhere.
-pub(super) fn automatic_grok(
+/// Native session identity of a harness whose Stop hands off is enough.
+/// The launch cwd fixes the repository; `--repo` can restate it but cannot
+/// move this automatic waiter elsewhere.
+pub(super) fn automatic(
     args: &WaitArgs,
     env: &dyn crate::agent_env::Ambient,
 ) -> anyhow::Result<Option<(PathBuf, AgentLabel, WaitBinding)>> {
     if args.peek || args.r#for.is_some() || args.die_with_owner {
         return Ok(None);
     }
-    let Some(raw) = env
-        .var(crate::agent_env::ENV_GROK_SESSION)
-        .filter(|v| !v.is_empty())
+    let Some((tool, raw)) = crate::agent_env::SESSION_VARS
+        .iter()
+        .filter(|(_, tool)| clank_core::harness::of(*tool).hands_off())
+        .find_map(|(var, tool)| {
+            env.var(var)
+                .filter(|v| !v.is_empty())
+                .map(|raw| (*tool, raw))
+        })
     else {
         return Ok(None);
     };
     let session = clank_core::SessionId::parse(&raw)?;
     let cwd = env
         .cwd()
-        .ok_or_else(|| anyhow::anyhow!("Grok wait has no working directory"))?;
+        .ok_or_else(|| anyhow::anyhow!("automatic {tool} wait has no working directory"))?;
     let bound_repo = crate::cli::resolve_cwd_repo(&cwd)?;
-    let author = crate::agent_env::resolve_identity_for_hook_in(
-        &bound_repo,
-        clank_core::Tool::Grok,
-        &session,
-    )?;
+    let author = crate::agent_env::resolve_identity_for_hook_in(&bound_repo, tool, &session)?;
     let cfg = crate::agent_store::load_agent_config(&bound_repo, &author)?;
     if crate::cli::team::resolve_effective_auto_mode(cfg.as_ref(), env.home().as_deref())?
         == clank_core::AutoMode::Off
@@ -240,23 +241,23 @@ pub(super) fn automatic_grok(
     };
     anyhow::ensure!(
         repo == bound_repo,
-        "automatic Grok wait cannot leave its session's repository"
+        "automatic {tool} wait cannot leave its session's repository"
     );
     anyhow::ensure!(
         args.author
             .as_deref()
             .is_none_or(|label| label == author.as_str()),
-        "automatic Grok wait cannot override its session's agent"
+        "automatic {tool} wait cannot override its session's agent"
     );
     let binding = WaitBinding(
-        Some((clank_core::Tool::Grok, session)),
-        WaitPolicy::AutomaticGrok { home: env.home() },
+        Some((tool, session)),
+        WaitPolicy::Automatic { home: env.home() },
     );
     binding.ensure_current(&repo, &author)?;
     Ok(Some((repo, author, binding)))
 }
 
-async fn run_automatic_grok(
+async fn run_automatic(
     args: WaitArgs,
     repo: &Path,
     author: &AgentLabel,
@@ -264,7 +265,7 @@ async fn run_automatic_grok(
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
         args.events.is_empty(),
-        "automatic Grok wait uses monitor-hosted sources; configure wait_events or use auto off for invocation-only --event sources"
+        "an automatic wait uses monitor-hosted sources; configure wait_events or use auto off for invocation-only --event sources"
     );
     let (items, cwd) = monitored(
         repo,
@@ -275,7 +276,7 @@ async fn run_automatic_grok(
         crate::cli::monitor::outage::Kernel::new(repo, crate::upgrade::process()),
     )
     .await?;
-    deliver_grok_wake(
+    deliver_wake(
         repo,
         author,
         binding,
@@ -286,10 +287,14 @@ async fn run_automatic_grok(
     )
 }
 
-/// Grok's delivery boundary: the wake is printed, and only once the
-/// output landed, while this session still holds the label, is what it
-/// carried recorded as delivered.
-fn deliver_grok_wake(
+/// An automatic wait's delivery boundary: the wake is printed, and only
+/// once the output landed, while this session still holds the label, is
+/// what it carried recorded as delivered. Where the harness cuts a long
+/// wake, it prints within that limit: the items that fit whole, and for an
+/// item too long to print at all, the command that reads it whole and
+/// records its delivery. Only what was printed whole is recorded: the rest
+/// stays owed.
+pub(crate) fn deliver_wake(
     repo: &Path,
     author: &AgentLabel,
     binding: &WaitBinding,
@@ -299,8 +304,13 @@ fn deliver_grok_wake(
     out: &mut impl std::io::Write,
 ) -> anyhow::Result<()> {
     binding.ensure_current(repo, author)?;
-    emit_checked(items, json, cwd, out)?;
-    let mirrored = super::wake_render::mirror(items, cwd);
+    let limit = binding
+        .0
+        .as_ref()
+        .and_then(|(tool, _)| clank_core::harness::of(*tool).wake_output_limit());
+    let wake = Bounded::of(items, json, cwd, limit);
+    wake.write(json, cwd, out)?;
+    let mirrored = super::wake_render::mirror(&wake.whole, cwd);
     if let Some((tool, session)) = &binding.0 {
         super::presentation::record_delivered(
             repo,
@@ -313,6 +323,142 @@ fn deliver_grok_wake(
         );
     }
     Ok(())
+}
+
+/// A wake as it fits its harness's limit: the items printed whole, in
+/// order, and those no wake could print whole.
+struct Bounded {
+    whole: Vec<WaitItem>,
+    oversized: Vec<Oversized>,
+}
+
+/// An item too long for any wake, as the wake names it instead.
+#[derive(serde::Serialize)]
+struct Oversized {
+    kind: &'static str,
+    /// How long the item's own line is.
+    bytes: usize,
+    /// The command that prints it whole and records its delivery.
+    read: String,
+    #[serde(skip)]
+    head: String,
+}
+
+/// How long the start of an oversized item's line its hint keeps.
+const HINT_HEAD: usize = 160;
+
+impl Oversized {
+    fn of(item: &WaitItem) -> Self {
+        let line = render_human(item);
+        let first = line.lines().next().unwrap_or_default();
+        let head = first[..first
+            .char_indices()
+            .map(|(at, c)| at + c.len_utf8())
+            .take_while(|end| *end <= HINT_HEAD)
+            .last()
+            .unwrap_or(0)]
+            .to_string();
+        Oversized {
+            kind: item.kind().as_str(),
+            bytes: line.len(),
+            read: full_read(item),
+            head,
+        }
+    }
+
+    fn hint(&self) -> String {
+        format!(
+            "{} … ({} bytes, too long for this wake and not delivered: run `{}` to read it \
+             whole, which records its delivery)",
+            self.head, self.bytes, self.read
+        )
+    }
+}
+
+/// The command that prints `item` whole and records its delivery: an
+/// answer's `block read`, an event's `events read`. Every other item a
+/// wake can carry is built from plan names, short shas, feedback paths
+/// and fixed words, so none outgrows a wake; one that did is pointed at
+/// `clank wait --peek`, which reads it without delivering.
+fn full_read(item: &WaitItem) -> String {
+    use crate::shell_quote::shell_quote;
+    if let WaitItem::Unblocked { carries, .. } = item {
+        return format!("clank block read {}", shell_quote(&carries.name));
+    }
+    item.presentation()
+        .map(|p| p.selector())
+        .or_else(|| {
+            item.event_view()
+                .and_then(|v| v.selector.map(str::to_string))
+        })
+        .map(|selector| format!("clank events read {}", shell_quote(&selector)))
+        .unwrap_or_else(|| "clank wait --peek".to_string())
+}
+
+impl Bounded {
+    /// `items` within `limit` bytes of output: all of them with no limit.
+    /// An item that fits beside those before it is printed; one too long
+    /// even alone is named by the command that reads it whole; any other
+    /// is left for the next wake.
+    fn of(items: &[WaitItem], json: bool, cwd: Option<&Path>, limit: Option<usize>) -> Self {
+        let mut wake = Bounded {
+            whole: Vec::new(),
+            oversized: Vec::new(),
+        };
+        let Some(limit) = limit else {
+            wake.whole = items.to_vec();
+            return wake;
+        };
+        let fits = |wake: &Bounded| wake.printed(json, cwd) <= limit;
+        for item in items {
+            wake.whole.push(item.clone());
+            if fits(&wake) {
+                continue;
+            }
+            wake.whole.pop();
+            let alone = Bounded {
+                whole: vec![item.clone()],
+                oversized: Vec::new(),
+            };
+            if fits(&alone) {
+                continue;
+            }
+            wake.oversized.push(Oversized::of(item));
+            if !fits(&wake) {
+                wake.oversized.pop();
+            }
+        }
+        wake
+    }
+
+    fn printed(&self, json: bool, cwd: Option<&Path>) -> usize {
+        let mut buf = Vec::new();
+        self.write(json, cwd, &mut buf)
+            .map_or(usize::MAX, |()| buf.len())
+    }
+
+    fn write(
+        &self,
+        json: bool,
+        cwd: Option<&Path>,
+        out: &mut impl std::io::Write,
+    ) -> std::io::Result<()> {
+        if json {
+            let envelope = WaitEnvelope {
+                items: self.whole.iter().map(render_json).collect(),
+                source_cwd: cwd,
+                oversized: &self.oversized,
+            };
+            serde_json::to_writer(&mut *out, &envelope).map_err(std::io::Error::other)?;
+            writeln!(out)?;
+            return out.flush();
+        }
+        emit_checked(&self.whole, false, cwd, out)?;
+        for oversized in &self.oversized {
+            writeln!(out, "{}", oversized.hint())?;
+        }
+        out.flush()
+    }
 }
 
 /// A token for one wait invocation. Monotonic within a process and
@@ -2966,6 +3112,10 @@ struct WaitEnvelope<'a> {
     items: Vec<WaitJsonItem<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_cwd: Option<&'a Path>,
+    /// Owed items too long for this wake, each with the command that reads
+    /// it whole and records its delivery.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    oversized: &'a [Oversized],
 }
 
 /// A control result, not an empty successful wait. The hook must
@@ -2994,6 +3144,7 @@ pub(crate) fn emit_checked(
         let envelope = WaitEnvelope {
             items: items.iter().map(render_json).collect(),
             source_cwd,
+            oversized: &[],
         };
         serde_json::to_writer(&mut *writer, &envelope).map_err(std::io::Error::other)?;
         writeln!(writer)?;
@@ -5467,7 +5618,7 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let author = AgentLabel::parse("grok").unwrap();
         crate::agent_store::set_auto_mode(repo.path(), &author, clank_core::AutoMode::Off).unwrap();
-        let automatic = WaitBinding(None, WaitPolicy::AutomaticGrok { home: None });
+        let automatic = WaitBinding(None, WaitPolicy::Automatic { home: None });
         assert!(
             automatic
                 .ensure_current(repo.path(), &author)
@@ -8352,7 +8503,7 @@ mod tests {
         crate::cli::block::answer_block(dir.path(), "q", "yes", None).unwrap();
         let binding = WaitBinding(
             Some((clank_core::Tool::Grok, session)),
-            WaitPolicy::AutomaticGrok { home: None },
+            WaitPolicy::Automatic { home: None },
         );
         (dir, author, binding)
     }
@@ -8399,7 +8550,7 @@ mod tests {
         let items = block_items(dir.path(), &author);
         assert!(matches!(items.as_slice(), [WaitItem::Unblocked { .. }]));
         let mut out = Vec::new();
-        deliver_grok_wake(dir.path(), &author, &binding, &items, true, None, &mut out).unwrap();
+        deliver_wake(dir.path(), &author, &binding, &items, true, None, &mut out).unwrap();
         assert!(
             String::from_utf8(out)
                 .unwrap()
@@ -8414,7 +8565,7 @@ mod tests {
         let (dir, author, binding) = grok_repo();
         let items = block_items(dir.path(), &author);
         assert!(
-            deliver_grok_wake(
+            deliver_wake(
                 dir.path(),
                 &author,
                 &binding,
@@ -8436,10 +8587,313 @@ mod tests {
         let (dir, author, binding) = grok_repo();
         let items = block_items(dir.path(), &author);
         let mut out = Rebinds(dir.path(), Vec::new());
-        deliver_grok_wake(dir.path(), &author, &binding, &items, true, None, &mut out).unwrap();
+        deliver_wake(dir.path(), &author, &binding, &items, true, None, &mut out).unwrap();
         assert!(!out.1.is_empty(), "the wake printed");
         assert!(completed(dir.path()));
         assert!(block_items(dir.path(), &author).is_empty());
+    }
+
+    /// [`grok_repo`], its agent running agy.
+    fn agy_repo() -> (tempfile::TempDir, AgentLabel, WaitBinding) {
+        let (dir, author, _) = grok_repo();
+        let session = clank_core::SessionId::parse("agy-session").unwrap();
+        crate::agent_store::bind_session_to_agent(
+            dir.path(),
+            &author,
+            clank_core::Tool::Agy,
+            &session,
+        )
+        .unwrap();
+        let binding = WaitBinding::automatic(clank_core::Tool::Agy, session);
+        (dir, author, binding)
+    }
+
+    /// [`agy_repo`], its first answer delivered, owing the answer `answer`
+    /// to its question `long`.
+    fn agy_answered(answer: &str) -> (tempfile::TempDir, AgentLabel, WaitBinding) {
+        let (dir, author, binding) = agy_repo();
+        let first = block_items(dir.path(), &author);
+        deliver_wake(
+            dir.path(),
+            &author,
+            &binding,
+            &first,
+            false,
+            None,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(completed(dir.path()));
+        crate::cli::block::ask(dir.path(), &author, "long", "Which?").unwrap();
+        crate::cli::block::answer_block(dir.path(), "long", answer, None).unwrap();
+        (dir, author, binding)
+    }
+
+    fn answered(repo: &Path, name: &str) -> bool {
+        !repo.join(format!(".clank/blocks/{name}.md")).exists()
+    }
+
+    /// agy cuts a wake's output above its limit, so the wait prints within
+    /// it: the items that fit, whole, are printed and recorded; an answer
+    /// that would not fit beside them is left owed for the next wake.
+    #[test]
+    fn an_agy_wake_carries_the_items_that_fit_and_leaves_the_rest_owed() {
+        let (dir, author, binding) = agy_repo();
+        let limit = clank_core::harness::agy::WAKE_OUTPUT_LIMIT;
+        let long = WaitItem::Idle {
+            prompt: "x".repeat(limit - 20),
+        };
+        let answer = block_items(dir.path(), &author);
+        let items = [vec![long.clone()], answer.clone()].concat();
+        let mut out = Vec::new();
+        deliver_wake(dir.path(), &author, &binding, &items, false, None, &mut out).unwrap();
+        let printed = String::from_utf8(out).unwrap();
+        assert!(printed.len() <= limit, "{}", printed.len());
+        assert!(printed.contains(&"x".repeat(100)));
+        assert!(!printed.contains("yes"), "{printed}");
+        assert!(!completed(dir.path()), "the answer left out stays owed");
+        assert_eq!(block_items(dir.path(), &author), answer);
+
+        let mut out = Vec::new();
+        deliver_wake(
+            dir.path(),
+            &author,
+            &binding,
+            &answer,
+            false,
+            None,
+            &mut out,
+        )
+        .unwrap();
+        assert!(completed(dir.path()), "printed on its own, it is delivered");
+    }
+
+    /// An answer too long for any agy wake, first among several items, is
+    /// never printed whole and never recorded: a bounded hint names it and
+    /// how to read it whole, and it stays owed. The items behind it that
+    /// fit are printed, and the wake stays within the limit in multibyte
+    /// text too.
+    #[test]
+    fn an_answer_too_long_for_any_agy_wake_is_hinted_and_stays_owed() {
+        let limit = clank_core::harness::agy::WAKE_OUTPUT_LIMIT;
+        for answer in [
+            "y".repeat(limit * 3),
+            "é".repeat(limit),
+            "日本".repeat(limit),
+        ] {
+            let (dir, author, binding) = agy_answered(&answer);
+            let mut items = block_items(dir.path(), &author);
+            assert!(
+                matches!(items.as_slice(), [WaitItem::Unblocked { carries, .. }] if carries.name == "long")
+            );
+            for prompt in ["after", "and after"] {
+                items.push(WaitItem::Idle {
+                    prompt: prompt.into(),
+                });
+            }
+            let mut out = Vec::new();
+            deliver_wake(dir.path(), &author, &binding, &items, false, None, &mut out).unwrap();
+            let printed = String::from_utf8(out).expect("whole characters only");
+            assert!(printed.len() <= limit, "{}", printed.len());
+            assert!(
+                printed.contains("too long for this wake and not delivered"),
+                "{printed}"
+            );
+            assert!(printed.contains("`clank block read long`"), "{printed}");
+            assert!(printed.contains("idle     after"), "{printed}");
+            assert!(printed.contains("idle     and after"), "{printed}");
+            assert!(!answered(dir.path(), "long"), "the long answer stays owed");
+        }
+    }
+
+    /// The session's own environment, as `clank block read` runs in it.
+    fn agy_session_env(repo: &Path) -> crate::agent_env::Stated {
+        crate::agent_env::Stated::saying(&[
+            ("CLANK_AGENT", "grok"),
+            (clank_core::harness::agy::SESSION_ENV, "agy-session"),
+        ])
+        .at(repo, repo)
+    }
+
+    fn block_read(repo: &Path, name: &str) -> crate::cli::BlockReadArgs {
+        crate::cli::BlockReadArgs {
+            name: name.into(),
+            repo: Some(repo.to_path_buf()),
+        }
+    }
+
+    /// An answer too long for any agy wake is discharged by following its
+    /// hint: `clank block read` prints it whole, records it delivered and
+    /// deletes its block, so the next wait owes it no more, and nobody
+    /// rewrote the answer.
+    #[test]
+    fn an_oversized_answer_is_discharged_by_the_read_its_hint_names() {
+        let limit = clank_core::harness::agy::WAKE_OUTPUT_LIMIT;
+        let answer = "ä".repeat(limit);
+        let (dir, author, binding) = agy_answered(&answer);
+        let owed = block_items(dir.path(), &author);
+        let mut out = Vec::new();
+        deliver_wake(dir.path(), &author, &binding, &owed, false, None, &mut out).unwrap();
+        let hint = String::from_utf8(out).unwrap();
+        let read = hint
+            .split('`')
+            .nth(1)
+            .expect("the hint names a command")
+            .to_string();
+        assert_eq!(read, "clank block read long");
+        assert!(!answered(dir.path(), "long"));
+
+        let mut printed = Vec::new();
+        crate::cli::block::read(
+            block_read(dir.path(), "long"),
+            &agy_session_env(dir.path()),
+            &mut printed,
+        )
+        .unwrap();
+        let printed = String::from_utf8(printed).unwrap();
+        assert!(printed.contains(&answer), "printed whole");
+        assert!(answered(dir.path(), "long"), "recorded delivered");
+        assert!(
+            block_items(dir.path(), &author).is_empty(),
+            "the next wait owes it no more"
+        );
+    }
+
+    /// The read records nothing when its output fails, or when the
+    /// session reading no longer holds the label.
+    #[test]
+    fn a_block_read_that_did_not_land_completes_nothing() {
+        let (dir, _author, _binding) = agy_answered(&"z".repeat(20_000));
+        assert!(
+            crate::cli::block::read(
+                block_read(dir.path(), "long"),
+                &agy_session_env(dir.path()),
+                &mut Broken,
+            )
+            .is_err()
+        );
+        assert!(
+            !answered(dir.path(), "long"),
+            "a failed write delivers nothing"
+        );
+        let stale = crate::agent_env::Stated::saying(&[
+            ("CLANK_AGENT", "grok"),
+            (clank_core::harness::agy::SESSION_ENV, "another-session"),
+        ])
+        .at(dir.path(), dir.path());
+        assert!(
+            crate::cli::block::read(block_read(dir.path(), "long"), &stale, &mut Vec::new())
+                .is_err()
+        );
+        assert!(
+            !answered(dir.path(), "long"),
+            "another session reads nothing"
+        );
+    }
+
+    /// Lands every byte, then the question is asked again and answered
+    /// differently before the read records anything.
+    struct Reanswers<'a>(&'a Path, Vec<u8>);
+    impl std::io::Write for Reanswers<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.1.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            crate::cli::block::test_complete(self.0, "long");
+            let master = AgentLabel::parse("grok").unwrap();
+            crate::cli::block::ask(self.0, &master, "long", "Which, again?").unwrap();
+            crate::cli::block::answer_block(self.0, "long", "a different answer", None).unwrap();
+            Ok(())
+        }
+    }
+
+    /// An answer replaced while the read printed the old one is not
+    /// completed: the replacement stays owed, whole.
+    #[test]
+    fn a_block_read_never_completes_an_answer_replaced_under_it() {
+        let (dir, author, _binding) = agy_answered(&"o".repeat(20_000));
+        let mut out = Reanswers(dir.path(), Vec::new());
+        crate::cli::block::read(
+            block_read(dir.path(), "long"),
+            &agy_session_env(dir.path()),
+            &mut out,
+        )
+        .unwrap();
+        assert!(!answered(dir.path(), "long"));
+        assert!(matches!(
+            block_items(dir.path(), &author).as_slice(),
+            [WaitItem::Unblocked { answer, .. }] if answer == "a different answer"
+        ));
+    }
+
+    /// A JSON wake whose only owed item is too long for it still names
+    /// that item and the read that delivers it, never an empty wake.
+    #[test]
+    fn an_oversized_only_json_wake_names_its_read() {
+        let limit = clank_core::harness::agy::WAKE_OUTPUT_LIMIT;
+        let (dir, author, binding) = agy_answered(&"q".repeat(limit * 2));
+        let owed = block_items(dir.path(), &author);
+        let mut out = Vec::new();
+        deliver_wake(dir.path(), &author, &binding, &owed, true, None, &mut out).unwrap();
+        assert!(out.len() <= limit, "{}", out.len());
+        let wake: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(wake["items"], serde_json::json!([]));
+        assert_eq!(wake["oversized"][0]["kind"], "unblocked");
+        assert_eq!(wake["oversized"][0]["read"], "clank block read long");
+        assert!(!answered(dir.path(), "long"));
+    }
+
+    /// An event too long for any agy wake is hinted with the read that
+    /// prints it whole and records its delivery itself.
+    #[test]
+    fn an_event_too_long_for_any_agy_wake_names_its_own_read() {
+        let (dir, author, binding) = agy_repo();
+        let limit = clank_core::harness::agy::WAKE_OUTPUT_LIMIT;
+        let event = WaitItem::TimerEvent {
+            presentation: None,
+            name: "nightly".into(),
+            id: "t1".into(),
+            due_at: 0,
+            content: "ü".repeat(limit),
+            recurrence: None,
+            selector: Some("timer:nightly:t1".into()),
+        };
+        let mut out = Vec::new();
+        deliver_wake(
+            dir.path(),
+            &author,
+            &binding,
+            &[event],
+            false,
+            None,
+            &mut out,
+        )
+        .unwrap();
+        let printed = String::from_utf8(out).unwrap();
+        assert!(printed.len() <= limit, "{}", printed.len());
+        assert!(
+            printed.contains("`clank events read timer:nightly:t1`"),
+            "{printed}"
+        );
+    }
+
+    /// Grok's wake has no known limit: every item is printed.
+    #[test]
+    fn a_grok_wake_prints_every_item_however_long() {
+        let (dir, author, binding) = grok_repo();
+        let items = vec![
+            WaitItem::Idle {
+                prompt: "x".repeat(20_000),
+            },
+            WaitItem::Idle {
+                prompt: "z".repeat(20_000),
+            },
+        ];
+        let mut out = Vec::new();
+        deliver_wake(dir.path(), &author, &binding, &items, false, None, &mut out).unwrap();
+        let printed = String::from_utf8(out).unwrap();
+        assert!(printed.contains(&"z".repeat(20_000)));
     }
 
     #[test]
@@ -8875,6 +9329,7 @@ mod tests {
         let envelope = WaitEnvelope {
             items: vec![render_json(&item)],
             source_cwd: None,
+            oversized: &[],
         };
         let got = serde_json::to_value(&envelope).unwrap();
         assert_eq!(

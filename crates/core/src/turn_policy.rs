@@ -600,7 +600,7 @@ pub enum Notice {
         name: String,
         matches: Vec<TaskSummary>,
     },
-    /// Grok's native handoff: run `clank wait` in the background, whose
+    /// A native handoff: run `clank wait` in the background, whose
     /// completion wakes the agent.
     ArmWait,
     /// One check-in for every entry owed one when it was presented.
@@ -641,6 +641,10 @@ pub enum SilentWhy {
     AutoOff,
     /// A native handoff's wait already carries the agent's next wake.
     WaitArmed,
+    /// The wait the last handoff asked for never registered before this
+    /// Stop of the agent's own: a wait that cannot start would otherwise be
+    /// asked for after every wake its own failure gives.
+    WaitNeverRegistered,
     /// A person's command waits for an idle prompt, so the turn ends
     /// instead of parking.
     UserCommand,
@@ -811,8 +815,8 @@ pub enum Event {
     /// A session started: its owed work, presented once and never counted
     /// as a repeat, or nothing.
     SessionStart(SessionId),
-    /// Grok's native Stop: answered by [`handoff_verdict`], and its listing
-    /// resolves and ends declarations as a Stop's does.
+    /// A native handoff Stop: answered by [`handoff_verdict`], and its
+    /// listing resolves and ends declarations as a Stop's does.
     NativeTurnEnd(Handoff),
     /// The facts changed with no event of the agent's own: an owed-work
     /// change still ends the repeat episode.
@@ -846,6 +850,9 @@ pub struct Persisted {
     /// it owes is quiet.
     pub received: Vec<String>,
     pub unwatched: Option<Unwatched>,
+    /// [`SessionState::wait_asked`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_asked: Option<Ms>,
     /// Declaration feedback a wake gate held back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feedback: Vec<Notice>,
@@ -887,6 +894,8 @@ mod legacy {
         received: Vec<String>,
         #[serde(default)]
         unwatched: Option<Unwatched>,
+        #[serde(default)]
+        wait_asked: Option<Ms>,
         #[serde(default)]
         feedback: Vec<Notice>,
         #[serde(default)]
@@ -1040,6 +1049,7 @@ mod legacy {
                 next_window,
                 received: s.received,
                 unwatched: s.unwatched,
+                wait_asked: s.wait_asked,
                 feedback: s.feedback,
                 stopped: s.stopped,
                 seen: s.seen,
@@ -1179,6 +1189,10 @@ pub struct SessionState {
     /// quiet. Never wider than what is still owed.
     pub received: Vec<String>,
     pub unwatched: Option<Unwatched>,
+    /// When a native handoff last asked the agent for its background wait,
+    /// until a wait of this binding registered or a later Stop answered the
+    /// ask without one.
+    pub wait_asked: Option<Ms>,
     /// `NoMatch` / `Ambiguous` for declarations already dropped, not yet
     /// handed to any wake: a gate that forbids waking holds them for the
     /// next Stop that may wake, or that wakes anyway. Handed over once: a
@@ -1212,6 +1226,7 @@ impl SessionState {
             next_window: 0,
             received: Vec::new(),
             unwatched: None,
+            wait_asked: None,
             feedback: Vec::new(),
             stopped: None,
             seen: BTreeMap::new(),
@@ -1231,6 +1246,7 @@ impl SessionState {
             next_window: self.next_window,
             received: self.received.clone(),
             unwatched: self.unwatched,
+            wait_asked: self.wait_asked,
             feedback: self.feedback.clone(),
             stopped: self.stopped.clone(),
             seen: self.seen.clone(),
@@ -1260,6 +1276,7 @@ impl SessionState {
             next_window: p.next_window,
             received,
             unwatched: p.unwatched,
+            wait_asked: p.wait_asked,
             feedback: p.feedback,
             stopped: p.stopped,
             seen: p.seen,
@@ -1274,6 +1291,13 @@ impl SessionState {
         if self.binding != binding {
             *self = Self::new(binding);
         }
+    }
+
+    /// A waiter of this binding registered: the agent has one again, and
+    /// any wait a handoff asked for has started.
+    pub fn watched(&mut self) {
+        self.unwatched = None;
+        self.wait_asked = None;
     }
 
     /// The nearest moment this state needs the monitor to act: the
@@ -1653,7 +1677,13 @@ impl SessionState {
         if facts.binding != Some(&report.session) || !self.bound(facts) {
             return Verdict::Silent(SilentWhy::StaleBinding);
         }
-        self.record_stop(&report, facts.now);
+        self.record_stop(
+            &report.place,
+            report.hook_started,
+            &report.tasks,
+            report.capped,
+            facts.now,
+        );
         self.observe(
             report.hook_started,
             Source::AgentStop {
@@ -1683,8 +1713,14 @@ impl SessionState {
     /// Stop and keeps the time it was first reported; one that names no
     /// turn and saw no record cannot be told from a later one, and is
     /// dated afresh.
-    fn record_stop(&mut self, report: &TurnEndReport, now: Ms) {
-        let place = &report.place;
+    fn record_stop(
+        &mut self,
+        place: &TurnPlace,
+        hook_started: Option<Ms>,
+        tasks: &TaskSnapshot,
+        capped: bool,
+        now: Ms,
+    ) {
         let again = self.stopped.as_ref().is_some_and(|held| {
             (held.turn.is_some() || held.read_to.is_some())
                 && held.turn == place.turn
@@ -1697,32 +1733,70 @@ impl SessionState {
                 position: place.position,
                 read_to: place.read_to,
                 at: now,
-                hook_started: report.hook_started,
-                listed: report
-                    .tasks
+                hook_started,
+                listed: tasks
                     .live()
                     .map(|live| live.iter().filter_map(|t| t.id.clone()).collect()),
-                capped: report.capped,
+                capped,
             });
         }
     }
 
-    /// Grok's native Stop: its listing does for declarations what a Stop's
-    /// does, and the waiter verdict is [`handoff_verdict`]'s. It is Grok's
-    /// one evidence that a turn has ended, so it, never the background
-    /// wait, carries the check-ins owed, beside any request for that wait.
+    /// A native Stop: its listing does for declarations what a Stop's
+    /// does, a placed one is kept as the session's last Stop, and the
+    /// waiter verdict is [`handoff_verdict`]'s. It is the harness's one
+    /// evidence that a turn has ended, so it, never the background wait,
+    /// carries the check-ins owed, beside any request for that wait.
+    ///
+    /// On a harness whose wakes read as fresh turns
+    /// ([`crate::harness::Adapter::wakes_read_as_fresh`]) an ask is
+    /// answered by a waiter registering ([`Self::watched`]) or by the
+    /// agent's next Stop that is not the asked turn's continuation: one
+    /// with no waiter says the wait never started, and is not asked again.
+    /// The continuation is pending only while the ask stands: once its
+    /// wait registered, a continuation with none registered had that wait
+    /// deliver and exit within it, and asks again, bounded by the cap.
     fn native_turn_end(&mut self, handoff: Handoff, facts: &Facts<'_>) -> Verdict {
         let bound = facts.binding == Some(&handoff.session) && self.bound(facts);
         if bound {
+            if let Some(place) = &handoff.place {
+                self.record_stop(
+                    place,
+                    handoff.hook_started,
+                    &handoff.tasks,
+                    handoff.capped,
+                    facts.now,
+                );
+            }
             self.observe(
                 handoff.hook_started,
                 Source::AgentStop {
                     tasks: &handoff.tasks,
                 },
             );
+            if handoff.capped {
+                return Verdict::Silent(SilentWhy::ContinuationCapped);
+            }
         }
-        let verdict = match handoff_verdict(&handoff, facts) {
-            waiting @ (Verdict::Notify(_) | Verdict::Silent(SilentWhy::WaitArmed)) if bound => {
+        let tracks_asks = crate::harness::of(handoff.tool).wakes_read_as_fresh();
+        let handoff = Handoff {
+            continued: handoff.continued && (!tracks_asks || self.wait_asked.is_some()),
+            ..handoff
+        };
+        let unanswered = bound
+            && !handoff.wait_registered
+            && !handoff.continued
+            && self.wait_asked.take().is_some();
+        let verdict = match handoff_verdict(&handoff, unanswered, facts) {
+            waiting @ (Verdict::Notify(_)
+            | Verdict::Silent(SilentWhy::WaitArmed | SilentWhy::WaitNeverRegistered))
+                if bound =>
+            {
+                if tracks_asks
+                    && matches!(&waiting, Verdict::Notify(asked) if asked.contains(&Notice::ArmWait))
+                {
+                    self.wait_asked = Some(facts.now);
+                }
                 self.check_in_at_turn_end(waiting, facts)
             }
             other => other,
@@ -1764,7 +1838,10 @@ impl SessionState {
         }
         let wakes = match &verdict {
             Verdict::Deliver { .. } | Verdict::Notify(_) => true,
-            Verdict::Park | Verdict::Silent(SilentWhy::WaitArmed) => may_wake_without_work(facts),
+            Verdict::Park
+            | Verdict::Silent(SilentWhy::WaitArmed | SilentWhy::WaitNeverRegistered) => {
+                may_wake_without_work(facts)
+            }
             Verdict::Silent(
                 SilentWhy::StaleBinding
                 | SilentWhy::AutoOff
@@ -2295,9 +2372,10 @@ fn with_notices(verdict: Verdict, mut notices: Vec<Notice>) -> Verdict {
             carried.append(&mut notices);
             Verdict::Notify(carried)
         }
-        Verdict::Park | Verdict::Silent(SilentWhy::WaitArmed | SilentWhy::UserCommand) => {
-            Verdict::Notify(notices)
-        }
+        Verdict::Park
+        | Verdict::Silent(
+            SilentWhy::WaitArmed | SilentWhy::WaitNeverRegistered | SilentWhy::UserCommand,
+        ) => Verdict::Notify(notices),
         gated @ (Verdict::Silent(
             SilentWhy::StaleBinding | SilentWhy::AutoOff | SilentWhy::ContinuationCapped,
         )
@@ -2335,30 +2413,38 @@ pub enum Quiet {
     Attending,
 }
 
-/// Grok's native Stop: whether the monitor holds a live registration of
+/// A native handoff Stop: whether the monitor holds a live registration of
 /// this session's background `clank wait`, and whether this Stop is the
 /// continuation of one that asked for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handoff {
+    pub tool: Tool,
     pub session: SessionId,
     pub wait_registered: bool,
     pub continued: bool,
-    /// Grok's `backgroundTasks`, read only for declarations.
+    /// The harness's listing, read only for declarations.
     #[serde(default)]
     pub tasks: TaskSnapshot,
     /// As [`TurnEndReport::hook_started`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_started: Option<Ms>,
+    /// Where the Stop sits in the agent's record, where its hook read it:
+    /// a placed handoff is kept as the session's last Stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<TurnPlace>,
+    /// As [`TurnEndReport::capped`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capped: bool,
 }
 
-/// Grok's native turn-end, with or without a monitor: the drive gate, then
-/// a request for the background wait unless one already carries the wake.
+/// A native turn-end, with or without a monitor: the drive gate, then a
+/// request for the background wait unless one already carries the wake,
+/// or the last one asked for never registered (`unanswered`).
 ///
 /// A continuation is the turn that was just asked to arm one, so its wait
 /// may have started without registering yet: it is pending, never asked
-/// for again. That is also what stops a wait that failed from being
-/// requested in a loop within one turn.
-pub fn handoff_verdict(handoff: &Handoff, facts: &Facts<'_>) -> Verdict {
+/// for again.
+pub fn handoff_verdict(handoff: &Handoff, unanswered: bool, facts: &Facts<'_>) -> Verdict {
     if facts.binding != Some(&handoff.session) {
         return Verdict::Silent(SilentWhy::StaleBinding);
     }
@@ -2367,6 +2453,9 @@ pub fn handoff_verdict(handoff: &Handoff, facts: &Facts<'_>) -> Verdict {
     }
     if handoff.wait_registered || handoff.continued {
         return Verdict::Silent(SilentWhy::WaitArmed);
+    }
+    if unanswered {
+        return Verdict::Silent(SilentWhy::WaitNeverRegistered);
     }
     Verdict::Notify(vec![Notice::ArmWait])
 }

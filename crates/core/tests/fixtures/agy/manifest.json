@@ -1,6 +1,6 @@
 {
   "tool": "agy",
-  "note": "Hook payloads recorded from agy 1.5.25 by the antigravity-agent-tool research (2026-12-07), the continuation cap's Stops from agy 1.5.27 by agy-first-live-fixes (2026-12-10), and two conversations' transcript_full.jsonl from agy 1.5.29 by agy-turns-clank-can-read (2026-12-11). Canceled, errored and subagent Stops were not recorded (agy ran no Stop for a turn Esc cancelled); the tests that use those shapes say they are synthetic.",
+  "note": "Hook payloads recorded from agy 1.5.25 by the antigravity-agent-tool research (2026-12-07), the continuation cap's Stops from agy 1.5.27 by agy-first-live-fixes (2026-12-10), and two conversations' transcript_full.jsonl from agy 1.5.29 by agy-turns-clank-can-read (2026-12-11). Canceled, errored and subagent Stops were not recorded (agy ran no Stop for a turn Esc cancelled); the tests that use those shapes say they are synthetic. Three more by agy-wakes-from-a-background-wait (2026-12-13, agy 1.5.30): a background command's exit waking the idle agent, and a SessionStart system message and a sandboxed wait reaching the model.",
   "recorded": [
     {
       "file": "session_start.json",
@@ -71,6 +71,27 @@
       "version": "1.5.29",
       "date": "2026-12-11",
       "provenance": "Copied whole from a scratch conversation's brain/<id>/.system_generated/logs/transcript_full.jsonl after the session ended; the TUI and the language server log named 1.5.29. Interactive agy in its own pty, gemini-4-neon-low, in a scratch workspace whose .agents/hooks.json Stop hook recorded each payload, with the user-wide clank hook answered by a PATH shim. Nothing in it names a path or an account; nothing is changed. The first turn was answered and its Stop hook parked (a 300s sleep) until Esc killed it: nothing was written for that Esc, and the hook's signal trap never ran. Then a turn Esc cancelled while generating (nothing written), an answered turn, and an answered turn whose Stop hook answered {\"decision\":\"continue\",\"reason\":…}: agy wrote the reason as a SYSTEM_MESSAGE step, `Stop hook blocked termination: <reason>`, and the model answered it."
+    },
+    {
+      "file": "transcript_background_wake.jsonl",
+      "hook": "transcript_full.jsonl",
+      "version": "1.5.30",
+      "date": "2026-12-13",
+      "provenance": "Copied whole from a scratch conversation's brain/<id>/.system_generated/logs/transcript_full.jsonl; agy --version printed 1.5.30. Interactive agy in its own pty, gemini-4-neon-xhigh, Auto mode, in a scratch workspace whose .agents/hooks.json hook recorded each payload, with the user-wide clank hook and `clank` itself answered by a PATH shim. Paths under the scratch directory and the home directory are rewritten to /scratch and /home/user; nothing else is changed. The model ran the shim's `clank wait --automatic` as a background run_command with BypassSandbox (step 2, written RUNNING and never rewritten) and ended its turn. A typed turn ran `sleep 40` and Esc cancelled it (step 6, CANCELED; no Stop ran); the wait, still running, exited after that and no wake followed until the next typed line, before which agy wrote the held task message (step 7). A wait run with IsDaemon exited while idle and its SYSTEM_MESSAGE (step 14) woke the model, which armed again (step 16). The shim's `clank run --desc build -- make` ran in the background (step 20) and its exit while idle woke the model (steps 22-23) with the waiter still running."
+    },
+    {
+      "file": "transcript_session_start_sandboxed_wait.jsonl",
+      "hook": "transcript_full.jsonl",
+      "version": "1.5.30",
+      "date": "2026-12-13",
+      "provenance": "Copied whole from a scratch conversation's brain/<id>/.system_generated/logs/transcript_full.jsonl; agy --version printed 1.5.30. Interactive agy in its own pty, gemini-4-neon-xhigh, Auto mode, in a scratch workspace whose .agents/hooks.json hook recorded each payload, with the user-wide clank hook and `clank` itself answered by a PATH shim. Paths under the scratch directory and the home directory are rewritten to /scratch and /home/user; nothing else is changed. A SessionStart hook answered injectSteps with a system message asking the model to begin its reply with ZEBRA: agy wrote it as step 1 (source SYSTEM_SDK) and the model's reply began with ZEBRA. The model ran `clank wait --automatic` without BypassSandbox: the shim's connect to /tmp/clank-socks/ failed EPERM inside agy's terminal sandbox, and it exited 1 at once, which agy reported to the model as a finished task (step 5)."
+    },
+    {
+      "file": "stop_after_background_wake.json",
+      "hook": "Stop",
+      "version": "1.5.30",
+      "date": "2026-12-13",
+      "provenance": "Recorded by a hook in a scratch workspace's .agents/hooks.json that saved its stdin, with the user-wide clank hook and `clank` itself answered by a PATH shim; agy --version printed 1.5.30. Paths under the scratch directory and the home directory are rewritten to /scratch and /home/user; nothing else is changed. The Stop of the turn the background `clank run`'s exit woke in transcript_background_wake.jsonl: executionNum 0."
     }
   ]
 }

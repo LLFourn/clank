@@ -39,6 +39,7 @@ pub mod github;
 pub(crate) mod grok_hook;
 pub(crate) mod grok_launch;
 pub(crate) mod grok_setup;
+pub(crate) mod handoff_hook;
 pub(crate) mod hook_handoff;
 pub(crate) mod hook_owner;
 pub mod html;
@@ -1887,6 +1888,13 @@ pub enum BlockCmd {
     /// A delivered answer is not listed: delivery deletes it with its
     /// question.
     List(BlockListArgs),
+    /// Read an answer owed to you whole, and record it delivered
+    ///
+    /// For an answer too long for your wake, which names this command.
+    /// The answer is recorded delivered, and its block deleted, only once
+    /// it was written out while your session still holds your label and
+    /// the answer is still the one owed.
+    Read(BlockReadArgs),
 }
 
 #[derive(Args, Debug)]
@@ -1923,6 +1931,14 @@ pub struct BlockCreateArgs {
 
 #[derive(Args, Debug)]
 pub struct BlockListArgs {
+    #[arg(long, value_name = "PATH")]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+pub struct BlockReadArgs {
+    /// The block whose answer to read.
+    pub name: String,
     #[arg(long, value_name = "PATH")]
     pub repo: Option<PathBuf>,
 }

@@ -7,8 +7,8 @@
 //! evidence in and the verdict out. Grok's native lifecycle dispatches to
 //! [`super::grok_hook`] first, recovery's own modes to
 //! [`super::recovery_hook`], and agy's native events to
-//! [`super::agy_hook`], which routes its turn ends back into the Stop turn
-//! below.
+//! [`super::agy_hook`]: both hand their Stops off
+//! ([`super::handoff_hook`]) rather than parking in the Stop turn below.
 //!
 //! # A Stop turn
 //!
@@ -101,8 +101,7 @@ pub(crate) async fn run(args: StopHookArgs, host: &mut impl Host) -> anyhow::Res
     if args.observe.is_some() || args.recovery_helper || args.recovery_reply.is_some() {
         return super::recovery_hook::run(args).await;
     }
-    // A handed-over park was a routed turn end already.
-    if protocol == Protocol::AgyNative && args.handoff.is_none() {
+    if protocol == Protocol::AgyNative {
         return super::agy_hook::run(args, host).await;
     }
     if args.session_start {
@@ -697,8 +696,26 @@ pub(super) async fn answer_with(
     budget: std::time::Duration,
     emit: impl FnOnce(&Frame) -> Option<std::io::Result<()>>,
 ) -> Frame {
+    emit_carried(
+        carry(spawner, repo, label, session, report, budget).await,
+        emit,
+    )
+    .await
+}
+
+/// The first half of [`answer_with`]: `report` carried to its verdict, and
+/// the child that waits for what became of it, which holds nothing of
+/// `spawner`'s.
+pub(super) async fn carry(
+    spawner: &dyn Spawn,
+    repo: &Path,
+    label: &AgentLabel,
+    session: &str,
+    report: Report,
+    budget: std::time::Duration,
+) -> Result<(Frame, OwnedWait), Frame> {
     let tool = report.tool();
-    let carried = await_verdict_under_deadline(
+    await_verdict_under_deadline(
         Some(std::time::Instant::now() + budget),
         tool,
         false,
@@ -706,7 +723,15 @@ pub(super) async fn answer_with(
         &mut crate::upgrade::Replacing::never(),
         || spawner.spawn(repo, label, session, tool, &report),
     )
-    .await;
+    .await
+}
+
+/// The second half of [`answer_with`]: hand `emit` the carried verdict,
+/// and answer its presentation by how writing it out went.
+pub(super) async fn emit_carried(
+    carried: Result<(Frame, OwnedWait), Frame>,
+    emit: impl FnOnce(&Frame) -> Option<std::io::Result<()>>,
+) -> Frame {
     match carried {
         Ok((frame, wait)) => {
             let emitted = emit(&frame);

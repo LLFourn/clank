@@ -26,6 +26,7 @@ use syn::visit::Visit;
 const WAKE_PATH: &[&str] = &[
     "cli/src/cli/stop_hook.rs",
     "cli/src/cli/grok_hook.rs",
+    "cli/src/cli/handoff_hook.rs",
     "cli/src/cli/agy_hook.rs",
     "cli/src/cli/question_hook.rs",
     "cli/src/cli/recovery_hook.rs",
@@ -114,13 +115,6 @@ const INVENTORY: &[(&str, &str, usize, Class, &str)] = &[
         Class::OutOfScope,
         "the question protocol is Claude's: the prompts behind a Stop's turn are read from \
          its transcript",
-    ),
-    (
-        "cli/src/cli/turn_custody.rs",
-        "Gathered::of",
-        1,
-        Class::OutOfScope,
-        "launch environment: a Grok agent's auto mode is read from its launch home",
     ),
 ];
 

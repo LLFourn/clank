@@ -50,13 +50,14 @@ fn setup_is_idempotent_and_replaces_its_own_old_hook() {
 }
 
 /// What agy runs: the one command on both events, a SessionStart inside
-/// its short budget and a Stop under the shared parked-Stop ceiling.
+/// its short budget and a Stop under the handoff's ceiling, never the
+/// parked-Stop one.
 #[test]
 fn the_named_hook_runs_the_agy_adapter_on_both_events() {
     let hook = owned();
     for (event, timeout) in [
         ("SessionStart", 15),
-        ("Stop", crate::cli::setup::HOOK_TIMEOUT_SECS),
+        ("Stop", crate::cli::handoff_hook::RUNNER_TIMEOUT_SECS),
     ] {
         assert_eq!(
             hook[event],
@@ -64,6 +65,7 @@ fn the_named_hook_runs_the_agy_adapter_on_both_events() {
             "{event}"
         );
     }
+    const { assert!(crate::cli::handoff_hook::RUNNER_TIMEOUT_SECS < 60) };
     assert_eq!(
         crate::cli::setup::clank_hook_args(&hook["Stop"][0]),
         Some(vec!["--tool".to_string(), "agy".to_string()])

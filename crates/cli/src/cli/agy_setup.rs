@@ -19,9 +19,8 @@ pub(super) const COMMAND: &str = "clank stop-hook --tool agy";
 /// A SessionStart only binds and reports the start, well inside this.
 const SESSION_START_TIMEOUT_SECS: u64 = 15;
 
-/// clank's named hook as agy reads it. agy 1.5.25 held a Stop hook for 40s
-/// under a `timeout` of 2147483 (observed), so the Stop takes the same
-/// ceiling as the other harnesses' parked Stops.
+/// clank's named hook as agy reads it. The Stop hands off and never parks,
+/// so it takes the handoff's own ceiling.
 pub(super) fn owned() -> Value {
     let handler = |timeout: u64| {
         serde_json::json!([{
@@ -32,7 +31,7 @@ pub(super) fn owned() -> Value {
     };
     serde_json::json!({
         "SessionStart": handler(SESSION_START_TIMEOUT_SECS),
-        "Stop": handler(super::setup::HOOK_TIMEOUT_SECS),
+        "Stop": handler(super::handoff_hook::RUNNER_TIMEOUT_SECS),
     })
 }
 

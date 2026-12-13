@@ -48,7 +48,12 @@ use crate::cli::watch_store::Producer;
 // 27 carries a Stop agy would drop a continuation of, answered with the
 // `continuation_capped` silent reason; a 26 monitor would deliver on it
 // and lose the work.
-pub(crate) const PROTO: u32 = 27;
+// 28 carries agy's Stop as a handoff naming its harness, its place in the
+// record and whether it is capped, and answers a handoff whose last asked
+// wait never registered with the `wait_never_registered` silent reason; a
+// 27 monitor would read agy's handoff as Grok's and a 27 hook cannot
+// decode the reason.
+pub(crate) const PROTO: u32 = 28;
 
 /// What a monitor can do, not just what its frames look like.
 ///

@@ -54,6 +54,10 @@ const PINS: &[(u32, &str)] = &[
         27,
         "45acdf6eb5f99c4ca8bcc4f6f4d42957abe5bfb7581f10b41576a38b596b5da9",
     ),
+    (
+        28,
+        "0cd621a3ab83133b432d827fb5a78348724ef1634142758e8a4ac43055b03928",
+    ),
 ];
 
 fn session() -> SessionId {
@@ -304,11 +308,14 @@ fn reports() -> Vec<Report> {
             deadline: u64::MAX,
         },
         Report::Handoff {
+            tool: Tool::Agy,
             session: session(),
             continued: true,
             tasks: task_snapshots().remove(0),
             hook_started: Some(u64::MAX),
             deadline: u64::MAX,
+            place: Some(turn_places().remove(0)),
+            capped: true,
         },
         Report::Child {
             tool: Tool::Claude,
@@ -333,11 +340,14 @@ fn reports() -> Vec<Report> {
                 deadline: _,
             } => {}
             Report::Handoff {
+                tool: _,
                 session: _,
                 continued: _,
                 tasks: _,
                 hook_started: _,
                 deadline: _,
+                place: _,
+                capped: _,
             } => {}
             Report::Child {
                 tool: _,
@@ -684,6 +694,7 @@ fn silent_reasons() -> Vec<SilentReason> {
         SilentReason::StaleBinding,
         SilentReason::OwnerGone,
         SilentReason::WaitArmed,
+        SilentReason::WaitNeverRegistered,
         SilentReason::UserCommand,
         SilentReason::ContinuationCapped,
     ];
@@ -693,6 +704,7 @@ fn silent_reasons() -> Vec<SilentReason> {
             SilentReason::StaleBinding => {}
             SilentReason::OwnerGone => {}
             SilentReason::WaitArmed => {}
+            SilentReason::WaitNeverRegistered => {}
             SilentReason::UserCommand => {}
             SilentReason::ContinuationCapped => {}
         }

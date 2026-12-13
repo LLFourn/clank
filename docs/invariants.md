@@ -26,20 +26,23 @@ whether its assertions protect the invariant. Reviewers check that.
 
 - Why: an agent parked on a run it is never told about is stranded.
 - Status: holds
-- Scope: on Claude and Grok clank sends nothing and relies on the harness
-  to tell its agent: Grok's source says it does, and Claude's doing so has
-  not been recorded (`docs/harness-support.toml`). Codex holds the turn in
-  its synchronous Stop hook and was observed (0.167.2) never to continue the
-  agent when a background command exits; nothing shows OpenCode doing so;
-  agy 1.5.25 was observed to hold a background command's end until its
-  parked Stop hook answered. On those, clank holds a run-ended notice for the session that started the
+- Scope: on Claude, Grok and agy clank sends nothing and relies on the
+  harness to tell its agent: Grok's source says it does, agy 1.5.30 was
+  observed to wake its idle agent with a system message when a background
+  `clank run` ended (clank no longer parks agy's Stop, which held that end
+  on 1.5.25), and Claude's doing so has not been recorded
+  (`docs/harness-support.toml`). An agy agent whose turn Esc cancelled is
+  told only with the person's next line. Codex holds the turn in its
+  synchronous Stop hook and was observed (0.167.2) never to continue the
+  agent when a background command exits; nothing shows OpenCode doing so.
+  On those, clank holds a run-ended notice for the session that started the
   run until its next Stop that may wake
   (`clank_core::harness::Behaviour::reports_background_completion`).
   The notice claims no exit status. A bare `clank attend` has no process to
   watch: it stands until cleared and checks in at `--expect`. Background work
   started without `clank run` never wakes a Codex or OpenCode agent. A Grok
-  Stop the monitor does not answer in time still arms Grok's wait, which
-  asks the monitor when it attaches.
+  or agy Stop the monitor does not answer in time still arms the agent's
+  wait, which asks the monitor when it attaches.
 - Tests: `crates/core/src/turn_policy/tests.rs::a_codex_run_ending_wakes_its_parked_agent_once`,
   `crates/core/src/turn_policy/tests.rs::a_codex_run_ending_mid_turn_is_told_at_the_next_stop`,
   `crates/core/src/turn_policy/tests.rs::an_agy_run_ending_wakes_its_parked_agent`,
@@ -47,7 +50,8 @@ whether its assertions protect the invariant. Reviewers check that.
   `crates/core/src/turn_policy/tests.rs::a_run_going_mid_retirement_is_never_retired_without_its_notice`,
   `crates/cli/src/cli/monitor/turn_tests.rs::a_codex_run_ending_wakes_its_parked_agent`,
   `crates/cli/src/cli/monitor/turn_tests.rs::a_codex_run_ending_is_never_told_to_a_rebound_session`,
-  `crates/cli/src/cli/monitor/grok_tests.rs::a_grok_stop_the_monitor_answers_late_still_arms_its_wait`
+  `crates/cli/src/cli/monitor/grok_tests.rs::a_grok_stop_the_monitor_answers_late_still_arms_its_wait`,
+  `crates/cli/src/cli/stop_hook_tests.rs::an_agy_stop_left_unanswered_asks_for_its_wait_within_its_budget`
 
 ## I2. Reading blocks never changes them.
 

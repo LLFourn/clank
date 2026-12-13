@@ -151,14 +151,27 @@ pub(super) fn admit_into(
         }
     }
     *clients = live;
-    let duplicate = automatic_grok_client(repo, &client)
-        && clients
-            .iter()
-            .any(|old| old.holder == client.holder && old.who == client.who);
+    let duplicate = automatic_client(repo, &client)
+        .filter(|_| {
+            clients
+                .iter()
+                .any(|old| old.holder == client.holder && old.who == client.who)
+        })
+        .map(|tool| {
+            format!(
+                "this {} session already has a connected automatic wait; keep that task or \
+                 cancel it before starting another",
+                clank_core::harness::of(tool).name
+            )
+        });
     // A report's binding is the policy's to judge: it answers a stale one
     // Silent, which a refusal would turn into noise.
-    let refusal = client.report.is_none().then(|| client_refusal(repo, &client)).flatten().or_else(|| duplicate.then(||
-        "this Grok session already has a connected automatic wait; keep that task or cancel it before starting another".to_owned()));
+    let refusal = client
+        .report
+        .is_none()
+        .then(|| client_refusal(repo, &client))
+        .flatten()
+        .or(duplicate);
     if let Some(why) = refusal {
         send_note(&client, &Note::Refused { why });
         if let Some(writer) = client.writer {
@@ -169,8 +182,9 @@ pub(super) fn admit_into(
     // One parked wait per agent session: the one admitted last. The
     // harness never cancels a Claude or Codex hook's background wait, so
     // the older ones are left parked, and each would wake the agent with
-    // the same work. Grok's automatic wait is a task Grok manages, so its
-    // duplicate is refused above instead, keeping the connected one.
+    // the same work. A handoff harness's automatic wait is a task the
+    // harness manages, so its duplicate is refused above instead, keeping
+    // the connected one.
     let (older, kept): (Vec<Client>, Vec<Client>) = std::mem::take(clients)
         .into_iter()
         .partition(|old| same_wait(old, &client));
@@ -200,23 +214,25 @@ pub(super) fn admit_into(
     leaving
 }
 
-fn automatic_grok_client(repo: &std::path::Path, client: &Client) -> bool {
+/// The harness of `client`'s automatic wait, when it is one: an agent's
+/// wait holding a session of a harness whose Stop hands off, under auto
+/// mode.
+fn automatic_client(repo: &std::path::Path, client: &Client) -> Option<clank_core::Tool> {
     let Served::Agent { author } = &client.who else {
-        return false;
+        return None;
     };
-    if !client.holder.as_ref().is_some_and(|h| {
-        clank_core::harness::of(h.tool).behaviour.stop == clank_core::harness::Stop::Handoff
-    }) {
-        return false;
-    }
-    let Ok(cfg) = crate::agent_store::load_agent_config(repo, author) else {
-        return false;
-    };
-    let home = crate::cli::grok_setup::launch_home(repo, author);
+    let tool = client
+        .holder
+        .as_ref()
+        .map(|h| h.tool)
+        .filter(|tool| clank_core::harness::of(*tool).hands_off())?;
+    let cfg = crate::agent_store::load_agent_config(repo, author).ok()?;
+    let home = crate::cli::team::auto_mode_home(repo, author, tool);
     matches!(
         crate::cli::team::resolve_effective_auto_mode(cfg.as_ref(), home.as_deref()),
         Ok(clank_core::AutoMode::On)
     )
+    .then_some(tool)
 }
 
 pub(super) fn client_refusal(repo: &std::path::Path, client: &Client) -> Option<String> {
