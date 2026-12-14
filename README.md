@@ -275,6 +275,13 @@ Skipping `clank init` is fine: the first `clank agent add` in a repo
 writes the same `.clank/.gitignore` and `post-rewrite` hook, but adds
 only the agent you named — it never imports a team.)
 
+`clank agent clone alice alice-2` adds a copy of an agent that starts
+in a fork of its session: the same tool, launch profile and auto-mode
+setting, `standby` unless `--review` says otherwise, and told it is
+`alice-2`, not `alice` (nor the master). `--fresh` starts the copy in a
+new session instead. The agent's page in `clank tui` has the same
+action (`l`), where the new name is typed in.
+
 **2. You — launch the team.**
 
 ```sh
@@ -680,7 +687,7 @@ Run `clank <cmd> --help` for details; the skills carry the depth.
 | `finish` | Finalize a FINISHED plan (`-m` required; autosquash-aware) |
 | `unfinish` | Move a finalized plan back to active |
 | `rereview` | Make every reviewer review a plan's latest commit again |
-| `agent` | Roster: `add` / `make-master` / `remove` / `list` / `set-review` / `swap` / `config` / `start` |
+| `agent` | Roster: `add` / `clone` / `make-master` / `remove` / `list` / `set-review` / `swap` / `config` / `start` |
 | `team` | Your saved teams (`save` / `list` / `show` / `remove`) and your agent library (`agent add` / `agent remove` / `agent list`), shared across repos |
 | `fork` | `create` a linked worktree with the whole team's sessions forked into it (`--fresh` starts them new instead, orientation prompt intact; it seeds a fork being created, and reopening one never re-seeds); `list` / `remove`; `recover <agent> --child <id>` / `--forget` settles an OpenCode fork whose reply was lost |
 | `open` | The team workspace in zellij: a tab inside a session, a session of its own outside one |

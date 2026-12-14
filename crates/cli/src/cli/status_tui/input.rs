@@ -90,14 +90,18 @@ pub(super) enum Mode {
     /// meant "this agent"; the arrows meant something else, and
     /// nothing on the row said so (one-menu-not-five).
     AddReviews {
-        /// Index into the loop's candidate list, as `AddPicker` used.
-        candidate: usize,
+        /// Who is being added.
+        from: AddFrom,
         /// The coverage so far, as the roster spells it. Held as the
         /// SAME type the agent page toggles, so the two surfaces
         /// cannot mean different things by the same ticks.
         kind: crate::cli::teams_config::ReviewKind,
         sel: usize,
     },
+    /// Typing the name of a clone. WHICH agent is cloned, and the name
+    /// being typed, live in the loop's `clone_page`, set and cleared
+    /// with this mode and the clone's `AddReviews` and `Confirm` steps.
+    CloneName,
     /// Choosing the agent to swap IN for `out`. Same candidate list as
     /// `AddPicker` — library minus roster is exactly who may replace a
     /// member — with `out` indexing `snapshot.agents`.
@@ -171,6 +175,43 @@ pub(super) enum Mode {
     PlanInput { kind: PlanInputKind },
 }
 
+/// Who the "what do they review" step is adding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AddFrom {
+    /// The library candidate at this index in the loop's list, as
+    /// `AddPicker` used.
+    Candidate(usize),
+    /// The loop's `clone_page`.
+    Clone,
+}
+
+/// A clone being set up from an agent's page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ClonePage {
+    /// The agent being cloned, by label: a refresh can reorder the
+    /// roster under an index.
+    pub(super) from: String,
+    pub(super) name: TextInput,
+}
+
+/// Why Enter on the clone's name is refused, shown as it is typed so
+/// it is not learned only from a failed write.
+pub(super) fn clone_name_refusal(
+    name: &str,
+    agents: &[crate::cli::status::AgentAutoRow],
+) -> Option<String> {
+    if name.is_empty() {
+        return Some("type a name for the clone".to_string());
+    }
+    if let Err(e) = clank_core::ids::AgentLabel::parse(name) {
+        return Some(format!("not a valid agent name: {e}"));
+    }
+    agents
+        .iter()
+        .any(|a| a.label == name)
+        .then(|| format!("`{name}` is already on the roster"))
+}
+
 /// What the open plan-page input is FOR — picks the screen chrome, the
 /// submit action, and the validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,6 +261,9 @@ pub(super) enum DetailAction {
     /// picker: unlike every sibling action it needs a SECOND operand,
     /// since it acts on this agent AND an incoming one.
     Swap,
+    /// Add a copy of this agent under a typed name, in a fork of its
+    /// session.
+    Clone,
     /// Discard the agent's bound session and pending fork (behind the
     /// confirm) — offered only while it has either.
     ClearSession,
@@ -257,6 +301,7 @@ pub(super) fn detail_actions(
         actions.push(PromoteToMaster);
     }
     actions.push(Swap);
+    actions.push(Clone);
     if clearable {
         actions.push(ClearSession);
     }
@@ -730,6 +775,7 @@ pub(super) fn detail_hotkey(key: Key, actions: &[DetailAction]) -> Option<Detail
         Key::Char(b'f') => &[TierFinal],
         Key::Char(b'm') => &[PromoteToMaster],
         Key::Char(b's') => &[Swap],
+        Key::Char(b'l') => &[Clone],
         Key::Char(b'i') => &[Info],
         Key::Char(b'u') => &[ClearSession],
         Key::Char(b'r') => &[Reopen],
@@ -751,6 +797,7 @@ pub(super) fn detail_action_key(a: DetailAction) -> &'static str {
         TierFinal => "f",
         PromoteToMaster => "m",
         Swap => "s",
+        Clone => "l",
         Info => "i",
         ClearSession => "u",
         Reopen => "r",
@@ -1649,6 +1696,10 @@ pub(super) enum ConfirmAction {
         /// `clank agent make-master`'s job.
         tier: crate::cli::teams_config::ReviewKind,
     },
+    /// Add the loop's `clone_page`, with this coverage.
+    CloneAgent {
+        tier: crate::cli::teams_config::ReviewKind,
+    },
     /// Remove the agent at this index in `snapshot.agents`.
     RemoveAgent { idx: usize },
     /// Release the loop's [`ClearTarget`], captured in the keystroke
@@ -1718,7 +1769,10 @@ impl ConfirmAction {
     /// to No — so Enter (which follows the default) never confirms a
     /// removal, stash, or purge.
     pub(super) fn default_yes(self) -> bool {
-        matches!(self, ConfirmAction::AddCandidate { .. })
+        matches!(
+            self,
+            ConfirmAction::AddCandidate { .. } | ConfirmAction::CloneAgent { .. }
+        )
     }
     /// True for confirms that came FROM the plan page. Rendering is
     /// page-shaped for every confirm; this is only for navigation and
@@ -2379,6 +2433,7 @@ pub(super) struct PanelView<'a> {
     pub(super) seen_session: Option<&'a SeenSession>,
     pub(super) clear_target: Option<&'a ClearTarget>,
     pub(super) plan_input: Option<&'a TextInput>,
+    pub(super) clone_page: Option<&'a ClonePage>,
     pub(super) block_page: Option<&'a super::block_page::BlockPage>,
     pub(super) picker: &'a [crate::cli::status::AvailableAgent],
     /// The selected log ENTRY (index into the scroll sequence) — drawn
@@ -2435,6 +2490,7 @@ impl<'a> PanelView<'a> {
             seen_session: None,
             clear_target: None,
             plan_input: None,
+            clone_page: None,
             block_page: None,
             picker: &[],
             log_cursor: 0,
@@ -4036,12 +4092,57 @@ mod tests {
     }
 
     #[test]
+    fn every_agents_page_offers_clone_under_its_own_key() {
+        use crate::cli::teams_config::RosterRole;
+        for role in [
+            RosterRole::Master,
+            RosterRole::Commit,
+            RosterRole::Gate,
+            RosterRole::Standby,
+        ] {
+            let actions = detail_actions(role, true, true);
+            assert!(actions.contains(&DetailAction::Clone), "{role:?}");
+            let key = detail_action_key(DetailAction::Clone);
+            assert_eq!(key, "l");
+            assert_eq!(
+                detail_hotkey(Key::Char(key.as_bytes()[0]), &actions),
+                Some(DetailAction::Clone),
+                "{role:?}: the key the row shows is the key that opens it"
+            );
+            let others: Vec<_> = actions
+                .iter()
+                .filter(|a| **a != DetailAction::Clone)
+                .map(|a| detail_action_key(*a))
+                .collect();
+            assert!(!others.contains(&key), "{role:?}: {others:?}");
+        }
+    }
+
+    #[test]
+    fn the_clone_name_is_refused_as_it_is_typed() {
+        let agents = super::super::fixtures::two_agent_snap().agents;
+        let refused = |name: &str| clone_name_refusal(name, &agents);
+        assert!(refused("").is_some());
+        assert!(
+            refused("codex").is_some_and(|why| why.contains("already on the roster")),
+            "{:?}",
+            refused("codex")
+        );
+        assert!(
+            refused("carol/2").is_some_and(|why| why.contains("not a valid agent name")),
+            "{:?}",
+            refused("carol/2")
+        );
+        assert_eq!(refused("carol"), None);
+    }
+
+    #[test]
     fn detail_actions_are_reduced_for_master() {
         use crate::cli::teams_config::RosterRole;
         use DetailAction::*;
         assert_eq!(
             detail_actions(RosterRole::Master, false, false),
-            vec![ToggleAuto, Info, Swap, Back]
+            vec![ToggleAuto, Info, Swap, Clone, Back]
         );
         let reviewer = vec![
             ToggleAuto,
@@ -4051,6 +4152,7 @@ mod tests {
             Info,
             PromoteToMaster,
             Swap,
+            Clone,
             Remove,
             Back,
         ];

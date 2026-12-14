@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>clank agent clone | The clank book</title>
+<meta name="description" content="Add a copy of an agent that continues in a fork of its session">
+<script>try{var t=new URLSearchParams(location.search).get("theme");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="../book.css">
+</head>
+<body>
+<a class="skip" href="#text">Skip to the text</a>
+<header class="bar">
+  <a class="brand" href="../index.html">clank</a>
+  <a class="bar-link" href="#chapters">Commands</a>
+</header>
+<main id="text">
+  <article class="page">
+<p class="chapter-no"><a href="index.html">Command reference</a> / <a href="clank-agent.html">clank agent</a></p>
+<h1>clank agent clone</h1>
+<p class="lede">Add a copy of an agent that continues in a fork of its session</p>
+<p>The copy gets the source&#39;s tool, launch profile and auto-mode setting, and the tier from <code>--review</code> (<code>standby</code> when omitted; a clone is never the master, <code>agent make-master</code> does that). Its first start forks the source&#39;s session, with a prompt telling it who it now is; <code>--fresh</code> starts it in a new session instead, as does a session that cannot be forked. Like <code>agent add</code>, it only changes the roster: the status TUI opens the new agent&#39;s pane.</p>
+<h2 id="usage">Usage</h2>
+<p class="usage"><samp>clank agent clone [OPTIONS] &lt;FROM&gt; &lt;NAME&gt;</samp></p>
+<h2 id="arguments">Arguments</h2>
+<dl class="terms">
+  <dt id="arg-from"><code>&lt;FROM&gt;</code></dt>
+  <dd>
+<p>Agent to copy. Must be on the roster</p>
+  </dd>
+  <dt id="arg-name"><code>&lt;NAME&gt;</code></dt>
+  <dd>
+<p>Label for the copy. Must not be on the roster</p>
+  </dd>
+</dl>
+<h2 id="options">Options</h2>
+<dl class="terms">
+  <dt id="option-review"><code>--review &lt;REVIEW&gt;</code></dt>
+  <dd>
+<p>Tier for the copy: <code>commit</code>, <code>plan</code>, <code>final</code>, <code>gate</code>, or <code>standby</code>. Omitted, it is <code>standby</code></p>
+<p>Possible values:</p>
+<ul>
+<li><code>commit</code></li>
+<li><code>plan</code></li>
+<li><code>final</code></li>
+<li><code>gate</code></li>
+<li><code>standby</code>: Reviews nothing; woken for everything else</li>
+</ul>
+  </dd>
+  <dt id="option-fresh"><code>--fresh</code></dt>
+  <dd>
+<p>Start the copy in a new session instead of a fork of the source&#39;s</p>
+  </dd>
+  <dt id="option-repo"><code>--repo &lt;PATH&gt;</code></dt>
+  <dd>
+<p>Repo root. Defaults to the cwd&#39;s git toplevel</p>
+  </dd>
+  <dt id="option-help"><code>-h, --help</code></dt>
+  <dd>
+<p>Print help (see a summary with &#39;-h&#39;)</p>
+  </dd>
+</dl>
+<h2 id="examples">Examples</h2>
+<pre><code># a standby that shares the master&#39;s context
+clank agent clone alice alice-2
+# a commit reviewer with the same launch profile, starting fresh
+clank agent clone bob bob-2 --review commit --fresh</code></pre>
+  </article>
+</main>
+<nav class="rail" id="chapters" aria-label="Commands">
+  <div class="rail-inner">
+    <a class="brand" href="../index.html">clank</a>
+    <span class="brand-sub">Command reference</span>
+    <ol class="chapters commands">
+        <li><a href="index.html">All commands</a></li>
+        <li><a href="clank-agent.html">clank agent</a></li>
+        <li><a href="clank-as.html">clank as</a></li>
+        <li><a href="clank-attend.html">clank attend</a></li>
+        <li><a href="clank-auto.html">clank auto</a></li>
+        <li><a href="clank-block.html">clank block</a></li>
+        <li><a href="clank-config.html">clank config</a></li>
+        <li><a href="clank-diff.html">clank diff</a></li>
+        <li><a href="clank-doctor.html">clank doctor</a></li>
+        <li><a href="clank-events.html">clank events</a></li>
+        <li><a href="clank-export.html">clank export</a></li>
+        <li><a href="clank-feedback.html">clank feedback</a></li>
+        <li><a href="clank-finish.html">clank finish</a></li>
+        <li><a href="clank-fork.html">clank fork</a></li>
+        <li><a href="clank-html.html">clank html</a></li>
+        <li><a href="clank-init.html">clank init</a></li>
+        <li><a href="clank-log.html">clank log</a></li>
+        <li><a href="clank-nudge.html">clank nudge</a></li>
+        <li><a href="clank-open.html">clank open</a></li>
+        <li><a href="clank-pick.html">clank pick</a></li>
+        <li><a href="clank-purge.html">clank purge</a></li>
+        <li><a href="clank-queue.html">clank queue</a></li>
+        <li><a href="clank-remote.html">clank remote</a></li>
+        <li><a href="clank-rereview.html">clank rereview</a></li>
+        <li><a href="clank-run.html">clank run</a></li>
+        <li><a href="clank-send.html">clank send</a></li>
+        <li><a href="clank-setup.html">clank setup</a></li>
+        <li><a href="clank-stash.html">clank stash</a></li>
+        <li><a href="clank-status.html">clank status</a></li>
+        <li><a href="clank-team.html">clank team</a></li>
+        <li><a href="clank-tui.html">clank tui</a></li>
+        <li><a href="clank-unfinish.html">clank unfinish</a></li>
+        <li><a href="clank-user-command.html">clank user-command</a></li>
+        <li><a href="clank-wait.html">clank wait</a></li>
+    </ol>
+    <p class="rail-foot"><a href="../index.html">Back to the book</a></p>
+  </div>
+</nav>
+</body>
+</html>

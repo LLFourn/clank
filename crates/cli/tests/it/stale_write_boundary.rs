@@ -72,8 +72,8 @@ const UNGATED: &[(&str, &str, &str)] = &[
     ),
     (
         "cli/agent.rs",
-        "edit_roster",
-        "OWN: opens the roster lock file; the roster is saved through repo_config, which asks",
+        "remove_created",
+        "OWN: removes only what its own roster transaction created, before the config lock is released",
     ),
     (
         "cli/claude_trust.rs",

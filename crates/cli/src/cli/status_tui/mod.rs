@@ -271,7 +271,8 @@ fn apply_confirm(
         // post-confirm revalidation needs.
         ConfirmAction::KillAttended
         | ConfirmAction::ClearSession { .. }
-        | ConfirmAction::RestartSource => Ok(()),
+        | ConfirmAction::RestartSource
+        | ConfirmAction::CloneAgent { .. } => Ok(()),
         ConfirmAction::AddCandidate { idx, tier } => {
             if let Some(c) = picker.get(idx)
                 && let Ok(label) = clank_core::ids::AgentLabel::parse(&c.label)
@@ -306,6 +307,28 @@ fn apply_confirm(
         | ConfirmAction::PurgeArtifacts
         | ConfirmAction::PurgeDrop { .. } => Ok(()),
     }
+}
+
+/// The confirmed clone, through the core `clank agent clone` runs.
+fn apply_clone(
+    repo: &std::path::Path,
+    home: Option<&std::path::Path>,
+    page: Option<&ClonePage>,
+    tier: crate::cli::teams_config::ReviewKind,
+) -> anyhow::Result<()> {
+    let page = page.ok_or_else(|| anyhow::anyhow!("no clone is being set up"))?;
+    let label = |s: &str| {
+        clank_core::ids::AgentLabel::parse(s)
+            .map_err(|e| anyhow::anyhow!("invalid agent label `{s}`: {e}"))
+    };
+    crate::cli::agent::clone_repo_agent(
+        repo,
+        home,
+        &label(&page.from)?,
+        &label(&page.name.buf)?,
+        Some(tier),
+        false,
+    )
 }
 
 /// Execute a plan-page confirm via the SAME cores the CLI verbs run —
@@ -1472,6 +1495,7 @@ fn apply_detail_action(
         DetailAction::ClearSession => {
             unreachable!("the loop opens the clear confirm through open_clear_confirm")
         }
+        DetailAction::Clone => unreachable!("the loop opens the clone page with its buffer"),
         // The request itself goes to the zellij worker at the call
         // site (this function holds no worker); the page stays open
         // and the answer lands in the notice row.
@@ -1632,7 +1656,15 @@ fn roster_confirm_after_decision(
         // review, with the coverage the operator had already chosen.
         ConfirmAction::AddCandidate { idx, tier } if idx < picker_len => (
             Mode::AddReviews {
-                candidate: idx,
+                from: AddFrom::Candidate(idx),
+                kind: tier,
+                sel: 0,
+            },
+            false,
+        ),
+        ConfirmAction::CloneAgent { tier } => (
+            Mode::AddReviews {
+                from: AddFrom::Clone,
                 kind: tier,
                 sel: 0,
             },
@@ -1642,6 +1674,33 @@ fn roster_confirm_after_decision(
             (Mode::AgentDetail { idx, sel: 0 }, false)
         }
         _ => (Mode::AgentPanel { sel: add_row }, true),
+    }
+}
+
+/// One keystroke's outcome on the clone's name. Enter goes on only for
+/// a name [`clone_name_refusal`] accepts, which the page already shows;
+/// Esc returns to the source's page with the clone dropped.
+fn clone_name_step(
+    outcome: InputNav,
+    page: &mut Option<ClonePage>,
+    agents: &[crate::cli::status::AgentAutoRow],
+) -> Mode {
+    match (outcome, page.as_ref()) {
+        (InputNav::Submit, Some(p)) if clone_name_refusal(&p.name.buf, agents).is_none() => {
+            Mode::AddReviews {
+                from: AddFrom::Clone,
+                kind: crate::cli::teams_config::ReviewKind::Standby,
+                sel: 0,
+            }
+        }
+        (InputNav::Submit | InputNav::None, Some(_)) => Mode::CloneName,
+        (InputNav::Cancel, _) | (_, None) => page
+            .take()
+            .and_then(|p| relocate_detail(&p.from, agents))
+            .map_or(Mode::AgentPanel { sel: 0 }, |idx| Mode::AgentDetail {
+                idx,
+                sel: 0,
+            }),
     }
 }
 
@@ -1714,7 +1773,10 @@ fn candidate_index(mode: Mode) -> Option<usize> {
     match mode {
         Mode::AddPicker { sel } => Some(sel),
         Mode::SwapPicker { sel, .. } => Some(sel),
-        Mode::AddReviews { candidate, .. } => Some(candidate),
+        Mode::AddReviews {
+            from: AddFrom::Candidate(candidate),
+            ..
+        } => Some(candidate),
         Mode::Confirm {
             action: ConfirmAction::AddCandidate { idx, .. },
         } => Some(idx),
@@ -3662,6 +3724,9 @@ pub(crate) async fn run_tui(
     // The open plan-page text input's buffer (Mode::PlanInput carries
     // only the KIND — same Copy-preserving split as `plan_page`).
     let mut plan_input: Option<TextInput> = None;
+    // INVARIANT: `Some` ⟺ mode is `CloneName`, the clone's
+    // `AddReviews` or its `Confirm`.
+    let mut clone_page: Option<ClonePage> = None;
     // INVARIANT: `Some` ⟺ mode is `BlockPage`.
     let mut block_page: Option<block_page::BlockPage> = None;
     // Spinner animation frame. The ONLY state an animation tick mutates.
@@ -4023,6 +4088,7 @@ pub(crate) async fn run_tui(
             commit_page: commit_page.as_ref(),
             event_page: event_page.as_ref(),
             plan_input: plan_input.as_ref(),
+            clone_page: clone_page.as_ref(),
             block_page: block_page.as_ref(),
             picker: &picker,
             log_cursor: log.cursor,
@@ -4162,7 +4228,7 @@ pub(crate) async fn run_tui(
                 let mut inbuf = batch.input.as_slice();
                 loop {
                     let text_mode = match mode {
-                        Mode::PlanInput { .. } | Mode::PauseInput => true,
+                        Mode::PlanInput { .. } | Mode::PauseInput | Mode::CloneName => true,
                         Mode::BlockPage => block_page.as_ref().is_some_and(|p| p.typing),
                         _ => false,
                     };
@@ -4274,6 +4340,12 @@ pub(crate) async fn run_tui(
                                     }
                                     InputNav::None => {}
                                 }
+                            } else if matches!(mode, Mode::CloneName) {
+                                let outcome = clone_page
+                                    .as_mut()
+                                    .map(|p| text_input_nav(&mut p.name, tk))
+                                    .unwrap_or(InputNav::Cancel);
+                                mode = clone_name_step(outcome, &mut clone_page, &snapshot.agents);
                             }
                             continue;
                         }
@@ -4490,25 +4562,20 @@ pub(crate) async fn run_tui(
                             }
                             continue;
                         }
-                        Mode::AddReviews {
-                            candidate,
-                            kind,
-                            sel,
-                        } => {
+                        Mode::AddReviews { from, kind, sel } => {
                             use crate::cli::status_tui::input::AddReviewNav;
                             match crate::cli::status_tui::input::add_review_nav(sel, k) {
                                 AddReviewNav::Quit => break 'evloop,
                                 // Nothing is written until Confirm, so
                                 // stepping back leaves the roster alone.
                                 AddReviewNav::Back => {
-                                    mode = Mode::AddPicker { sel: candidate };
+                                    mode = match from {
+                                        AddFrom::Candidate(sel) => Mode::AddPicker { sel },
+                                        AddFrom::Clone => Mode::CloneName,
+                                    };
                                 }
                                 AddReviewNav::MoveCursor(s) => {
-                                    mode = Mode::AddReviews {
-                                        candidate,
-                                        kind,
-                                        sel: s,
-                                    };
+                                    mode = Mode::AddReviews { from, kind, sel: s };
                                 }
                                 AddReviewNav::Toggle(a) => {
                                     // The roster's own rule, so the two
@@ -4517,17 +4584,17 @@ pub(crate) async fn run_tui(
                                     let kind =
                                         crate::cli::status_tui::input::tier_after_toggle(kind, a)
                                             .unwrap_or(kind);
-                                    mode = Mode::AddReviews {
-                                        candidate,
-                                        kind,
-                                        sel,
-                                    };
+                                    mode = Mode::AddReviews { from, kind, sel };
                                 }
                                 AddReviewNav::Confirm => {
                                     mode = Mode::Confirm {
-                                        action: ConfirmAction::AddCandidate {
-                                            idx: candidate,
-                                            tier: kind,
+                                        action: match from {
+                                            AddFrom::Candidate(idx) => {
+                                                ConfirmAction::AddCandidate { idx, tier: kind }
+                                            }
+                                            AddFrom::Clone => {
+                                                ConfirmAction::CloneAgent { tier: kind }
+                                            }
                                         },
                                     };
                                 }
@@ -4833,6 +4900,15 @@ pub(crate) async fn run_tui(
                                         clear_target = Some(target);
                                     }
                                 }
+                                DetailNav::Activate(DetailAction::Clone) => {
+                                    if let Some(agent) = snapshot.agents.get(idx) {
+                                        clone_page = Some(ClonePage {
+                                            from: agent.label.clone(),
+                                            name: TextInput::default(),
+                                        });
+                                        mode = Mode::CloneName;
+                                    }
+                                }
                                 DetailNav::Activate(action) => {
                                     // Swap opens a picker, so its
                                     // candidates must be read FRESH here —
@@ -4901,7 +4977,7 @@ pub(crate) async fn run_tui(
                             Key::Enter => {
                                 if sel < picker.len() {
                                     mode = Mode::AddReviews {
-                                        candidate: sel,
+                                        from: AddFrom::Candidate(sel),
                                         kind: crate::cli::teams_config::ReviewKind::Commit,
                                         sel: 0,
                                     };
@@ -5091,13 +5167,22 @@ pub(crate) async fn run_tui(
                                 }
                                 let mut roster_write_succeeded = false;
                                 if go {
-                                    match apply_confirm(
-                                        action,
-                                        &repo,
-                                        home.as_deref(),
-                                        &snapshot,
-                                        &picker,
-                                    ) {
+                                    let applied = match action {
+                                        ConfirmAction::CloneAgent { tier } => apply_clone(
+                                            &repo,
+                                            home.as_deref(),
+                                            clone_page.as_ref(),
+                                            tier,
+                                        ),
+                                        _ => apply_confirm(
+                                            action,
+                                            &repo,
+                                            home.as_deref(),
+                                            &snapshot,
+                                            &picker,
+                                        ),
+                                    };
+                                    match applied {
                                         Ok(()) => roster_write_succeeded = true,
                                         Err(e) => {
                                             detail = Some(Overlay::error(
@@ -5119,6 +5204,7 @@ pub(crate) async fn run_tui(
                                 );
                                 if roster_write_succeeded {
                                     refresh_pending = true;
+                                    clone_page = None;
                                 }
                                 if clear_picker {
                                     picker.clear();
@@ -5130,7 +5216,10 @@ pub(crate) async fn run_tui(
                         // with text_mode=true, so every key routed here
                         // is a TextKey handled above — but the match
                         // must stay exhaustive.
-                        Mode::PlanInput { .. } | Mode::PauseInput | Mode::BlockPage => {}
+                        Mode::PlanInput { .. }
+                        | Mode::PauseInput
+                        | Mode::CloneName
+                        | Mode::BlockPage => {}
                         // The plan-actions page (tui-plan-actions-page).
                         Mode::EventDetail { sel } => {
                             let Some(ep) = event_page.clone() else {
@@ -5867,8 +5956,34 @@ pub(crate) async fn run_tui(
                     // The candidate is re-located by label the way the
                     // picker's is; a list that changed under the step
                     // must not add a DIFFERENT agent.
+                    // A clone names its source by label; it is set up
+                    // until that agent leaves the roster.
+                    Mode::CloneName
+                    | Mode::AddReviews {
+                        from: AddFrom::Clone,
+                        ..
+                    }
+                    | Mode::Confirm {
+                        action: ConfirmAction::CloneAgent { .. },
+                    } => {
+                        if clone_page
+                            .as_ref()
+                            .and_then(|p| relocate_detail(&p.from, &snapshot.agents))
+                            .is_some()
+                        {
+                            mode
+                        } else {
+                            clone_page = None;
+                            Mode::AgentPanel {
+                                sel: input::add_row_index(&panel_row_list(
+                                    &snapshot,
+                                    cols as usize,
+                                )),
+                            }
+                        }
+                    }
                     Mode::AddReviews {
-                        candidate,
+                        from: AddFrom::Candidate(candidate),
                         kind,
                         sel,
                     } => match rebind_picker_sel_by_label(
@@ -5877,7 +5992,7 @@ pub(crate) async fn run_tui(
                         &picker,
                     ) {
                         Some(candidate) => Mode::AddReviews {
-                            candidate,
+                            from: AddFrom::Candidate(candidate),
                             kind,
                             sel,
                         },
@@ -9489,7 +9604,7 @@ pub(crate) mod tests {
             Mode::AddPicker { sel: 2 },
             Mode::SwapPicker { out: 0, sel: 2 },
             Mode::AddReviews {
-                candidate: 2,
+                from: AddFrom::Candidate(2),
                 kind: ReviewKind::Commit,
                 sel: 0,
             },
@@ -9552,7 +9667,7 @@ pub(crate) mod tests {
             ),
             (
                 Mode::AddReviews {
-                    candidate: 1,
+                    from: AddFrom::Candidate(1),
                     kind: crate::cli::teams_config::ReviewKind::Commit,
                     sel: 0
                 },
@@ -9915,6 +10030,7 @@ pub(crate) mod tests {
             seen_session: None,
             clear_target: None,
             plan_input: None,
+            clone_page: None,
             block_page: None,
             mode,
             picker: &[],
@@ -11237,6 +11353,103 @@ pub(crate) mod tests {
         );
         // Missing → None (the overlay shows "plan file not found").
         assert!(read_plan_markdown(p, "nope").is_none());
+    }
+
+    fn clone_page(name: &str) -> Option<ClonePage> {
+        Some(ClonePage {
+            from: "claude".into(),
+            name: TextInput::prefilled(name),
+        })
+    }
+
+    #[test]
+    fn the_clone_name_goes_on_only_when_it_can_be_added() {
+        use crate::cli::teams_config::ReviewKind;
+        let agents = two_agent_snap().agents;
+        for refused in ["", "codex", "carol/2"] {
+            let mut page = clone_page(refused);
+            assert_eq!(
+                clone_name_step(InputNav::Submit, &mut page, &agents),
+                Mode::CloneName,
+                "`{refused}` stays on the name"
+            );
+            assert_eq!(page, clone_page(refused), "and keeps what was typed");
+        }
+        let mut page = clone_page("carol");
+        assert_eq!(
+            clone_name_step(InputNav::Submit, &mut page, &agents),
+            Mode::AddReviews {
+                from: AddFrom::Clone,
+                kind: ReviewKind::Standby,
+                sel: 0,
+            },
+            "standby is the coverage a clone starts from"
+        );
+        assert_eq!(
+            clone_name_step(InputNav::Cancel, &mut page, &agents),
+            Mode::AgentDetail { idx: 0, sel: 0 },
+            "esc returns to the source's page"
+        );
+        assert_eq!(page, None, "with nothing kept");
+    }
+
+    #[test]
+    fn a_confirmed_clone_runs_the_core_with_the_typed_name_and_tier() {
+        use crate::cli::teams_config::{ReviewKind, RosterRole};
+        let repo = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(repo.path().join(".clank")).unwrap();
+        std::fs::write(
+            repo.path().join(".clank/config.json"),
+            r#"{"agents":{"claude":{"tool":"claude","role":"master"},"codex":{"tool":"codex","role":"commit"}}}"#,
+        )
+        .unwrap();
+
+        apply_clone(
+            repo.path(),
+            None,
+            clone_page("carol").as_ref(),
+            ReviewKind::Plan,
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(crate::cli::monitor::runtime_path(
+            &dunce::canonicalize(repo.path()).unwrap(),
+            "roster",
+        ));
+
+        let carol = clank_core::ids::AgentLabel::parse("carol").unwrap();
+        let roster = crate::agent_store::repo_config::read(repo.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(roster.agents[&carol].role, RosterRole::Plan);
+        assert_eq!(roster.agents[&carol].tool, clank_core::vocab::Tool::Claude);
+        let spec = crate::cli::fork::load_fork_spec(repo.path(), &carol)
+            .unwrap()
+            .expect("cloned through the core, which seeds the fork");
+        assert!(spec.prompt.contains("`carol`"), "{}", spec.prompt);
+    }
+
+    #[test]
+    fn a_refused_clone_returns_to_its_coverage() {
+        use crate::cli::teams_config::ReviewKind;
+        assert_eq!(
+            roster_confirm_after_decision(
+                ConfirmAction::CloneAgent {
+                    tier: ReviewKind::Final
+                },
+                false,
+                0,
+                2,
+                2
+            ),
+            (
+                Mode::AddReviews {
+                    from: AddFrom::Clone,
+                    kind: ReviewKind::Final,
+                    sel: 0
+                },
+                false
+            )
+        );
     }
 
     #[test]

@@ -126,6 +126,25 @@ pub fn update_agent_config(
     mutate_locked(&guard, edit)
 }
 
+/// [`update_agent_config`] for a config that must not exist yet: refuses
+/// one that does, and returns the file it created, so a caller undoing
+/// its own writes removes exactly that.
+pub(crate) fn create_agent_config(
+    repo: &Path,
+    label: &AgentLabel,
+    edit: impl FnOnce(&mut AgentConfig),
+) -> anyhow::Result<PathBuf> {
+    let guard = StateGuard::acquire(repo, label)?;
+    let path = config_in(guard.agent_dir());
+    anyhow::ensure!(
+        path.symlink_metadata().is_err(),
+        "`{}` already exists",
+        path.display()
+    );
+    mutate_locked(&guard, edit)?;
+    Ok(path)
+}
+
 /// [`update_agent_config`] for an edit that can refuse: a refusal
 /// leaves the file exactly as it was, absent included.
 pub fn try_update_agent_config<T>(
