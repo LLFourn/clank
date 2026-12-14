@@ -4716,20 +4716,20 @@ fn clear_confirm_body(
     let mut says = vec![format!(
         "{what}, so {label}'s next start is a fresh session."
     )];
-    match target.fork.as_ref().and_then(|f| f.opencode.as_ref()) {
-        Some(crate::cli::fork::OpenCodeForkIntent {
-            child_id: Some(child),
-        }) => says.push(format!(
-            "OpenCode already made child session {child} for that fork. Discarding the \
-                 fork does not delete it; delete it in OpenCode if it is unwanted."
-        )),
-        Some(crate::cli::fork::OpenCodeForkIntent { child_id: None }) => says.push(
-            "OpenCode was asked to fork and its reply was lost, so a child session may \
-             exist. Discarding the fork does not delete one; look for it with `opencode \
-             session list` in the source repo."
-                .to_string(),
-        ),
-        None => {}
+    if let Some(fork) = target.fork.as_ref() {
+        match &fork.fork_request {
+            Some(crate::cli::fork::ForkRequest {
+                child_id: Some(child),
+            }) => says.push(format!(
+                "{tool} already made child session {child} for that fork. Discarding the \
+                 fork does not delete it; delete it in {tool} if it is unwanted.",
+                tool = fork.tool.as_str()
+            )),
+            Some(crate::cli::fork::ForkRequest { child_id: None }) => {
+                says.push(crate::cli::fork_child::lost_reply_hint(fork.tool))
+            }
+            None => {}
+        }
     }
     if presence != super::input::Presence::Missing {
         says.push(format!(
@@ -14263,8 +14263,8 @@ mod tests {
         }
     }
 
-    /// The confirm names what it discards, and that discarding a fork
-    /// OpenCode was already asked for leaves any child it made in OpenCode.
+    /// The confirm names what it discards, and that discarding a fork the
+    /// tool was already asked for leaves any child it made in that tool.
     #[test]
     fn the_clear_confirm_names_the_session_the_pending_fork_or_both() {
         use crate::cli::opencode_fork::tests::{CHILD, SOURCE, opencode_spec};
@@ -14272,7 +14272,7 @@ mod tests {
         let label = clank_core::ids::AgentLabel::parse("grok").unwrap();
         let fork = |child: Option<Option<&str>>| {
             let mut spec = opencode_spec();
-            spec.opencode = child.map(|c| crate::cli::fork::OpenCodeForkIntent {
+            spec.fork_request = child.map(|c| crate::cli::fork::ForkRequest {
                 child_id: c.map(String::from),
             });
             crate::cli::fork::save_fork_spec(repo.path(), &label, &spec).unwrap();
@@ -14306,7 +14306,7 @@ mod tests {
         );
         assert!(!said.contains("Forgets"), "{said}");
         assert!(
-            !said.contains("OpenCode"),
+            !said.contains("child session") && !said.contains("asked to fork"),
             "nothing was asked of OpenCode: {said}"
         );
 
@@ -14336,6 +14336,21 @@ mod tests {
         let said = text(&lost);
         assert!(
             said.contains("may exist") && said.contains("opencode session list"),
+            "{said}"
+        );
+
+        let mut agy = crate::cli::agy_fork::tests::agy_spec();
+        agy.fork_request = Some(crate::cli::fork::ForkRequest { child_id: None });
+        crate::cli::fork::save_fork_spec(repo.path(), &label, &agy).unwrap();
+        let agy_lost = crate::cli::status_tui::input::ClearTarget {
+            fork: crate::cli::fork::pending_fork(repo.path(), &label).unwrap(),
+            ..lost
+        };
+        let said = text(&agy_lost);
+        assert!(
+            said.contains("agy was asked to fork")
+                && said.contains("agy conversations list")
+                && !said.contains("opencode"),
             "{said}"
         );
     }

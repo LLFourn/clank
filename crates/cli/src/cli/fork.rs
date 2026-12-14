@@ -10,7 +10,9 @@
 //! env-var hook. Both tools fork CLEANLY — verified against
 //! installed binaries 2026-06-10. Grok instead reserves a child ID and
 //! prepares its history in the target cwd through ACP before interactive
-//! launch; its intent is consumed only when that child binds.
+//! launch; its intent is consumed only when that child binds. OpenCode and
+//! agy ask their tool for the child before launch ([`super::fork_child`]),
+//! bind it, and launch it as an ordinary resume.
 //!
 //! Opening follows the bare-verb convention
 //! (clank-open-zellij-context): inside zellij the new tab opens by
@@ -45,23 +47,28 @@ pub struct ForkSpec {
     /// Grok's durable launch intent. Absent in legacy specs and other tools.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grok: Option<GrokForkIntent>,
-    /// Absent until OpenCode's `session.fork` is requested.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opencode: Option<OpenCodeForkIntent>,
+    /// Absent until a tool that makes its child on request is asked to
+    /// fork. Specs from before agy forked spell it `opencode`.
+    #[serde(default, alias = "opencode", skip_serializing_if = "Option::is_none")]
+    pub fork_request: Option<ForkRequest>,
 }
 
 impl ForkSpec {
-    /// An OpenCode child with a source is prepared and bound before it
-    /// launches; without one it launches fresh and binds itself.
-    pub(crate) fn prepares_opencode_child(&self) -> bool {
-        self.tool == clank_core::vocab::Tool::OpenCode && self.from_session.is_some()
+    /// A child of an OpenCode or agy source is made, recorded and bound
+    /// before it launches; without a source the launch is fresh and binds
+    /// itself.
+    pub(crate) fn prepares_child(&self) -> bool {
+        matches!(
+            self.tool,
+            clank_core::vocab::Tool::OpenCode | clank_core::vocab::Tool::Agy
+        ) && self.from_session.is_some()
     }
 }
 
-/// Written before `session.fork` is sent, so a lost reply is never taken
-/// for no request; `child_id` is written as soon as a reply names it.
+/// Written before the tool is asked to fork, so a lost reply is never
+/// taken for no request; `child_id` is written as soon as a reply names it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct OpenCodeForkIntent {
+pub struct ForkRequest {
     #[serde(default)]
     pub child_id: Option<String>,
 }
@@ -93,10 +100,6 @@ pub(crate) enum SeedSource {
     /// A binding existed, but its transcript is gone. Carries the dead
     /// id so the caller can see which session was abandoned.
     FreshStale { dead: String },
-    /// A binding existed, but its tool cannot fork a session: agy 1.5.25
-    /// only resumes a conversation in place, and resuming it from the fork
-    /// would put two processes on one conversation. Carries the source id.
-    FreshUnforkable { source: String },
     /// `--fresh`: the operator asked for a clean start, so the
     /// binding was not consulted. Distinct from the other two because
     /// nothing is WRONG here — a warning about a missing or dead
@@ -125,9 +128,6 @@ pub(crate) fn classify_binding(
     }
     match bound {
         None => (None, SeedSource::FreshNoBinding),
-        Some(sid) if tool == clank_core::vocab::Tool::Agy => {
-            (None, SeedSource::FreshUnforkable { source: sid })
-        }
         Some(sid) => {
             // Grok preparation owns the authoritative lookup using the launch
             // profile's GROK_HOME/HOME. The generic ~/.grok probe here could
@@ -170,13 +170,6 @@ pub(crate) fn summarize_seeds(members: &[(String, SeedSource)], source: &Path) -
             _ => None,
         })
         .collect();
-    let unforkable: Vec<String> = members
-        .iter()
-        .filter_map(|(l, s)| match s {
-            SeedSource::FreshUnforkable { source } => Some(format!("{l} ({source})")),
-            _ => None,
-        })
-        .collect();
     let mut warnings = Vec::new();
     if !no_binding.is_empty() {
         warnings.push(format!(
@@ -190,13 +183,6 @@ pub(crate) fn summarize_seeds(members: &[(String, SeedSource)], source: &Path) -
             "warning: bound session no longer exists for: {} — fresh session(s) will be created \
              on launch",
             stale.join(", ")
-        ));
-    }
-    if !unforkable.is_empty() {
-        warnings.push(format!(
-            "warning: agy cannot fork a conversation for: {} — fresh session(s) will be created \
-             on launch",
-            unforkable.join(", ")
         ));
     }
     let to_fork = members
@@ -380,10 +366,10 @@ pub fn take_fork_spec(repo: &Path, label: &AgentLabel) -> anyhow::Result<Option<
 pub(crate) struct PendingFork {
     pub(crate) tool: clank_core::vocab::Tool,
     pub(crate) from_session: Option<String>,
-    /// Present once OpenCode was asked to fork: an OpenCode session may
-    /// exist for it, which discarding the intent leaves in place.
+    /// Present once the tool was asked to fork: a child session may exist
+    /// for it, which discarding the intent leaves in place.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) opencode: Option<OpenCodeForkIntent>,
+    pub(crate) fork_request: Option<ForkRequest>,
     /// Two reads that parse alike can still differ, and a discard must
     /// remove only the intent that was shown.
     #[serde(skip)]
@@ -407,7 +393,7 @@ fn pending_at(path: &Path) -> anyhow::Result<Option<PendingFork>> {
     Ok(Some(PendingFork {
         tool: spec.tool,
         from_session: spec.from_session,
-        opencode: spec.opencode,
+        fork_request: spec.fork_request,
         record,
     }))
 }
@@ -446,13 +432,10 @@ pub async fn run(args: ForkArgs) -> anyhow::Result<()> {
             let label = AgentLabel::parse(&a.label)
                 .map_err(|e| anyhow::anyhow!("invalid agent label `{}`: {e}", a.label))?;
             let recovery = match a.child {
-                Some(id) => super::opencode_fork::Recovery::Adopt(id),
-                None => super::opencode_fork::Recovery::Forget,
+                Some(id) => super::fork_child::Recovery::Adopt(id),
+                None => super::fork_child::Recovery::Forget,
             };
-            eprintln!(
-                "{}",
-                super::opencode_fork::recover(&repo, &label, recovery)?
-            );
+            eprintln!("{}", super::fork_child::recover(&repo, &label, recovery)?);
             Ok(())
         }
     }
@@ -843,7 +826,9 @@ pub async fn run_fork(args: &ForkCreateArgs, home: Option<&Path>) -> anyhow::Res
         // no transcript and no error, and the fork's gate then waits
         // forever on a reviewer that never started. One decision
         // drives the spec, the warnings and the counts.
-        let (from_session, source_kind) = classify_binding(tool, bound, home, args.fresh);
+        let store = crate::session_probe::store_home(agent.launch.as_ref(), &dest, home);
+        let (from_session, source_kind) =
+            classify_binding(tool, bound, store.as_deref(), args.fresh);
         classified.push((label.as_str().to_string(), source_kind));
         seeds.push(MemberSeed {
             label: label.clone(),
@@ -977,7 +962,7 @@ pub async fn run_fork(args: &ForkCreateArgs, home: Option<&Path>) -> anyhow::Res
     for seed in &seeds {
         let label = &seed.label;
         let mut spec = ForkSpec {
-            opencode: None,
+            fork_request: None,
             tool: seed.tool,
             from_session: seed.from_session.clone(),
             grok: if seed.tool == clank_core::vocab::Tool::Grok {
@@ -993,7 +978,7 @@ pub async fn run_fork(args: &ForkCreateArgs, home: Option<&Path>) -> anyhow::Res
             label = label.as_str(),
             kind_word = if args.clone { "clone" } else { "worktree" },
             source_path = source.display(),
-            bind_note = if spec.prepares_opencode_child() {
+            bind_note = if spec.prepares_child() {
                 String::new()
             } else {
                 format!(
@@ -1589,6 +1574,66 @@ detached
         );
     }
 
+    /// An agy source whose conversation is stored only under its launch
+    /// profile's HOME, not the caller's: the fork keeps the source, and the
+    /// fork's preparation asks the agy of that same HOME.
+    #[tokio::test]
+    async fn a_profile_local_agy_conversation_is_forked_by_that_profiles_agy() {
+        use crate::cli::agy_fork::tests::{CHILD, Fake, SOURCE};
+        use crate::cli::teams_config::{RepoConfigFile, RosterAgent, RosterRole};
+        let source = init_repo_with_commit();
+        let caller = tempfile::tempdir().unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let store = profile.path().join(".gemini/antigravity-cli/conversations");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join(format!("{SOURCE}.db")), b"").unwrap();
+        let label = AgentLabel::parse("ag").unwrap();
+        let launch = clank_core::agent_config::LaunchConfig {
+            command: None,
+            args: Vec::new(),
+            env: [(
+                "HOME".to_string(),
+                profile.path().to_string_lossy().into_owned(),
+            )]
+            .into(),
+        };
+        let mut config = RepoConfigFile::default();
+        config.agents.insert(
+            label.clone(),
+            RosterAgent {
+                tool: clank_core::vocab::Tool::Agy,
+                launch: Some(launch.clone()),
+                initial_prompt: None,
+                role: RosterRole::Master,
+            },
+        );
+        crate::agent_store::repo_config::store(source.path(), &config);
+        crate::agent_store::state::tests::bind(
+            &crate::agent_store::agents_root(source.path()).join("ag"),
+            clank_core::vocab::Tool::Agy,
+            SOURCE,
+        );
+
+        let dest = run_fork(&fork_args("ag-fork", source.path()), Some(caller.path()))
+            .await
+            .unwrap();
+        let spec = load_fork_spec(&dest, &label).unwrap().unwrap();
+        assert_eq!(spec.from_session.as_deref(), Some(SOURCE));
+
+        let acp = Fake::agy();
+        let backend = crate::cli::agent::agy_backend(&dest, Some(&launch));
+        let child = crate::cli::agy_fork::prepare(&dest, &label, &backend, None, &acp)
+            .await
+            .unwrap();
+        assert_eq!(child.id.as_str(), CHILD);
+        let calls = acp.calls.lock().unwrap();
+        assert_eq!(calls[0].1, SOURCE);
+        assert_eq!(
+            calls[0].0.env.get("HOME").map(String::as_str),
+            profile.path().to_str()
+        );
+    }
+
     /// A HOME in which `sid` IS resumable for claude.
     fn home_with_claude_session(sid: &str) -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
@@ -1730,24 +1775,28 @@ detached
         assert_eq!(kind, SeedSource::FreshNoBinding);
     }
 
-    /// agy resumes a conversation only in place, so a fork of a bound agy
-    /// agent starts fresh and says why, naming the conversation it left.
+    /// A bound agy conversation is forked while agy's store holds it, and
+    /// started fresh once it is gone.
     #[test]
-    fn a_bound_agy_agent_forks_fresh_and_is_warned_about() {
+    fn a_bound_agy_agent_forks_while_its_conversation_is_stored() {
         let sid = "432e3230-0fe6-4203-8cbf-f9863b53e417";
-        let (from_session, kind) =
-            classify_binding(clank_core::vocab::Tool::Agy, Some(sid.into()), None, false);
-        assert_eq!(from_session, None);
-        assert_eq!(kind, SeedSource::FreshUnforkable { source: sid.into() });
-        let report = summarize_seeds(&[("agy".to_string(), kind)], Path::new("/src"));
-        assert_eq!(report.to_fork, 0);
+        let home = tempfile::tempdir().unwrap();
+        let classify = || {
+            classify_binding(
+                clank_core::vocab::Tool::Agy,
+                Some(sid.into()),
+                Some(home.path()),
+                false,
+            )
+        };
         assert_eq!(
-            report.warnings,
-            [format!(
-                "warning: agy cannot fork a conversation for: agy ({sid}) — fresh session(s) \
-                 will be created on launch"
-            )]
+            classify(),
+            (None, SeedSource::FreshStale { dead: sid.into() })
         );
+        let store = home.path().join(".gemini/antigravity-cli/conversations");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join(format!("{sid}.db")), b"").unwrap();
+        assert_eq!(classify(), (Some(sid.into()), SeedSource::Resume));
     }
 
     #[test]
@@ -2015,7 +2064,7 @@ detached
         assert!(take_fork_spec(repo, &label).unwrap().is_none());
 
         let spec = ForkSpec {
-            opencode: None,
+            fork_request: None,
             grok: None,
             tool: clank_core::vocab::Tool::Codex,
             from_session: Some("ancestor-id".into()),

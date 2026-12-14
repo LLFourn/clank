@@ -30,6 +30,10 @@
 #                        `version` is the harness version the evidence rests
 #                        on, or "unknown" / "n/a". Nothing is observed
 #                        without a recorded experiment.
+#   launch               claims clank's launch path rests on that are no
+#                        field of `Behaviour` (how a session forks, notably):
+#                        the same fields as behaviour, `capability` naming
+#                        the claim.
 # A version is "tested" when its latest walk passed and the latest entry for
 # every required test passed. No walk has been run yet: every list is empty.
 # Hook payloads recorded from real runs live under
@@ -306,3 +310,12 @@ version = "1.5.30"
 conditions = "observed 2026-12-13 on agy 1.5.30 (its --version), interactively in a pty with gemini-4-neon-xhigh in Auto mode, in scratch workspaces and conversations whose .agents/hooks.json hook recorded each payload, with the user-wide clank hook and `clank` itself answered by a PATH shim that recorded what it could reach. A fresh interactive launch whose SessionStart hook answered `injectSteps` with a system message asking the model to begin its reply with ZEBRA: agy wrote it as a SYSTEM_SDK SYSTEM_MESSAGE after the person's first line, and the model's reply began with ZEBRA (crates/core/tests/fixtures/agy/transcript_session_start_sandboxed_wait.jsonl)."
 evidence = "clank surfaces pending work at an agy SessionStart through that `injectSteps` system message, and commits its receipts."
 uncertain = "One fresh launch. `--conversation <id>` resume runs no SessionStart (1.5.25, crates/cli/src/cli/agy_launch.rs), so a resumed agent arms through its launch prompt's first Stop instead."
+
+[[harness.launch]]
+capability = "fork"
+value = "acp_session_fork"
+status = "observed"
+version = "1.5.30"
+conditions = "observed 2026-12-14 on agy 1.5.30 (its --version), in scratch workspaces and conversations: `agy acp` started by hand as a stdio JSON-RPC server, sent `initialize` and then `session/fork`, and the children resumed interactively with `agy -r <child>` in a pty. A fork of an id no conversation has was sent once more the same day (crates/cli/tests/fixtures/agy/acp_session_fork_missing_reply.json)."
+evidence = "`initialize` answers `agentCapabilities.sessionCapabilities.fork: {}` (crates/cli/tests/fixtures/agy/acp_initialize_reply.json), and `session/fork` `{sessionId, cwd, mcpServers: []}` answers `{sessionId: <child>, models, modes, configOptions}` (acp_session_fork_reply.json), with no authentication and nothing from another agy process. The child carries the source's whole history (it recalled a word told to the source and the source's last answer); a word told to the child afterwards never reached the source. It forks a conversation no agy runs, and one another agy process runs mid-turn. A child forked with `cwd` another directory, resumed from that directory, reported it as its workspace and kept the history. A fork of an unknown id is answered `-32002 Session not found: <id>`, which clank reads as a refusal before any copy; every other error after the request is sent is read as a fork that may have happened (crates/cli/src/cli/agy_fork.rs). Rejected routes: the language server's `ForkConversation` Connect RPC needs the CSRF token and address agy exports only to commands it runs itself; the TUI's `/fork` switches the running window to the child."
+uncertain = "One version on one machine. A fork taken mid-turn ends with that turn's prompt unanswered: the child reported the source's in-flight request as its last message, with no reply, so the clone's orientation says such a request was the source's. That `Session not found` precedes any write is read from the answer, not from agy's source. How long a fork of a long conversation takes was not measured; clank gives it 60s (AGY_FORK_BUDGET)."

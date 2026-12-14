@@ -126,6 +126,7 @@ const fn site(
 #[rustfmt::skip]
 const SITES: &[Site] = &[
     // cli/src/cli
+    site("cli/src/cli/acp.rs", "exchange", "timeout", 0, OneShot, "bounds one ACP exchange: initialize and at most one request"),
     site("cli/src/cli/agent_state.rs", "View::changes_at", "passes", 0, NotAWait, "a local closure that computes an instant"),
     site("cli/src/cli/agent_state.rs", "View::changes_at", "passes", 1, NotAWait, "a local closure that computes an instant"),
     site("cli/src/cli/agent_state.rs", "View::changes_at", "passes", 2, NotAWait, "a local closure that computes an instant"),
@@ -150,7 +151,6 @@ const SITES: &[Site] = &[
     site("cli/src/cli/github/session.rs", "github_client_with", "timeout", 0, OneShot, "bounds each HTTP request"),
     site("cli/src/cli/github/session.rs", "GithubSession::token_within_deadline", "timeout", 0, OneShot, "bounds one token acquisition"),
     site("cli/src/cli/github/session.rs", "GithubSession::send_within_deadline", "timeout", 0, OneShot, "bounds one send"),
-    site("cli/src/cli/grok_launch.rs", "acp_rpc", "timeout", 0, OneShot, "bounds one ACP preparation"),
     site("cli/src/cli/monitor/connect.rs", "connect_within", "wait_ready", 0, OneShot, "a non-blocking connect, within the caller's one deadline"),
     site("cli/src/cli/monitor/connect.rs", "wait_ready", "event::poll", 0, Helper, "readiness of one descriptor, within the caller's deadline"),
     site("cli/src/cli/monitor/connect.rs", "write_frame", "wait_ready", 0, OneShot, "a full socket buffer, within the frame's one deadline"),

@@ -11796,7 +11796,7 @@ pub(crate) mod tests {
 
     fn seed_fork(repo: &std::path::Path, label: &str, child: Option<&str>) {
         let mut spec = crate::cli::opencode_fork::tests::opencode_spec();
-        spec.opencode = Some(crate::cli::fork::OpenCodeForkIntent {
+        spec.fork_request = Some(crate::cli::fork::ForkRequest {
             child_id: child.map(String::from),
         });
         crate::cli::fork::save_fork_spec(

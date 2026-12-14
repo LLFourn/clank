@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>clank fork recover | The clank book</title>
-<meta name="description" content="Settle an OpenCode fork whose `session.fork` reply was lost">
+<meta name="description" content="Settle an OpenCode or agy fork whose fork reply was lost">
 <script>try{var t=new URLSearchParams(location.search).get("theme");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t}catch(e){}</script>
 <link rel="stylesheet" href="../book.css">
 </head>
@@ -18,7 +18,7 @@
   <article class="page">
 <p class="chapter-no"><a href="index.html">Command reference</a> / <a href="clank-fork.html">clank fork</a></p>
 <h1>clank fork recover</h1>
-<p class="lede">Settle an OpenCode fork whose <code>session.fork</code> reply was lost</p>
+<p class="lede">Settle an OpenCode or agy fork whose fork reply was lost</p>
 <p>Run in the fork; it touches only that agent&#39;s fork intent.</p>
 <h2 id="usage">Usage</h2>
 <p class="usage"><samp>clank fork recover [OPTIONS] &lt;--child &lt;ID&gt;|--forget&gt; &lt;AGENT&gt;</samp></p>
@@ -32,7 +32,7 @@
 <dl class="terms">
   <dt id="option-child"><code>--child &lt;ID&gt;</code></dt>
   <dd>
-<p>Adopt this child session (find it with <code>opencode session list</code> in the source repo). The next <code>clank agent start</code> moves it into the fork and confirms it there before binding it</p>
+<p>Adopt this child session (find it with <code>opencode session list</code> in the source repo, or <code>agy conversations list</code>). The next <code>clank agent start</code> binds it; an OpenCode child is first moved into the fork and confirmed there</p>
   </dd>
   <dt id="option-forget"><code>--forget</code></dt>
   <dd>

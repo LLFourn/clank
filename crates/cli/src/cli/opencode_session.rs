@@ -293,11 +293,16 @@ pub(crate) fn bind_created(
     let not_launched = || format!("`{label}` was not launched: its session could not be bound");
     let guard = crate::agent_store::hold_state(repo, label).with_context(not_launched)?;
     let mut created = None;
-    let session = crate::agent_store::reserve_opencode_locked(&guard, replaces, || {
-        let id = create(api, backend)?;
-        created = Some(id.clone());
-        Ok(id)
-    })
+    let session = crate::agent_store::reserve_locked(
+        &guard,
+        clank_core::vocab::Tool::OpenCode,
+        replaces,
+        || {
+            let id = create(api, backend)?;
+            created = Some(id.clone());
+            Ok(id)
+        },
+    )
     .with_context(not_launched)?;
     if created.as_ref() == Some(&session.id) {
         announce_bound(&guard, api, backend, label, &session.id)?;

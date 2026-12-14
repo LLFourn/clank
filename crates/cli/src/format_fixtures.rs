@@ -841,7 +841,7 @@ fn fork_specs_read_and_write_back_unchanged() {
             spec.prompt
                 .starts_with("You are a fork of the example repo")
         );
-        assert!(spec.opencode.is_none());
+        assert!(spec.fork_request.is_none());
         crate::cli::fork::save_fork_spec(repo.path(), &l, &spec).unwrap();
         assert_eq!(
             raw(&path),
@@ -864,6 +864,27 @@ fn fork_specs_read_and_write_back_unchanged() {
         Some("00000000-0000-4000-8000-000000000002")
     );
     assert!(codex.grok.is_none());
+}
+
+/// An OpenCode fork request written before agy forked, under the key
+/// `opencode`: its recorded child is still the one a start binds, so a
+/// start after an upgrade never asks OpenCode again.
+#[test]
+fn an_opencode_fork_request_reads_as_the_fork_request() {
+    let repo = tempfile::tempdir().unwrap();
+    let l = label("opencode");
+    place(
+        &crate::cli::fork::fork_spec_path(repo.path(), &l),
+        fixture!("fork-spec-opencode.json"),
+    );
+    let spec = crate::cli::fork::load_fork_spec(repo.path(), &l)
+        .unwrap()
+        .unwrap();
+    assert_eq!(spec.tool, Tool::OpenCode);
+    assert_eq!(
+        spec.fork_request.and_then(|r| r.child_id).as_deref(),
+        Some("ses_000000000001BBBBBBBBBBBBBB")
+    );
 }
 
 #[test]

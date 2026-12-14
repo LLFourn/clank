@@ -197,7 +197,7 @@ fn an_opencode_fork_with_a_source_is_not_told_to_bind_itself() {
     assert_eq!(spec.tool, Tool::OpenCode);
     assert_eq!(spec.from_session.as_deref(), Some(source_id));
     assert!(
-        spec.opencode.is_none(),
+        spec.fork_request.is_none(),
         "nothing is requested before a start"
     );
     assert!(

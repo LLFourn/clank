@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","result":{"sessionId":"ce5d56bd-f15d-49ff-8959-4fd259325730","models":{"availableModels":[{"modelId":"gemini-4-neon-high","name":"Gemini 4 Neon (High)"}],"currentModelId":"gemini-4-neon-high"},"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]},"configOptions":[]},"id":2}

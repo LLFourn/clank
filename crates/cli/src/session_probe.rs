@@ -6,9 +6,25 @@
 //! how a dangling binding reached `--resume` and launched nothing
 //! (fork-stale-binding-launches-fresh).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use clank_core::agent_config::LaunchConfig;
 use clank_core::vocab::Tool;
+
+/// The HOME whose session stores a pane launched under `launch` in `repo`
+/// reads: the profile's `HOME` (a relative one is the pane's, under
+/// `repo`), else `caller`'s. A session is looked for where the launch that
+/// resumes or forks it will look.
+pub(crate) fn store_home(
+    launch: Option<&LaunchConfig>,
+    repo: &Path,
+    caller: Option<&Path>,
+) -> Option<PathBuf> {
+    match launch.and_then(|l| l.env.get("HOME")) {
+        Some(home) => Some(repo.join(home)),
+        None => caller.map(Path::to_path_buf),
+    }
+}
 
 /// `None` = the tool's store can't be probed yet — never conflated
 /// with "session gone" (codex e5d0880).

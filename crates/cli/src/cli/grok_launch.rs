@@ -9,7 +9,6 @@ use std::time::Duration;
 use anyhow::Context;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use super::fork::{GrokForkIntent as ForkIntent, load_fork_spec, save_fork_spec};
 use clank_core::agent_config::LaunchConfig;
@@ -20,7 +19,6 @@ use clank_core::ids::AgentLabel;
 mod tests;
 
 const BUDGET: Duration = Duration::from_secs(30);
-const OUTPUT_CAP: usize = 1024 * 1024;
 const SUMMARY_CAP: u64 = 1024 * 1024;
 
 impl ForkIntent {
@@ -417,11 +415,10 @@ pub(super) async fn initialize(provider: &Provider, repo: &Path) -> anyhow::Resu
     acp_rpc(provider, repo, None, Duration::from_secs(10)).await
 }
 
-/// The ACP helper: in a group of its own, with no agent identity —
-/// profile overrides cannot smuggle the interactive label into
-/// preparation.
+/// The ACP helper, with no agent identity: profile overrides cannot
+/// smuggle the interactive label into preparation.
 fn acp_spec(provider: &Provider, repo: &Path) -> crate::proc_run::Spec {
-    use crate::proc_run::{Group, Identity, Out, Spec, Stdin};
+    use crate::proc_run::{Identity, Spec};
     Spec::new(&provider.program)
         .args(&provider.args)
         .args(["agent", "--no-leader", "stdio"])
@@ -429,10 +426,6 @@ fn acp_spec(provider: &Provider, repo: &Path) -> crate::proc_run::Spec {
         .envs(&provider.env)
         .env("GROK_DISABLE_AUTOUPDATER", "1")
         .identity(Identity::Forbid)
-        .stdin(Stdin::Piped)
-        .stdout(Out::Piped)
-        .stderr(Out::Piped)
-        .group(Group::New)
 }
 
 pub(super) async fn acp_rpc(
@@ -441,107 +434,14 @@ pub(super) async fn acp_rpc(
     followup: Option<(&str, Value)>,
     budget: Duration,
 ) -> anyhow::Result<Value> {
-    let mut child = crate::proc_run::start(acp_spec(provider, repo))
-        .with_context(|| format!("starting Grok ACP preparation with `{}`", provider.program))?;
-    let mut input = child.take_stdin_async().context("piped stdin")?;
-    let mut output = BufReader::new(child.take_stdout_async().context("piped stdout")?);
-    let mut error = child.take_stderr_async().context("piped stderr")?;
-    let mut tail = super::wait::RingTail::new(4096);
-    let mut total = 0;
-    let result = tokio::time::timeout(budget, async {
-        let conversation = async {
-            let init = request(&mut input, &mut output, &mut total, 1, "initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"clank-fork","version":env!("CARGO_PKG_VERSION")}})).await?;
-            anyhow::ensure!(init.get("protocolVersion").and_then(Value::as_u64) == Some(1), "unsupported Grok ACP protocol version");
-            match followup {
-                Some((method, params)) => request(&mut input, &mut output, &mut total, 2, method, params).await,
-                None => Ok(init),
-            }
-        };
-        let errors = async {
-            let mut buf = [0; 4096];
-            loop { let n = error.read(&mut buf).await?; if n == 0 { break; } tail.push(&buf[..n]); }
-            Ok::<_, anyhow::Error>(())
-        };
-        tokio::pin!(conversation, errors);
-        // Drain stderr while talking. No spawned reader can outlive this call.
-        tokio::select! {
-            result = &mut conversation => result,
-            drained = &mut errors => { drained?; conversation.await },
-        }
-    }).await;
-    let reaped = child.terminate_async(Duration::from_millis(200)).await;
-    let result = result
-        .map_err(|_| anyhow::anyhow!("Grok ACP preparation timed out after {budget:?}"))
-        .and_then(|r| r);
-    let result = result.with_context(|| {
-        format!(
-            "Grok ACP preparation failed; stderr (last 4096 bytes): {}",
-            tail.into_string()
-        )
-    })?;
-    anyhow::ensure!(
-        reaped,
-        "Grok ACP helper could not be reaped within cleanup deadline"
-    );
-    Ok(result)
-}
-
-async fn request<W: tokio::io::AsyncWrite + Unpin, R: tokio::io::AsyncBufRead + Unpin>(
-    input: &mut W,
-    output: &mut R,
-    total: &mut usize,
-    id: u64,
-    method: &str,
-    params: Value,
-) -> anyhow::Result<Value> {
-    let mut bytes =
-        serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
-    bytes.push(b'\n');
-    input.write_all(&bytes).await?;
-    input.flush().await?;
-    loop {
-        let mut line = Vec::new();
-        loop {
-            let buf = output.fill_buf().await?;
-            anyhow::ensure!(
-                !buf.is_empty(),
-                "Grok ACP ended before answering `{method}`"
-            );
-            let n = buf
-                .iter()
-                .position(|b| *b == b'\n')
-                .map(|i| i + 1)
-                .unwrap_or(buf.len());
-            anyhow::ensure!(
-                *total + n <= OUTPUT_CAP,
-                "Grok ACP output exceeds {OUTPUT_CAP} bytes"
-            );
-            *total += n;
-            line.extend_from_slice(&buf[..n]);
-            output.consume(n);
-            if line.last() == Some(&b'\n') {
-                break;
-            }
-        }
-        let reply: Value =
-            serde_json::from_slice(&line).context("Grok ACP emitted malformed JSON")?;
-        anyhow::ensure!(
-            reply.get("jsonrpc").and_then(Value::as_str) == Some("2.0"),
-            "invalid Grok ACP envelope"
-        );
-        if reply.get("id").is_none() {
-            continue;
-        } // notifications are bounded too
-        anyhow::ensure!(
-            reply.get("id").and_then(Value::as_u64) == Some(id),
-            "Grok ACP answered the wrong request"
-        );
-        if let Some(error) = reply.get("error") {
-            anyhow::bail!("Grok ACP `{method}` rejected: {error}");
-        }
-        return reply
-            .get("result")
-            .cloned()
-            .context("Grok ACP reply has no result");
-    }
+    super::acp::exchange(
+        "Grok",
+        acp_spec(provider, repo),
+        json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"clank-fork","version":env!("CARGO_PKG_VERSION")}}),
+        |_| Ok(()),
+        followup,
+        budget,
+    )
+    .await
+    .map_err(super::acp::Failed::into_error)
 }

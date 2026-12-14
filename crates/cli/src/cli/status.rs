@@ -4981,13 +4981,13 @@ pub(crate) mod dirty_and_wake_tests {
         assert!(!row.clearable(), "nothing to clear");
 
         let mut spec = crate::cli::opencode_fork::tests::opencode_spec();
-        spec.opencode = Some(crate::cli::fork::OpenCodeForkIntent { child_id: None });
+        spec.fork_request = Some(crate::cli::fork::ForkRequest { child_id: None });
         crate::cli::fork::save_fork_spec(repo.path(), &label, &spec).unwrap();
         let row = roster_auto_rows(repo.path(), None, &set, &mut Vec::new()).remove(0);
         assert_eq!(row.session, None);
         let fork = row.pending_fork.as_ref().expect("the intent is on the row");
         assert_eq!(fork.from_session, spec.from_session);
-        assert_eq!(fork.opencode, spec.opencode);
+        assert_eq!(fork.fork_request, spec.fork_request);
         assert!(row.clearable());
     }
 

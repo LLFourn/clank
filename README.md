@@ -388,9 +388,11 @@ forked OpenCode agent with no source session starts fresh
 and is asked to bind itself. agy's SessionStart runs at a new conversation's
 first prompt, so clank launches it with one (`-i`), trusts the workspace for
 that session only (`--settings '{"trustedWorkspaces":[…]}'`), and resumes it
-with `--conversation <id>`. agy cannot fork a conversation, so a forked agy
-agent starts fresh, with a warning naming the conversation it left. Nothing
-to type.
+with `--conversation <id>`. A forked agy agent's child is likewise made
+before it launches: clank starts the profile's agy as `agy acp` in the fork
+and asks it for `session/fork` of the source conversation into the fork, then
+binds the child and resumes it with `--conversation`, since a resumed agy runs
+no SessionStart to bind itself. Nothing to type.
 Only a session you started yourself needs `clank as <label>`. Inside the
 repo's workspace, `clank as` also renames its own pane to the label and
 the repo, so clank can find it. It refuses, before binding anything, when another
@@ -2051,13 +2053,15 @@ fork's existing path; the fork remains created. A later query failure likewise
 does not undo a tab created by an earlier invocation. Inspect the selected
 session before retrying or deleting anything.
 
-**An OpenCode agent in a fork refuses to start, saying its fork may exist:**
-clank records each `session.fork` request before sending it and the child's id
-as soon as the reply names it, so a start never forks twice. When the reply was
-lost, the child may exist without clank knowing it, and starts refuse rather
-than copy the history again. Find the child with `opencode session list` in the
-source repo, then, in the fork, run `clank fork recover <agent> --child <id>`:
-the next start moves it into the fork and confirms it there before binding it.
+**An OpenCode or agy agent in a fork refuses to start, saying its fork may
+exist:** clank records each fork request (OpenCode's `session.fork`, agy's
+`session/fork`) before sending it and the child's id as soon as the reply names
+it, so a start never forks twice. When the reply was lost, the child may exist
+without clank knowing it, and starts refuse rather than copy the history again.
+Find the child with `opencode session list` in the source repo, or `agy
+conversations list`, then, in the fork, run `clank fork recover <agent> --child
+<id>`: the next start binds it, moving an OpenCode child into the fork and
+confirming it there first.
 Or delete any stray child and run `clank fork recover <agent> --forget`, and
 the next start forks afresh. Either refuses an agent that is already bound or
 already has a recorded child, and touches no other agent.
@@ -2067,8 +2071,8 @@ failed leaves the agent unbound with its fork pending, and each start retries
 it. In `clank tui`, the agent's page offers **clear session** while the agent
 is bound or has a pending fork; it discards both, after a confirm that names
 what it discards, so the next start is fresh. It refuses if either changed
-after the confirm showed it. Discarding a pending OpenCode fork does not
-delete a child session OpenCode may already have made; the confirm says so.
+after the confirm showed it. Discarding a pending OpenCode or agy fork does
+not delete a child session the tool may already have made; the confirm says so.
 
 **Building takes minutes and `cargo test` seems to hang before any
 test runs** — on macOS, that is Gatekeeper. `syspolicyd` assesses

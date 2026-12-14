@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use serde_json::{Value, json};
 
-use super::fork::{OpenCodeForkIntent, load_fork_spec, save_fork_spec};
+use super::fork::load_fork_spec;
+use super::fork_child::Begun;
+pub(crate) use super::fork_child::CallError;
 use clank_core::agent_config::{LaunchConfig, Session};
 use clank_core::ids::{AgentLabel, SessionId};
 use clank_core::vocab::Tool;
@@ -45,21 +47,6 @@ pub(crate) fn server_args(launch: Option<&LaunchConfig>) -> Vec<String> {
         }
     }
     out
-}
-
-pub(crate) enum CallError {
-    /// OpenCode never acted: it did not start, or refused before acting.
-    Refused(anyhow::Error),
-    /// The request may have acted.
-    Unknown(anyhow::Error),
-}
-
-impl CallError {
-    fn into_inner(self) -> anyhow::Error {
-        match self {
-            CallError::Refused(e) | CallError::Unknown(e) => e,
-        }
-    }
 }
 
 /// OpenCode as a start reaches it: its API, and its store.
@@ -175,20 +162,10 @@ fn names_missing_session(printed: &Value) -> bool {
         })
 }
 
-fn lost_reply(label: &AgentLabel, source: &str) -> String {
-    format!(
-        "`{label}` was not launched: its OpenCode fork of {source} was requested, but no \
-         reply naming the child was recorded, so a child session may exist. Look for it with \
-         `opencode session list` in the source repo, then in this fork run either \
-         `clank fork recover {label} --child <id>` (the next start moves it here and \
-         confirms it before binding it) or, after deleting any stray child, \
-         `clank fork recover {label} --forget` (the next start forks afresh)"
-    )
-}
-
 /// Fork the source (once per intent), place the child in `backend.cwd`,
-/// and bind `label` to it. The intent is kept: the launch consumes it. All under the agent's state lock, so
-/// concurrent starts serialize and later ones find the binding.
+/// and bind `label` to it. The intent is kept: the launch consumes it. All
+/// under the agent's state lock, so concurrent starts serialize and later
+/// ones find the binding.
 pub(crate) fn prepare(
     repo: &Path,
     label: &AgentLabel,
@@ -197,15 +174,8 @@ pub(crate) fn prepare(
     api: &dyn Api,
 ) -> anyhow::Result<Session> {
     let guard = crate::agent_store::hold_state(repo, label)?;
-    let bound = crate::agent_store::binding(repo, label)?;
-    match bound {
-        Some(s) if s.tool == Tool::OpenCode => return Ok(s),
-        Some(s) if Some(&s) != superseded => anyhow::bail!(
-            "`{label}` was bound to {} session {} while it was starting",
-            s.tool.as_str(),
-            s.id.as_str()
-        ),
-        _ => {}
+    if let Some(s) = super::fork_child::bound_meanwhile(repo, label, Tool::OpenCode, superseded)? {
+        return Ok(s);
     }
     let mut spec = load_fork_spec(repo, label)?
         .filter(|s| s.tool == Tool::OpenCode)
@@ -214,45 +184,13 @@ pub(crate) fn prepare(
         .from_session
         .clone()
         .context("an OpenCode fork intent without a source is launched fresh")?;
-    let child = match spec.opencode.clone() {
-        Some(OpenCodeForkIntent { child_id: Some(c) }) => c,
-        Some(OpenCodeForkIntent { child_id: None }) => anyhow::bail!(lost_reply(label, &source)),
-        None => {
-            spec.opencode = Some(OpenCodeForkIntent { child_id: None });
-            save_fork_spec(repo, label, &spec)?;
-            let data = match api.call(backend, "session.fork", &source, Some(json!({}))) {
-                Ok(data) => data,
-                Err(CallError::Refused(e)) => {
-                    spec.opencode = None;
-                    save_fork_spec(repo, label, &spec)?;
-                    return Err(e.context(format!(
-                        "`{label}` was not launched: OpenCode did not fork {source}"
-                    )));
-                }
-                Err(CallError::Unknown(e)) => return Err(e.context(lost_reply(label, &source))),
-            };
-            let child = data
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|c| *c != source.as_str())
-                .with_context(|| {
-                    format!(
-                        "OpenCode's fork reply names no child other than the source: {data}. {}",
-                        lost_reply(label, &source)
-                    )
-                })?
-                .to_string();
-            spec.opencode = Some(OpenCodeForkIntent {
-                child_id: Some(child.clone()),
-            });
-            save_fork_spec(repo, label, &spec)?;
-            child
-        }
+    let child = match super::fork_child::begin(repo, label, &mut spec, &source)? {
+        Begun::Recorded(child) => child,
+        Begun::Asking(asking) => asking.settle(
+            api.call(backend, "session.fork", &source, Some(json!({}))),
+            |reply| reply.get("id").and_then(Value::as_str),
+        )?,
     };
-    anyhow::ensure!(
-        child != source,
-        "`{label}`'s recorded fork child is its source {source}; it is never moved"
-    );
     let child_id = SessionId::parse(&child)
         .map_err(|e| anyhow::anyhow!("OpenCode fork child `{child}` is not a session id: {e}"))?;
     let unplaced = |e: anyhow::Error| {
@@ -282,8 +220,11 @@ pub(crate) fn prepare(
             stored.unwrap_or("no directory")
         )));
     }
-    let session = crate::agent_store::reserve_opencode_locked(&guard, superseded, || Ok(child_id))
-        .with_context(|| format!("`{label}` was not launched: its session could not be bound"))?;
+    let session =
+        crate::agent_store::reserve_locked(&guard, Tool::OpenCode, superseded, || Ok(child_id))
+            .with_context(|| {
+                format!("`{label}` was not launched: its session could not be bound")
+            })?;
     super::opencode_session::announce_bound(&guard, api, backend, label, &session.id)?;
     Ok(session)
 }
@@ -294,59 +235,4 @@ pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
             (std::fs::canonicalize(a), std::fs::canonicalize(b)),
             (Ok(a), Ok(b)) if a == b
         )
-}
-
-pub(crate) enum Recovery {
-    Adopt(String),
-    Forget,
-}
-
-/// Settle `label`'s unanswered fork request, and nothing else's.
-pub(crate) fn recover(
-    repo: &Path,
-    label: &AgentLabel,
-    recovery: Recovery,
-) -> anyhow::Result<String> {
-    let _guard = crate::agent_store::hold_state(repo, label)?;
-    if let Some(s) = crate::agent_store::binding(repo, label)? {
-        anyhow::bail!(
-            "`{label}` is bound to {} session {}; there is no fork to recover",
-            s.tool.as_str(),
-            s.id.as_str()
-        );
-    }
-    let mut spec = load_fork_spec(repo, label)?
-        .filter(|s| s.tool == Tool::OpenCode)
-        .with_context(|| format!("`{label}` has no OpenCode fork intent in this repo"))?;
-    match &spec.opencode {
-        None => anyhow::bail!("`{label}`'s OpenCode fork was never requested; just start it"),
-        Some(OpenCodeForkIntent { child_id: Some(c) }) => anyhow::bail!(
-            "`{label}`'s OpenCode fork already has child {c}; `clank agent start {label}` \
-             places and binds it"
-        ),
-        Some(OpenCodeForkIntent { child_id: None }) => {}
-    }
-    let done = match recovery {
-        Recovery::Adopt(child) => {
-            SessionId::parse(&child)
-                .map_err(|e| anyhow::anyhow!("`{child}` is not a session id: {e}"))?;
-            anyhow::ensure!(
-                spec.from_session.as_deref() != Some(child.as_str()),
-                "{child} is the fork's source session, not its child"
-            );
-            spec.opencode = Some(OpenCodeForkIntent {
-                child_id: Some(child.clone()),
-            });
-            format!(
-                "`{label}` adopts {child}; `clank agent start {label}` moves it here and \
-                 confirms it before binding it"
-            )
-        }
-        Recovery::Forget => {
-            spec.opencode = None;
-            format!("`{label}`'s fork request is forgotten; its next start forks afresh")
-        }
-    };
-    save_fork_spec(repo, label, &spec)?;
-    Ok(done)
 }

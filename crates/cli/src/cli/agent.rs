@@ -205,6 +205,7 @@ async fn start(args: AgentStartArgs) -> anyhow::Result<()> {
         Purpose::Start,
         session_holder::find,
         &super::opencode_fork::Cli,
+        &super::agy_fork::Cli::default(),
         exec_composed,
     )
     .await
@@ -300,6 +301,7 @@ async fn start_with(
     purpose: Purpose,
     find_holder: FindHolder,
     opencode: &dyn super::opencode_fork::Api,
+    agy: &dyn super::agy_fork::Acp,
     exec: Exec,
 ) -> anyhow::Result<Option<ComposedLaunch>> {
     let print = args.print || purpose == Purpose::Preview;
@@ -402,32 +404,30 @@ async fn start_with(
                         Tool::Grok,
                     )
                 }
-                Some(spec) if spec.prepares_opencode_child() => {
+                Some(spec) if spec.prepares_child() => {
                     if print {
-                        eprintln!(
-                            "OpenCode fork: fork {} with session.fork, move the child into {} \
-                             and confirm it there, then bind and launch it; preview makes no \
-                             API call and no write",
-                            spec.from_session.as_deref().unwrap_or_default(),
-                            repo.display()
-                        );
+                        eprintln!("{}", preparation_note(&spec, &repo));
                         let preview = compose_preparation_preview(&repo, &label);
                         print_composed(&preview);
-                        print_idle_unload(
-                            &opencode_backend(&repo, desc.launch.as_ref()).env,
-                            desc.launch.as_ref(),
-                        );
+                        if spec.tool == Tool::OpenCode {
+                            print_idle_unload(
+                                &opencode_backend(&repo, desc.launch.as_ref()).env,
+                                desc.launch.as_ref(),
+                            );
+                        }
                         return Ok(Some(preview));
                     }
                     super::setup::ensure_launch_setup(&repo, spec.tool, desc.launch.as_ref())
                         .await?;
                     consume_fork = true;
-                    (
+                    let composed = if spec.tool == Tool::OpenCode {
                         compose_prepared_opencode(
                             &repo, &label, &desc, superseded, &spec, opencode,
-                        )?,
-                        Tool::OpenCode,
-                    )
+                        )?
+                    } else {
+                        compose_prepared_agy(&repo, &label, &desc, superseded, &spec, agy).await?
+                    };
+                    (composed, spec.tool)
                 }
                 spec => {
                     let tool = spec.as_ref().map_or(desc.tool, |s| s.tool);
@@ -544,7 +544,7 @@ async fn start_with(
                             super::grok_launch::Provider::resolve(desc.launch.as_ref(), &repo)?;
                         super::grok_launch::validate_resume(&provider, &repo, session.id.as_str())?;
                     }
-                    let orientation = unlaunched_opencode_child(&repo, &label, session)?;
+                    let orientation = unlaunched_child(&repo, &label, session)?;
                     consume_fork = orientation.is_some();
                     let resumed = if session.tool == Tool::OpenCode && orientation.is_none() {
                         opencode_session_to_resume(
@@ -1115,7 +1115,7 @@ fn compose_fork_launch(
 ) -> ComposedLaunch {
     // A preview must describe the preparation owner, never print an
     // interactive fork command that would misplace the child.
-    if spec.tool == Tool::Grok || spec.prepares_opencode_child() {
+    if spec.tool == Tool::Grok || spec.prepares_child() {
         return compose_preparation_preview(worktree, label);
     }
     let program = desc
@@ -1131,7 +1131,9 @@ fn compose_fork_launch(
     // (unprobeable) still resumes — it is not evidence of absence.
     let live = match &spec.from_session {
         Some(sid) => {
-            crate::session_probe::session_jsonl_exists(&spec.tool, sid, home) != Some(false)
+            let store = crate::session_probe::store_home(desc.launch.as_ref(), worktree, home);
+            crate::session_probe::session_jsonl_exists(&spec.tool, sid, store.as_deref())
+                != Some(false)
         }
         None => true,
     };
@@ -1158,11 +1160,9 @@ fn compose_fork_launch(
             args.push(worktree.display().to_string());
             args.push(sid.clone());
         }
-        (Some(_), Tool::Grok | Tool::OpenCode) => {
+        (Some(_), Tool::Grok | Tool::OpenCode | Tool::Agy) => {
             unreachable!("composed through preparation above")
         }
-        // Never seeded: `fork::classify_binding` starts every agy fork fresh.
-        (Some(_), Tool::Agy) => {}
         // No source session to fork (fork-robustness): launch a FRESH
         // session — same shape as the bootstrap launch, but carrying
         // the fork's orientation prompt instead of the bare bind hint.
@@ -1256,15 +1256,19 @@ fn compose_prepared_grok(
 /// The fork intent whose prepared child `session` is. Kept until a launch
 /// is about to exec, so a child bound by a start whose exec failed still
 /// gets its orientation.
-fn unlaunched_opencode_child(
+fn unlaunched_child(
     repo: &Path,
     label: &AgentLabel,
     session: &Session,
 ) -> anyhow::Result<Option<crate::cli::fork::ForkSpec>> {
     Ok(
         crate::cli::fork::load_fork_spec(repo, label)?.filter(|spec| {
-            spec.tool == Tool::OpenCode
-                && spec.opencode.as_ref().and_then(|i| i.child_id.as_deref())
+            spec.tool == session.tool
+                && spec.prepares_child()
+                && spec
+                    .fork_request
+                    .as_ref()
+                    .and_then(|i| i.child_id.as_deref())
                     == Some(session.id.as_str())
         }),
     )
@@ -1290,6 +1294,59 @@ fn compose_prepared_opencode(
         launch,
         Some(&spec.prompt),
     ))
+}
+
+/// [`compose_prepared_opencode`] for agy.
+async fn compose_prepared_agy(
+    repo: &Path,
+    label: &AgentLabel,
+    desc: &AgentDescription,
+    superseded: Option<&Session>,
+    spec: &crate::cli::fork::ForkSpec,
+    acp: &dyn super::agy_fork::Acp,
+) -> anyhow::Result<ComposedLaunch> {
+    let launch = desc.launch.as_ref();
+    let backend = agy_backend(repo, launch);
+    let session = super::agy_fork::prepare(repo, label, &backend, superseded, acp).await?;
+    Ok(compose_launch(
+        repo,
+        label,
+        &session,
+        launch,
+        Some(&spec.prompt),
+    ))
+}
+
+/// What a real start does before it launches a prepared child.
+fn preparation_note(spec: &crate::cli::fork::ForkSpec, repo: &Path) -> String {
+    let source = spec.from_session.as_deref().unwrap_or_default();
+    if spec.tool == Tool::OpenCode {
+        format!(
+            "OpenCode fork: fork {source} with session.fork, move the child into {} and \
+             confirm it there, then bind and launch it; preview makes no API call and no write",
+            repo.display()
+        )
+    } else {
+        format!(
+            "agy fork: fork {source} into {} with `agy acp`'s session/fork, then bind and \
+             launch the child; preview makes no call and no write",
+            repo.display()
+        )
+    }
+}
+
+/// The agy an agent's pane runs under `launch`, in `repo`.
+pub(crate) fn agy_backend(repo: &Path, launch: Option<&LaunchConfig>) -> super::agy_fork::Backend {
+    let mut env = tool_env(Tool::Agy, launch);
+    let caller = std::env::var_os("HOME").map(PathBuf::from);
+    if let Some(home) = crate::session_probe::store_home(launch, repo, caller.as_deref()) {
+        env.insert("HOME".into(), home.to_string_lossy().into_owned());
+    }
+    super::agy_fork::Backend {
+        program: launch_program(Tool::Agy, launch),
+        env,
+        cwd: repo.to_path_buf(),
+    }
 }
 
 /// Append the launch prompt in the tool's own dialect: opencode's
@@ -2442,7 +2499,8 @@ fn prepare_clone(
         }
         None => None,
     };
-    let (from_session, seed) = classify_binding(tool, bound, home, fresh);
+    let store = crate::session_probe::store_home(pending.desc.launch.as_ref(), repo, home);
+    let (from_session, seed) = classify_binding(tool, bound, store.as_deref(), fresh);
     let from_master = pending
         .roster
         .agents
@@ -2457,7 +2515,7 @@ fn prepare_clone(
         } else {
             None
         },
-        opencode: None,
+        fork_request: None,
     };
     spec.prompt = clone_prompt(
         repo,
@@ -2466,7 +2524,7 @@ fn prepare_clone(
         pending.role,
         from_master,
         spec.from_session.is_some(),
-        !spec.prepares_opencode_child(),
+        !spec.prepares_child(),
     );
     pending.created.push(spec_path);
     crate::cli::fork::save_fork_spec(repo, name, &spec)?;
@@ -2502,6 +2560,12 @@ fn clone_prompt(
         from = from.as_str(),
         session = if forked { "'s session" } else { "" },
     );
+    if forked {
+        prompt.push_str(&format!(
+            " A request left unanswered at the end of your history was `{}`'s, not yours.",
+            from.as_str()
+        ));
+    }
     if from_master {
         prompt.push_str(
             " You are not the master either: do not run master commands \
@@ -2955,6 +3019,7 @@ async fn launch_with(args: AgentConfigArgs, find_holder: FindHolder) -> anyhow::
         Purpose::Preview,
         find_holder,
         &super::opencode_fork::Cli,
+        &super::agy_fork::Cli::default(),
         exec_composed,
     )
     .await
@@ -3142,7 +3207,7 @@ mod tests {
     fn every_claude_launch_runs_without_agent_view() {
         let fork = |tool| {
             let spec = crate::cli::fork::ForkSpec {
-                opencode: None,
+                fork_request: None,
                 grok: None,
                 tool,
                 from_session: None,
@@ -3211,7 +3276,7 @@ mod tests {
         assert!(!fresh.env_overrides.contains_key(BOOTSTRAP_VAR));
 
         let spec = crate::cli::fork::ForkSpec {
-            opencode: None,
+            fork_request: None,
             grok: None,
             tool: Tool::OpenCode,
             from_session: None,
@@ -4422,6 +4487,7 @@ mod tests {
             Purpose::Start,
             running_in_a_pane,
             &NoApiCalls,
+            &NoApiCalls,
             never_launched,
         )
         .await
@@ -4514,6 +4580,17 @@ mod tests {
         panic!("this start must launch nothing, launched {c:?}")
     }
 
+    #[async_trait::async_trait(?Send)]
+    impl crate::cli::agy_fork::Acp for NoApiCalls {
+        async fn fork(
+            &self,
+            _: &crate::cli::agy_fork::Backend,
+            source: &str,
+        ) -> Result<serde_json::Value, crate::cli::fork_child::CallError> {
+            panic!("this start must make no agy call, forked {source}")
+        }
+    }
+
     impl crate::cli::opencode_fork::Api for NoApiCalls {
         fn call(
             &self,
@@ -4570,6 +4647,7 @@ mod tests {
             },
             purpose,
             nobody_runs_it,
+            &NoApiCalls,
             &NoApiCalls,
             never_launched,
         )
@@ -4641,7 +4719,7 @@ mod tests {
             repo.path(),
             &label,
             &crate::cli::fork::ForkSpec {
-                opencode: None,
+                fork_request: None,
                 tool: Tool::Codex,
                 from_session: Some("01a156a7-0000-7000-8000-00000000f0f0".into()),
                 prompt: "forked".into(),
@@ -4670,7 +4748,7 @@ mod tests {
             repo.path(),
             &label,
             &crate::cli::fork::ForkSpec {
-                opencode: None,
+                fork_request: None,
                 tool: Tool::Codex,
                 from_session: Some("01a156a7-0000-7000-8000-00000000f0f0".into()),
                 prompt: "forked".into(),
@@ -4694,7 +4772,7 @@ mod tests {
             repo.path(),
             &label,
             &crate::cli::fork::ForkSpec {
-                opencode: None,
+                fork_request: None,
                 tool: Tool::Grok,
                 from_session: Some("019a0000-0000-7000-8000-000000000010".into()),
                 prompt: "older Grok fork intent".into(),
@@ -4743,7 +4821,7 @@ mod tests {
         let label = AgentLabel::parse("browser2").unwrap();
         std::fs::remove_file(repo.path().join(".clank/agents/browser2/state.json")).unwrap();
         let spec = crate::cli::fork::ForkSpec {
-            opencode: None,
+            fork_request: None,
             tool: Tool::Codex,
             from_session: None,
             prompt: "forked".into(),
@@ -5093,7 +5171,7 @@ mod tests {
                 );
                 // An OpenCode fork with a source is prepared, not composed here.
                 let spec = crate::cli::fork::ForkSpec {
-                    opencode: None,
+                    fork_request: None,
                     grok: None,
                     tool,
                     from_session: (tool != Tool::OpenCode).then(|| "src-session".into()),
@@ -5181,7 +5259,7 @@ mod tests {
 
         // claude takes it as a flag, so the prompt is untouched.
         let spec = crate::cli::fork::ForkSpec {
-            opencode: None,
+            fork_request: None,
             grok: None,
             tool: Tool::Claude,
             from_session: Some("src-session".into()),
@@ -5208,7 +5286,7 @@ mod tests {
         // child is named the same way, through its resume launch.
         let tool = Tool::Codex;
         let spec = crate::cli::fork::ForkSpec {
-            opencode: None,
+            fork_request: None,
             grok: None,
             tool,
             from_session: Some("src-session".into()),
@@ -5504,7 +5582,7 @@ mod tests {
             tool: Tool::OpenCode,
             from_session: Some("ses_039d60658ffe0RPgue3noZ0Qqf".into()),
             prompt: "Review the parallel fork plan.".into(),
-            opencode: Some(crate::cli::fork::OpenCodeForkIntent {
+            fork_request: Some(crate::cli::fork::ForkRequest {
                 child_id: Some("ses_039d60658ffe0RPgue3noZ0Qqg".into()),
             }),
         };
@@ -5516,7 +5594,7 @@ mod tests {
         let kept = crate::cli::fork::take_fork_spec(repo.path(), &name).unwrap();
         assert_eq!(kept.as_ref().map(|s| &s.prompt), Some(&spec.prompt));
         assert_eq!(
-            kept.and_then(|s| s.opencode)
+            kept.and_then(|s| s.fork_request)
                 .and_then(|o| o.child_id)
                 .as_deref(),
             Some("ses_039d60658ffe0RPgue3noZ0Qqg")
@@ -5696,7 +5774,7 @@ mod tests {
         let worktree = repo.path().join("x");
         let ask = "orient. Run `clank as tester` to bind this forked session.";
         let spec = crate::cli::fork::ForkSpec {
-            opencode: None,
+            fork_request: None,
             grok: None,
             tool: Tool::OpenCode,
             from_session: None,
@@ -6062,7 +6140,7 @@ mod tests {
                     tool: Tool::OpenCode,
                     from_session: Some("ses_039d60658ffe0RPgue3noZ0Qqf".into()),
                     prompt: "Review the parallel fork plan.".into(),
-                    opencode: None,
+                    fork_request: None,
                 };
                 crate::cli::fork::save_fork_spec(repo.path(), &name, &spec).unwrap();
                 let failed = launch_consuming_fork(repo.path(), &name, true, || {
@@ -6375,7 +6453,7 @@ mod tests {
         // The spec's tool is what flows to the trust step (captured in
         // the same match arm that picks the composer).
         let spec = crate::cli::fork::ForkSpec {
-            opencode: None,
+            fork_request: None,
             grok: None,
             tool: Tool::Codex,
             from_session: None,
@@ -6553,7 +6631,7 @@ mod tests {
         };
         let wt = std::path::Path::new("/repo/.clank/worktrees/x");
         let spec = crate::cli::fork::ForkSpec {
-            opencode: None,
+            fork_request: None,
             grok: None,
             tool: Tool::Grok,
             from_session: Some("cccccccc-1111-2222-3333-444444444444".into()),
@@ -6574,7 +6652,7 @@ mod tests {
         );
 
         let spec = crate::cli::fork::ForkSpec {
-            opencode: None,
+            fork_request: None,
             grok: None,
             tool: Tool::Grok,
             from_session: None,
@@ -6653,7 +6731,7 @@ mod tests {
             initial_prompt: None,
         };
         let spec = crate::cli::fork::ForkSpec {
-            opencode: None,
+            fork_request: None,
             grok: None,
             tool: Tool::Claude,
             from_session: None,
@@ -6668,7 +6746,7 @@ mod tests {
         );
 
         let spec = crate::cli::fork::ForkSpec {
-            opencode: None,
+            fork_request: None,
             grok: None,
             tool: Tool::Codex,
             from_session: None,
@@ -6704,7 +6782,7 @@ mod tests {
                 initial_prompt: None,
             };
             let spec = crate::cli::fork::ForkSpec {
-                opencode: None,
+                fork_request: None,
                 grok: None,
                 tool,
                 from_session: Some("gone-999".into()),
@@ -6738,7 +6816,7 @@ mod tests {
             initial_prompt: None,
         };
         let spec = crate::cli::fork::ForkSpec {
-            opencode: None,
+            fork_request: None,
             grok: None,
             tool: Tool::OpenCode,
             from_session: Some("ses_0af1b2c3d4e5f607".into()),
@@ -6778,7 +6856,7 @@ mod tests {
             initial_prompt: None,
         };
         let spec = crate::cli::fork::ForkSpec {
-            opencode: None,
+            fork_request: None,
             grok: None,
             tool: Tool::Claude,
             from_session: Some("abc-123".into()),
@@ -6808,7 +6886,7 @@ mod tests {
             initial_prompt: None,
         };
         let spec = crate::cli::fork::ForkSpec {
-            opencode: None,
+            fork_request: None,
             grok: None,
             tool: Tool::Codex,
             from_session: Some("def-456".into()),
@@ -6942,10 +7020,164 @@ mod tests {
             Purpose::Start,
             nobody_runs_it,
             opencode,
+            &NoApiCalls,
             record_launch,
         )
         .await
         .unwrap()
+    }
+
+    /// A git repo whose unbound `browser2` is an agy agent with a launch
+    /// profile, holding a fork intent of `agy_fork::tests::SOURCE`.
+    fn agy_fork_agent() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().canonicalize().unwrap();
+        crate::git_plumbing::init_repo(&repo).unwrap();
+        seed_repo_config(
+            &repo,
+            &serde_json::json!({ "agents": {
+                "claude": { "tool": "claude", "role": "master" },
+                "browser2": { "tool": "agy", "role": "standby", "launch": {
+                    "command": "agy-x",
+                    "env": { "HOME": repo.join("home"), "K": "V" },
+                } },
+            } })
+            .to_string(),
+        );
+        crate::cli::fork::save_fork_spec(
+            &repo,
+            &browser2(),
+            &crate::cli::agy_fork::tests::agy_spec(),
+        )
+        .unwrap();
+        (dir, repo)
+    }
+
+    async fn start_agy_browser2(
+        repo: &Path,
+        print: bool,
+        agy: &dyn crate::cli::agy_fork::Acp,
+        exec: Exec,
+    ) -> anyhow::Result<Option<ComposedLaunch>> {
+        start_with(
+            AgentStartArgs {
+                name: "browser2".into(),
+                repo: Some(repo.to_path_buf()),
+                print,
+            },
+            Purpose::Start,
+            nobody_runs_it,
+            &NoApiCalls,
+            agy,
+            exec,
+        )
+        .await
+    }
+
+    fn failed_exec(_: ComposedLaunch, _: Option<&Path>) -> anyhow::Result<()> {
+        anyhow::bail!("No such file or directory")
+    }
+
+    fn conversation_arg(c: &ComposedLaunch) -> Option<&str> {
+        let at = c.args.iter().position(|a| a == "--conversation")?;
+        c.args.get(at + 1).map(String::as_str)
+    }
+
+    fn agy_prompt(c: &ComposedLaunch) -> Option<&str> {
+        let at = c
+            .args
+            .iter()
+            .position(|a| a == super::super::agy_launch::PROMPT_FLAG)?;
+        c.args.get(at + 1).map(String::as_str)
+    }
+
+    /// The fork runs the agy the pane runs, under the same environment but
+    /// the pane's identity, in the clone's repo; its child is bound and
+    /// resumed with the orientation, which the launch then consumes.
+    #[tokio::test]
+    async fn an_agy_fork_is_made_by_the_panes_agy_and_its_child_resumed_oriented() {
+        use crate::cli::agy_fork::tests::{CHILD, Fake, SOURCE};
+        let (_d, repo) = agy_fork_agent();
+        let acp = Fake::agy();
+        assert!(
+            start_agy_browser2(&repo, false, &acp, record_launch)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let [launch] = &launched()[..] else {
+            panic!("one launch")
+        };
+        let calls = acp.calls.lock().unwrap();
+        let [(backend, source)] = &calls[..] else {
+            panic!("one fork: {calls:?}")
+        };
+        assert_eq!(source, SOURCE);
+        assert_eq!(backend.cwd, repo);
+        assert_eq!(backend.program, "agy-x");
+        assert_eq!(launch.program, backend.program);
+        let mut pane_env = launch.env_overrides.clone();
+        pane_env.remove(crate::agent_env::ENV_CLANK_AGENT);
+        assert_eq!(backend.env, pane_env);
+        assert_eq!(backend.env.get("K").map(String::as_str), Some("V"));
+
+        assert_eq!(conversation_arg(launch), Some(CHILD), "{launch:?}");
+        assert!(
+            agy_prompt(launch).is_some_and(|p| p.ends_with("orient")),
+            "{launch:?}"
+        );
+        let bound = crate::agent_store::binding(&repo, &browser2())
+            .unwrap()
+            .unwrap();
+        assert_eq!((bound.tool, bound.id.as_str()), (Tool::Agy, CHILD));
+        assert!(
+            crate::cli::fork::load_fork_spec(&repo, &browser2())
+                .unwrap()
+                .is_none(),
+            "a launch that runs owns the orientation"
+        );
+    }
+
+    /// A start whose launch failed after the child was bound leaves the
+    /// orientation for the next start, which resumes the child with it
+    /// and forks nothing.
+    #[tokio::test]
+    async fn a_retry_after_a_failed_launch_resumes_the_child_with_its_orientation() {
+        use crate::cli::agy_fork::tests::{CHILD, Fake};
+        let (_d, repo) = agy_fork_agent();
+        start_agy_browser2(&repo, false, &Fake::agy(), failed_exec)
+            .await
+            .unwrap_err();
+        start_agy_browser2(&repo, false, &NoApiCalls, record_launch)
+            .await
+            .unwrap();
+        let [launch] = &launched()[..] else {
+            panic!("one launch")
+        };
+        assert_eq!(conversation_arg(launch), Some(CHILD), "{launch:?}");
+        assert!(
+            agy_prompt(launch).is_some_and(|p| p.ends_with("orient")),
+            "{launch:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_agy_fork_preview_makes_no_call_and_no_write() {
+        let (_d, repo) = agy_fork_agent();
+        let before = crate::cli::fork::pending_fork(&repo, &browser2()).unwrap();
+        let preview = start_agy_browser2(&repo, true, &NoApiCalls, never_launched)
+            .await
+            .unwrap()
+            .expect("print returns the launch");
+        assert_eq!(preview.program, "clank");
+        assert_eq!(
+            crate::cli::fork::pending_fork(&repo, &browser2()).unwrap(),
+            before
+        );
+        assert_eq!(
+            crate::agent_store::binding(&repo, &browser2()).unwrap(),
+            None
+        );
     }
 
     /// The kimi incident: bound to a session OpenCode never created, every
@@ -7262,6 +7494,7 @@ mod tests {
             Purpose::Start,
             nobody_runs_it,
             &NoApiCalls,
+            &NoApiCalls,
             record_launch,
         )
         .await
@@ -7361,7 +7594,7 @@ mod tests {
             repo.path(),
             &browser2(),
             &crate::cli::fork::ForkSpec {
-                opencode: None,
+                fork_request: None,
                 tool: Tool::Claude,
                 from_session: Some(SUCCESSOR.into()),
                 prompt: "forked".into(),
