@@ -1,0 +1,8 @@
+{
+  "tool": "opencode",
+  "from_session": "ses_000000000000AAAAAAAAAAAAAA",
+  "prompt": "You are a fork of the example repo; read the queue.",
+  "opencode": {
+    "child_id": "ses_000000000001BBBBBBBBBBBBBB"
+  }
+}

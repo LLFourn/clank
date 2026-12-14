@@ -9,8 +9,10 @@
 use clap::{Args, Subcommand};
 use std::path::{Path, PathBuf};
 
+pub(crate) mod acp;
 pub mod agent;
 pub(crate) mod agent_state;
+pub(crate) mod agy_fork;
 pub(crate) mod agy_hook;
 pub(crate) mod agy_launch;
 pub(crate) mod agy_setup;
@@ -35,6 +37,7 @@ pub mod export;
 pub mod feedback;
 pub mod finish;
 pub mod fork;
+pub(crate) mod fork_child;
 pub mod github;
 pub(crate) mod grok_hook;
 pub(crate) mod grok_launch;
@@ -246,7 +249,7 @@ pub enum ForkCmd {
     List(ForkListArgs),
     /// Remove a fork's worktree or clone.
     Remove(ForkRemoveArgs),
-    /// Settle an OpenCode fork whose `session.fork` reply was lost
+    /// Settle an OpenCode or agy fork whose fork reply was lost
     ///
     /// Run in the fork; it touches only that agent's fork intent.
     Recover(ForkRecoverArgs),
@@ -258,8 +261,9 @@ pub struct ForkRecoverArgs {
     #[arg(value_name = "AGENT")]
     pub label: String,
     /// Adopt this child session (find it with `opencode session list` in
-    /// the source repo). The next `clank agent start` moves it into the
-    /// fork and confirms it there before binding it.
+    /// the source repo, or `agy conversations list`). The next `clank agent
+    /// start` binds it; an OpenCode child is first moved into the fork and
+    /// confirmed there.
     #[arg(long, value_name = "ID")]
     pub child: Option<String>,
     /// Drop the unanswered request so the next start forks afresh. Delete

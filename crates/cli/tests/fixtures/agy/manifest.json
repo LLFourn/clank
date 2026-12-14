@@ -1,0 +1,27 @@
+{
+  "tool": "agy",
+  "note": "agy's ACP server's replies, from `agy acp` started by hand as a stdio JSON-RPC server on agy 1.5.30 (its --version), 2026-12-14, by agy-clone-forks-its-conversation. Each file is one reply line, its whole JSON-RPC envelope.",
+  "recorded": [
+    {
+      "file": "acp_initialize_reply.json",
+      "request": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{}}}",
+      "version": "1.5.30",
+      "date": "2026-12-14",
+      "provenance": "Trimmed of keys clank does not read: a reply the same day also carried `session_capabilities`, `mcp_capabilities` and `auth` in `agentCapabilities`, and more keys in `_meta.antigravity`; nothing else is changed."
+    },
+    {
+      "file": "acp_session_fork_reply.json",
+      "request": "session/fork {\"sessionId\":\"910f96f5-e212-4518-a49b-b4ff81468fbf\",\"cwd\":<a scratch workspace>,\"mcpServers\":[]}, after initialize",
+      "version": "1.5.30",
+      "date": "2026-12-14",
+      "provenance": "Trimmed: `models.availableModels` and `modes.availableModes` keep one entry each; nothing else is changed. The source conversation was 910f96f5-e212-4518-a49b-b4ff81468fbf."
+    },
+    {
+      "file": "acp_session_fork_missing_reply.json",
+      "request": "session/fork {\"sessionId\":\"00000000-0000-4000-8000-000000000000\",\"cwd\":<a scratch workspace>,\"mcpServers\":[]}, after initialize; no conversation has that id",
+      "version": "1.5.30",
+      "date": "2026-12-14",
+      "provenance": "The reply as agy wrote it."
+    }
+  ]
+}

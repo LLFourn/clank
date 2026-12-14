@@ -40,6 +40,8 @@ struct Harness {
     acceptance: Vec<Acceptance>,
     #[serde(default)]
     behaviour: Vec<Provenance>,
+    #[serde(default)]
+    launch: Vec<Provenance>,
 }
 
 #[derive(Deserialize)]
@@ -339,16 +341,18 @@ fn record_violations(h: &Harness) -> Vec<String> {
         }
     }
     let mut capabilities = BTreeSet::new();
-    for b in &h.behaviour {
-        if !capabilities.insert(b.capability.as_str()) {
-            out.push(format!("behaviour `{}` has two entries", b.capability));
+    let entries = (h.behaviour.iter().map(|b| ("behaviour", b)))
+        .chain(h.launch.iter().map(|b| ("launch claim", b)));
+    for (kind, b) in entries {
+        if !capabilities.insert((kind, b.capability.as_str())) {
+            out.push(format!("{kind} `{}` has two entries", b.capability));
         }
         if [&b.value, &b.version, &b.evidence, &b.uncertain]
             .iter()
             .any(|s| s.trim().is_empty())
         {
             out.push(format!(
-                "behaviour `{}` needs a value, version, evidence and what is uncertain",
+                "{kind} `{}` needs a value, version, evidence and what is uncertain",
                 b.capability
             ));
         }
@@ -358,7 +362,7 @@ fn record_violations(h: &Harness) -> Vec<String> {
             .is_some_and(|c| !c.trim().is_empty());
         if conditions != (b.status == Status::Observed) {
             out.push(format!(
-                "behaviour `{}` is {:?}: an observed entry, and only one, states its conditions",
+                "{kind} `{}` is {:?}: an observed entry, and only one, states its conditions",
                 b.capability, b.status
             ));
         }

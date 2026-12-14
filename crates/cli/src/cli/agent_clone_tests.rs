@@ -249,22 +249,103 @@ fn a_fresh_clone_forks_no_session() {
     );
 }
 
-#[test]
-fn an_agy_source_is_cloned_fresh() {
-    let repo = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(repo.path().join(".clank")).unwrap();
+/// An agy master bound to `SID`, which agy's store under the returned
+/// HOME holds.
+fn bound_agy(repo: &Path) -> tempfile::TempDir {
+    std::fs::create_dir_all(repo.join(".clank")).unwrap();
     std::fs::write(
-        repo.path().join(".clank/config.json"),
+        repo.join(".clank/config.json"),
         r#"{ "agents": { "ag": { "tool": "agy", "role": "master" } } }"#,
     )
     .unwrap();
-    bind(repo.path(), "ag", Tool::Agy, SID);
+    bind(repo, "ag", Tool::Agy, SID);
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path().join(".gemini/antigravity-cli/conversations");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join(format!("{SID}.db")), b"").unwrap();
+    home
+}
 
-    clone(repo.path(), None, "ag", "ag-2", None, false).unwrap();
+#[test]
+fn an_agy_source_is_cloned_with_its_conversation() {
+    let repo = tempfile::tempdir().unwrap();
+    let home = bound_agy(repo.path());
+
+    clone(repo.path(), Some(home.path()), "ag", "ag-2", None, false).unwrap();
 
     let spec = spec(repo.path(), "ag-2");
     assert_eq!(spec.tool, Tool::Agy);
-    assert_eq!(spec.from_session, None, "agy cannot fork a conversation");
+    assert_eq!(spec.from_session.as_deref(), Some(SID));
+    assert!(spec.prepares_child());
+    assert_eq!(spec.fork_request, None, "nothing is asked before a start");
+    assert!(
+        spec.prompt
+            .contains("A request left unanswered at the end of your history was `ag`'s"),
+        "{}",
+        spec.prompt
+    );
+    assert!(
+        !spec.prompt.contains("clank as"),
+        "the child is bound before it launches: {}",
+        spec.prompt
+    );
+}
+
+#[test]
+fn a_fresh_agy_clone_forks_no_conversation() {
+    let repo = tempfile::tempdir().unwrap();
+    let home = bound_agy(repo.path());
+
+    clone(repo.path(), Some(home.path()), "ag", "ag-2", None, true).unwrap();
+
+    let spec = spec(repo.path(), "ag-2");
+    assert_eq!(spec.from_session, None);
+    assert!(!spec.prepares_child());
+    assert!(!spec.prompt.contains("unanswered"), "{}", spec.prompt);
+}
+
+/// An agy source whose conversation is stored only under its launch
+/// profile's HOME, not the caller's: the clone keeps the source, and its
+/// preparation asks the agy of that same HOME.
+#[tokio::test]
+async fn a_profile_local_agy_conversation_is_cloned_by_that_profiles_agy() {
+    use crate::cli::agy_fork::tests::{CHILD, Fake};
+    let repo = tempfile::tempdir().unwrap();
+    let caller = tempfile::tempdir().unwrap();
+    let profile = bound_agy(repo.path());
+    let launch = LaunchConfig {
+        command: None,
+        args: Vec::new(),
+        env: [(
+            "HOME".to_string(),
+            profile.path().to_string_lossy().into_owned(),
+        )]
+        .into(),
+    };
+    std::fs::write(
+        repo.path().join(".clank/config.json"),
+        serde_json::json!({ "agents": { "ag": {
+            "tool": "agy", "role": "master", "launch": launch,
+        } } })
+        .to_string(),
+    )
+    .unwrap();
+
+    clone(repo.path(), Some(caller.path()), "ag", "ag-2", None, false).unwrap();
+
+    assert_eq!(spec(repo.path(), "ag-2").from_session.as_deref(), Some(SID));
+    let acp = Fake::new(|_| Ok(serde_json::json!({ "sessionId": CHILD })));
+    let backend = agy_backend(repo.path(), Some(&launch));
+    let child = crate::cli::agy_fork::prepare(repo.path(), &label("ag-2"), &backend, None, &acp)
+        .await
+        .unwrap();
+    assert_eq!(child.id.as_str(), CHILD);
+    let calls = acp.calls.lock().unwrap();
+    assert_eq!(calls[0].1, SID);
+    assert_eq!(
+        calls[0].0.env.get("HOME").map(String::as_str),
+        profile.path().to_str()
+    );
 }
 
 #[test]
@@ -580,7 +661,7 @@ fn a_removed_name_still_holding_launch_state_is_refused_untouched() {
                     from_session: None,
                     prompt: "old".into(),
                     grok: None,
-                    opencode: None,
+                    fork_request: None,
                 },
             )
             .unwrap()

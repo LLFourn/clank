@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use super::*;
-use crate::cli::fork::ForkSpec;
+use crate::cli::fork::{ForkRequest, ForkSpec, save_fork_spec};
+use crate::cli::fork_child::{Recovery, recover};
 
 pub(crate) const SOURCE: &str = "ses_1a2b3c4d5e6fSourceAAAAAAAA";
 pub(crate) const CHILD: &str = "ses_1a2b3c4d5e6eChildBBBBBBBBB";
@@ -109,7 +110,7 @@ pub(crate) fn opencode_spec() -> ForkSpec {
         from_session: Some(SOURCE.into()),
         prompt: "orient".into(),
         grok: None,
-        opencode: None,
+        fork_request: None,
     }
 }
 
@@ -137,7 +138,7 @@ fn intent(repo: &Path) -> Option<Option<String>> {
     load_fork_spec(repo, &label())
         .unwrap()
         .expect("intent kept")
-        .opencode
+        .fork_request
         .map(|i| i.child_id)
 }
 
@@ -430,7 +431,7 @@ fn forget_clears_only_this_agents_request() {
     let (_d, repo) = fork_repo();
     let other = AgentLabel::parse("other").unwrap();
     let mut theirs = opencode_spec();
-    theirs.opencode = Some(OpenCodeForkIntent { child_id: None });
+    theirs.fork_request = Some(ForkRequest { child_id: None });
     save_fork_spec(&repo, &other, &theirs).unwrap();
     let theirs_before = std::fs::read(crate::cli::fork::fork_spec_path(&repo, &other)).unwrap();
     lost(&repo);
@@ -455,13 +456,15 @@ fn recovery_refuses_what_it_cannot_settle() {
     };
 
     let none = tempfile::tempdir().unwrap();
-    assert!(refused(none.path(), Recovery::Forget).contains("no OpenCode fork intent"));
+    assert!(refused(none.path(), Recovery::Forget).contains("no OpenCode or agy fork intent"));
 
     let (_d, codex) = fork_repo();
     let mut spec = opencode_spec();
     spec.tool = Tool::Codex;
     save_fork_spec(&codex, &label(), &spec).unwrap();
-    assert!(refused(&codex, Recovery::Adopt(CHILD.into())).contains("no OpenCode fork intent"));
+    assert!(
+        refused(&codex, Recovery::Adopt(CHILD.into())).contains("no OpenCode or agy fork intent")
+    );
 
     let (_d, unrequested) = fork_repo();
     assert!(refused(&unrequested, Recovery::Forget).contains("never requested"));
