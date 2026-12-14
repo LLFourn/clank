@@ -1206,9 +1206,17 @@ pub(crate) mod tests {
                 |why| panic!("{why}"),
             )
             .unwrap();
+        // A child another test forks while `Installed` holds the file
+        // open for writing closes its inherited copy when it execs, which
+        // the kernel reports as a write once the watch is armed. That is
+        // a "may have moved" like any other and comes once per leaked
+        // copy; a clock would never fall quiet.
+        let woken_before_quiet = (0..3)
+            .take_while(|_| rx.recv_timeout(Duration::from_millis(300)).is_ok())
+            .count();
         assert!(
-            rx.recv_timeout(Duration::from_millis(300)).is_err(),
-            "nothing yet"
+            woken_before_quiet < 3,
+            "nothing installed, yet woken repeatedly"
         );
         installed.replace(1);
         assert!(
