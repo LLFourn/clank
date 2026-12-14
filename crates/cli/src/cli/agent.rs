@@ -29,16 +29,22 @@ use clank_core::vocab::{AutoMode, Tool};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    AgentAddArgs, AgentArgs, AgentCmd, AgentConfigArgs, AgentListArgs, AgentPromoteArgs,
-    AgentRemoveArgs, AgentSetReviewArgs, AgentStartArgs, AgentSwapArgs, resolve_repo,
+    AgentAddArgs, AgentArgs, AgentCloneArgs, AgentCmd, AgentConfigArgs, AgentListArgs,
+    AgentPromoteArgs, AgentRemoveArgs, AgentSetReviewArgs, AgentStartArgs, AgentSwapArgs,
+    resolve_repo,
 };
 use crate::shell_quote::shell_quote;
+
+#[cfg(test)]
+#[path = "agent_clone_tests.rs"]
+mod clone_tests;
 
 pub async fn run(args: AgentArgs) -> anyhow::Result<()> {
     match args.command {
         AgentCmd::List(a) => list(a),
         AgentCmd::Start(a) => start(a).await,
         AgentCmd::Add(a) => add(a),
+        AgentCmd::Clone(a) => clone(a),
         AgentCmd::Promote(a) => promote(a),
         AgentCmd::Remove(a) => remove(a),
         AgentCmd::SetReview(a) => set_review(a),
@@ -1715,6 +1721,28 @@ fn add_with_home(args: AgentAddArgs, home: Option<&Path>) -> anyhow::Result<()> 
     Ok(())
 }
 
+fn clone(args: AgentCloneArgs) -> anyhow::Result<()> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    clone_with_home(args, home.as_deref())
+}
+
+/// [`clone`] with `$HOME` passed in.
+fn clone_with_home(args: AgentCloneArgs, home: Option<&Path>) -> anyhow::Result<()> {
+    let from = AgentLabel::parse(&args.from)
+        .map_err(|e| anyhow::anyhow!("invalid agent label `{}`: {e}", args.from))?;
+    let name = AgentLabel::parse(&args.name)
+        .map_err(|e| anyhow::anyhow!("invalid agent label `{}`: {e}", args.name))?;
+    let repo = resolve_repo(args.repo.as_deref())?;
+    clone_repo_agent(
+        &repo,
+        home,
+        &from,
+        &name,
+        args.review.map(ReviewKind::from),
+        args.fresh,
+    )
+}
+
 /// What an added agent's caller should expect of its pane. Without
 /// it an agent sees an unbound roster entry and opens a pane by hand,
 /// beside the one the TUI opens.
@@ -1981,21 +2009,42 @@ fn edit_roster<T>(
     policy: RosterTransitionPolicy,
     edit: impl FnOnce(&mut RepoConfigFile) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-    let mut created = Vec::new();
-    let result = crate::agent_store::repo_config::transact(repo, |cfg| {
-        let before = cfg.clone();
-        let out = edit(cfg)?;
-        if before.agents != cfg.agents {
-            write_stand_ins(repo, &before, cfg, policy, &mut created)?;
-        }
-        Ok(out)
-    });
-    if result.is_err() {
-        for path in created {
-            let _ = std::fs::remove_file(path);
+    edit_roster_creating(repo, policy, |cfg, _| edit(cfg))
+}
+
+/// [`edit_roster`] for an edit that writes files of its own. Every path
+/// it records in `created` (which did not exist before) is removed,
+/// still under the config lock, when the roster is not written; a
+/// recorded directory only if it is empty by then.
+fn edit_roster_creating<T>(
+    repo: &Path,
+    policy: RosterTransitionPolicy,
+    edit: impl FnOnce(&mut RepoConfigFile, &mut Vec<PathBuf>) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let created = std::cell::RefCell::new(Vec::new());
+    crate::agent_store::repo_config::transact_or_undo(
+        repo,
+        |cfg| {
+            let mut created = created.borrow_mut();
+            let before = cfg.clone();
+            let out = edit(cfg, &mut created)?;
+            if before.agents != cfg.agents {
+                write_stand_ins(repo, &before, cfg, policy, &mut created)?;
+            }
+            Ok(out)
+        },
+        || remove_created(created.take()),
+    )
+}
+
+fn remove_created(created: Vec<PathBuf>) {
+    for path in created.into_iter().rev() {
+        if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            let _ = std::fs::remove_dir(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
         }
     }
-    result
 }
 
 fn write_stand_ins(
@@ -2133,9 +2182,6 @@ pub fn add_repo_roster_agent(
     Ok(())
 }
 
-/// The one add path. `setup` runs after the add is validated and before
-/// the roster is published, all under the roster lock, so a failed setup
-/// publishes nothing and a concurrent first add sees this one's roster.
 fn insert_roster_agent(
     repo: &Path,
     label: &AgentLabel,
@@ -2144,23 +2190,70 @@ fn insert_roster_agent(
     setup: impl FnOnce(&Path) -> anyhow::Result<Option<crate::cli::init::SupportSetup>>,
     origin: &str,
 ) -> anyhow::Result<Option<crate::cli::init::SupportSetup>> {
+    insert_roster_entry(
+        repo,
+        label,
+        choice,
+        |_| describe(),
+        |repo, _| setup(repo),
+        publish_entry,
+        origin,
+    )
+}
+
+/// What an add is preparing, for the step that runs before it is
+/// published.
+struct Pending<'a> {
+    /// The roster as it stands, without the new entry.
+    roster: &'a RepoConfigFile,
+    desc: &'a AgentDescription,
+    role: RosterRole,
+    /// Each file or directory the step creates, recorded before it is
+    /// written, so a failure removes exactly those.
+    created: &'a mut Vec<PathBuf>,
+}
+
+/// The one add path. `setup` runs after the add is validated and before
+/// `publish` puts the entry on the roster, all in the one config
+/// transaction every roster writer shares, so
+/// a failed setup publishes nothing, what it created is removed, and a
+/// concurrent first add sees this one's roster.
+fn insert_roster_entry<S>(
+    repo: &Path,
+    label: &AgentLabel,
+    choice: NewRole,
+    describe: impl FnOnce(&RepoConfigFile) -> anyhow::Result<AgentDescription>,
+    setup: impl FnOnce(&Path, Pending<'_>) -> anyhow::Result<S>,
+    publish: impl FnOnce(&mut RepoConfigFile, &AgentLabel, RosterAgent) -> anyhow::Result<()>,
+    origin: &str,
+) -> anyhow::Result<S> {
     let _roster = roster_lock(repo)?;
-    let (role, setup) = edit_roster(repo, RosterTransitionPolicy::PreserveGate, |repo_cfg| {
-        let role = choice.on(repo_cfg);
-        if repo_cfg.agents.contains_key(label) {
-            anyhow::bail!(
-                "agent `{label}` is already on this repo's roster. \
+    let (role, setup) = edit_roster_creating(
+        repo,
+        RosterTransitionPolicy::PreserveGate,
+        |repo_cfg, created| {
+            let role = choice.on(repo_cfg);
+            if repo_cfg.agents.contains_key(label) {
+                anyhow::bail!(
+                    "agent `{label}` is already on this repo's roster. \
                      Remove it with `clank agent remove {label}` first, or pick a different name.",
-                label = label.as_str()
-            );
-        }
-        let desc = describe()?;
-        let setup = setup(repo)?;
-        repo_cfg
-            .agents
-            .insert(label.clone(), RosterAgent::from_description(desc, role));
-        Ok((role, setup))
-    })?;
+                    label = label.as_str()
+                );
+            }
+            let desc = describe(repo_cfg)?;
+            let setup = setup(
+                repo,
+                Pending {
+                    roster: repo_cfg,
+                    desc: &desc,
+                    role,
+                    created,
+                },
+            )?;
+            publish(repo_cfg, label, RosterAgent::from_description(desc, role))?;
+            Ok((role, setup))
+        },
+    )?;
     eprintln!(
         "added `{}` to this repo's roster: {}{}{origin}",
         label.as_str(),
@@ -2168,6 +2261,15 @@ fn insert_roster_agent(
         choice.why(role)
     );
     Ok(setup)
+}
+
+fn publish_entry(
+    roster: &mut RepoConfigFile,
+    label: &AgentLabel,
+    entry: RosterAgent,
+) -> anyhow::Result<()> {
+    roster.agents.insert(label.clone(), entry);
+    Ok(())
 }
 
 /// Add `<label>` to THIS repo's roster BY NAME: copy its
@@ -2212,6 +2314,207 @@ pub fn add_repo_roster_agent_by_name(
         " (copied from the library)",
     )?;
     Ok(())
+}
+
+/// Add `name` to THIS repo's roster as a copy of `from`: the same tool,
+/// launch and initial prompt, the role `tier` (standby when `None`, so a
+/// clone never silently joins the gate), and `from`'s auto-mode
+/// override. `name` starts in a fork of `from`'s bound session, told it
+/// is `name` and not `from`; it starts fresh with `fresh`, or when that
+/// session cannot be forked. Refuses a `from` not on the roster, a
+/// `name` already on it, and a `name` whose directory still holds a
+/// binding, fork spec or config. Starts nothing itself: the roster
+/// entry, published only once the launch seed is on disk, is what
+/// launches it.
+pub fn clone_repo_agent(
+    repo: &Path,
+    home: Option<&Path>,
+    from: &AgentLabel,
+    name: &AgentLabel,
+    tier: Option<ReviewKind>,
+    fresh: bool,
+) -> anyhow::Result<()> {
+    clone_repo_agent_via(repo, home, from, name, tier, fresh, publish_entry)
+}
+
+fn clone_repo_agent_via(
+    repo: &Path,
+    home: Option<&Path>,
+    from: &AgentLabel,
+    name: &AgentLabel,
+    tier: Option<ReviewKind>,
+    fresh: bool,
+    publish: impl FnOnce(&mut RepoConfigFile, &AgentLabel, RosterAgent) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let role = tier.map_or(RosterRole::Standby, RosterRole::from);
+    let seed = insert_roster_entry(
+        repo,
+        name,
+        NewRole::Given(role),
+        |roster| {
+            roster
+                .agents
+                .get(from)
+                .map(RosterAgent::to_description)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "agent `{}` is not on this repo's roster, so there is nothing to clone",
+                        from.as_str()
+                    )
+                })
+        },
+        |repo, pending| prepare_clone(repo, home, from, name, fresh, pending),
+        publish,
+        &format!(" (cloned from `{}`)", from.as_str()),
+    )?;
+    let report = crate::cli::fork::summarize_seeds(&[(from.as_str().to_string(), seed)], repo);
+    for line in &report.warnings {
+        eprintln!("{line}");
+    }
+    eprintln!(
+        "`{}` starts in {}",
+        name.as_str(),
+        if report.to_fork > 0 {
+            format!("a fork of `{}`'s session", from.as_str())
+        } else {
+            "a fresh session".to_string()
+        }
+    );
+    if let Some(note) = pane_note(super::open_zellij::in_session(), name) {
+        eprintln!("{note}");
+    }
+    Ok(())
+}
+
+/// Write `name`'s launch seed: `from`'s per-agent settings and the fork
+/// spec its first start consumes. Refuses a directory that still holds
+/// launch state rather than clearing it, since a removed agent's
+/// directory is kept on purpose; history alone (feedback, events) is
+/// neither refused nor touched.
+fn prepare_clone(
+    repo: &Path,
+    home: Option<&Path>,
+    from: &AgentLabel,
+    name: &AgentLabel,
+    fresh: bool,
+    pending: Pending<'_>,
+) -> anyhow::Result<crate::cli::fork::SeedSource> {
+    use crate::cli::fork::{ForkSpec, GrokForkIntent, classify_binding, fork_spec_path};
+    let dir = crate::agent_store::agents_root(repo).join(name.as_str());
+    let spec_path = fork_spec_path(repo, name);
+    let held = if crate::agent_store::binding(repo, name)?.is_some() {
+        Some("a session binding")
+    } else if spec_path.symlink_metadata().is_ok() {
+        Some("a pending fork spec")
+    } else if load_agent_config(repo, name)?.is_some() {
+        Some("an agent config")
+    } else {
+        None
+    };
+    if let Some(what) = held {
+        anyhow::bail!(
+            "`{}` still holds {what}, left by a removed agent named `{}`; \
+             pick another name for the clone",
+            dir.display(),
+            name.as_str()
+        );
+    }
+    if dir.symlink_metadata().is_err() {
+        pending.created.push(dir);
+    }
+
+    // The clone launches the tool its roster entry is configured for, and
+    // a start retires a spec for any other, so a binding left from before
+    // `from` changed tools is superseded rather than forked.
+    let tool = pending.desc.tool;
+    let bound = match crate::agent_store::binding(repo, from)? {
+        Some(session) if session.tool == tool => Some(session.id.as_str().to_string()),
+        Some(session) => {
+            eprintln!(
+                "warning: `{}` is configured for {} but bound to a {} session, which `{}` \
+                 cannot fork; it starts fresh",
+                from.as_str(),
+                tool.as_str(),
+                session.tool.as_str(),
+                name.as_str()
+            );
+            None
+        }
+        None => None,
+    };
+    let (from_session, seed) = classify_binding(tool, bound, home, fresh);
+    let from_master = pending
+        .roster
+        .agents
+        .get(from)
+        .is_some_and(|a| a.role == RosterRole::Master);
+    let mut spec = ForkSpec {
+        tool,
+        from_session,
+        prompt: String::new(),
+        grok: if tool == Tool::Grok {
+            Some(GrokForkIntent::new(repo)?)
+        } else {
+            None
+        },
+        opencode: None,
+    };
+    spec.prompt = clone_prompt(
+        repo,
+        from,
+        name,
+        pending.role,
+        from_master,
+        spec.from_session.is_some(),
+        !spec.prepares_opencode_child(),
+    );
+    pending.created.push(spec_path);
+    crate::cli::fork::save_fork_spec(repo, name, &spec)?;
+
+    // Carbon-copied like `fork create` does: the override only, never
+    // the binding, and never the wake sources, which watch for `from`.
+    if let Some(auto_mode) = load_agent_config(repo, from)?.and_then(|c| c.auto_mode) {
+        let created = crate::agent_store::create_agent_config(repo, name, |cfg| {
+            cfg.auto_mode = Some(auto_mode)
+        })?;
+        pending.created.push(created);
+    }
+    Ok(seed)
+}
+
+/// The forked session carries `from`'s whole conversation, including
+/// who it was, so the orientation has to override that identity.
+fn clone_prompt(
+    repo: &Path,
+    from: &AgentLabel,
+    name: &AgentLabel,
+    role: RosterRole,
+    from_master: bool,
+    forked: bool,
+    needs_bind: bool,
+) -> String {
+    let mut prompt = format!(
+        "You are now `{name}`, {role} in {repo}, cloned from `{from}`{session}. \
+         You are not `{from}`.",
+        name = name.as_str(),
+        role = role_phrase(role),
+        repo = repo.display(),
+        from = from.as_str(),
+        session = if forked { "'s session" } else { "" },
+    );
+    if from_master {
+        prompt.push_str(
+            " You are not the master either: do not run master commands \
+             (promoting, implementing or finishing plans, or changing the roster).",
+        );
+    }
+    if needs_bind {
+        prompt.push_str(&format!(
+            " Run `clank as {}` to bind this session.",
+            name.as_str()
+        ));
+    }
+    prompt
 }
 
 /// Replace `<out>` on THIS repo's roster with `<in>`, carrying the
@@ -3346,7 +3649,7 @@ mod tests {
     #[test]
     fn roster_config_has_one_raw_write_choke_point() {
         let source = include_str!("agent.rs");
-        let transaction = concat!("repo_config::", "transact(");
+        let transaction = concat!("repo_config::", "transact_or_undo(");
         assert_eq!(
             source.matches(transaction).count(),
             1,

@@ -169,17 +169,23 @@ pub(super) fn render_at(
         // question and this screen is not the place it is answered.
         return render_candidate_screen(picker, rows, cols, sel, None, None);
     }
-    if let Mode::AddReviews {
-        candidate,
-        kind,
-        sel,
-    } = mode
+    if let Mode::AddReviews { from, kind, sel } = mode {
+        let title = match from {
+            AddFrom::Candidate(candidate) => format!(
+                "add · {}",
+                picker
+                    .get(candidate)
+                    .map(|c| c.label.as_str())
+                    .unwrap_or("")
+            ),
+            AddFrom::Clone => view.clone_page.map_or(String::new(), clone_title),
+        };
+        return render_add_reviews(&title, kind, sel, rows, cols);
+    }
+    if let Mode::CloneName = mode
+        && let Some(page) = view.clone_page
     {
-        let who = picker
-            .get(candidate)
-            .map(|c| c.label.as_str())
-            .unwrap_or("");
-        return render_add_reviews(who, kind, sel, rows, cols);
+        return render_clone_name(page, &snap.agents, rows, cols);
     }
     if let Mode::SwapPicker { out, sel } = mode {
         // A stale `out` falls through to the panel, as the detail page
@@ -300,8 +306,10 @@ pub(super) fn render_at(
     }
     if let Mode::Confirm { action } = mode {
         match action {
-            ConfirmAction::AddCandidate { .. } | ConfirmAction::RemoveAgent { .. } => {
-                return render_roster_confirm(snap, picker, action, rows, cols);
+            ConfirmAction::AddCandidate { .. }
+            | ConfirmAction::CloneAgent { .. }
+            | ConfirmAction::RemoveAgent { .. } => {
+                return render_roster_confirm(snap, picker, view.clone_page, action, rows, cols);
             }
             ConfirmAction::ClearSession { scroll } => {
                 if let Some(target) = view.clear_target {
@@ -2318,7 +2326,7 @@ pub(super) fn bar_emoji(snap: &StatusSnapshot) -> String {
 /// The second step of adding a reviewer: WHAT they review, as the same
 /// three checkboxes the agent page has, with the same exclusivity.
 pub(super) fn render_add_reviews(
-    who: &str,
+    title: &str,
     kind: crate::cli::teams_config::ReviewKind,
     sel: usize,
     rows: usize,
@@ -2326,7 +2334,7 @@ pub(super) fn render_add_reviews(
 ) -> (Vec<String>, usize) {
     let (commit, plan, final_) = super::input::tier_boxes(kind);
     let mut out = vec![
-        region_rule(&format!("add · {who}"), "what do they review?", true, cols),
+        region_rule(title, "what do they review?", true, cols),
         String::new(),
     ];
     if kind == crate::cli::teams_config::ReviewKind::Standby {
@@ -2389,6 +2397,55 @@ pub(super) fn render_add_reviews(
         "",
         cols,
     ));
+    (out, 0)
+}
+
+fn clone_title(page: &ClonePage) -> String {
+    format!("clone · {} as {}", page.from, page.name.buf)
+}
+
+/// The clone's name, refused as it is typed when Enter would be.
+pub(super) fn render_clone_name(
+    page: &ClonePage,
+    agents: &[crate::cli::status::AgentAutoRow],
+    rows: usize,
+    cols: usize,
+) -> (Vec<String>, usize) {
+    let mut out: Vec<String> = Vec::new();
+    out.push(region_rule(
+        &format!("clone · {}", page.from),
+        "",
+        true,
+        cols,
+    ));
+    out.push(String::new());
+    for line in wrap(
+        &format!(
+            "name for the copy of `{}` (it continues `{}`'s session under this name)",
+            page.from, page.from
+        ),
+        cols.saturating_sub(4).max(1),
+    ) {
+        out.push(emit(&[dim(format!("  {line}"))], "", cols));
+    }
+    out.push(String::new());
+    push_input_line(&mut out, &page.name, cols);
+    let refusal = super::input::clone_name_refusal(&page.name.buf, agents);
+    if let Some(why) = &refusal {
+        out.push(emit(&[colored("31", format!("  {why}"))], "", cols));
+    }
+    if out.len() < rows {
+        out.push(String::new());
+    }
+    if out.len() < rows {
+        let enter = if refusal.is_some() {
+            ""
+        } else {
+            "⏎ next · "
+        };
+        out.push(emit(&[dim(format!("  {enter}esc back"))], "", cols));
+    }
+    out.truncate(rows);
     (out, 0)
 }
 
@@ -3258,6 +3315,13 @@ pub(super) fn render_agent_detail(
                     label: "swap for another",
                     value: None,
                     desc: "replace this agent, keeping its role",
+                    danger: false,
+                },
+                DetailAction::Clone => MenuRow::Action {
+                    key,
+                    label: "clone",
+                    value: None,
+                    desc: "add a copy of this agent that continues its session",
                     danger: false,
                 },
                 DetailAction::Info => MenuRow::Action {
@@ -4513,6 +4577,7 @@ pub(super) fn render_purge_choice(
 pub(super) fn render_roster_confirm(
     snap: &StatusSnapshot,
     picker: &[crate::cli::status::AvailableAgent],
+    clone: Option<&ClonePage>,
     action: ConfirmAction,
     rows: usize,
     cols: usize,
@@ -4524,6 +4589,9 @@ pub(super) fn render_roster_confirm(
         ConfirmAction::AddCandidate { idx, tier } => picker
             .get(idx)
             .map(|c| format!("{} [{}] as {}", c.label, c.tool, tier_label(tier.into())))
+            .unwrap_or_else(|| "?".to_string()),
+        ConfirmAction::CloneAgent { .. } => clone
+            .map(|c| c.name.buf.clone())
             .unwrap_or_else(|| "?".to_string()),
         ConfirmAction::RemoveAgent { idx } => snap
             .agents
@@ -4552,6 +4620,15 @@ pub(super) fn render_roster_confirm(
         ConfirmAction::AddCandidate { .. } => (
             format!("add reviewer `{target}`?"),
             "adds this global-library agent to the local roster in .clank/config.json",
+        ),
+        ConfirmAction::CloneAgent { tier } => (
+            format!(
+                "clone `{}` as `{target}` ({})?",
+                clone.map_or("?", |c| c.from.as_str()),
+                tier_label(tier.into())
+            ),
+            "adds a copy of this agent to the local roster in .clank/config.json; \
+             its first start continues a fork of the source's session",
         ),
         ConfirmAction::RemoveAgent { .. } => (
             format!("remove reviewer `{target}`?"),
@@ -5901,6 +5978,33 @@ mod tests {
     }
 
     #[test]
+    fn the_clone_name_page_says_why_enter_is_refused() {
+        use crate::cli::status_tui::input::{ClonePage, TextInput};
+        let agents = two_agent_snap().agents;
+        let page = |name: &str| ClonePage {
+            from: "claude".into(),
+            name: TextInput::prefilled(name),
+        };
+        let taken = visible(
+            &render_clone_name(&page("codex"), &agents, 24, 90)
+                .0
+                .join("\n"),
+        );
+        assert!(
+            taken.contains("`codex` is already on the roster"),
+            "{taken}"
+        );
+        assert!(!taken.contains("⏎ next"), "{taken}");
+        let free = visible(
+            &render_clone_name(&page("carol"), &agents, 24, 90)
+                .0
+                .join("\n"),
+        );
+        assert!(!free.contains("already"), "{free}");
+        assert!(free.contains("⏎ next · esc back"), "{free}");
+    }
+
+    #[test]
     fn plan_input_screens_name_their_purpose_and_cancel_path() {
         use crate::cli::status_tui::input::{PlanInputKind, TextInput};
         for (kind, want) in [
@@ -6459,6 +6563,7 @@ mod tests {
                             seen_session: None,
                             clear_target: None,
                             plan_input: None,
+                            clone_page: None,
                             block_page: None,
                             picker: &[],
                             log_cursor: 0,
@@ -6511,6 +6616,7 @@ mod tests {
             seen_session: None,
             clear_target: None,
             plan_input: None,
+            clone_page: None,
             block_page: None,
             mode: Mode::LogScroll,
             picker: &[],
@@ -6746,6 +6852,7 @@ mod tests {
             seen_session: None,
             clear_target: None,
             plan_input: None,
+            clone_page: None,
             block_page: None,
             mode: Mode::LogScroll,
             picker: &[],
@@ -8705,6 +8812,7 @@ mod tests {
                 seen_session: None,
                 clear_target: None,
                 plan_input: None,
+                clone_page: None,
                 block_page: None,
                 mode: Mode::AddPicker { sel: 0 },
                 picker: &picker,
@@ -8765,6 +8873,7 @@ mod tests {
             seen_session: None,
             clear_target: None,
             plan_input: None,
+            clone_page: None,
             block_page: None,
             mode: Mode::AddPicker { sel: 0 },
             picker: &picker,
@@ -8875,6 +8984,7 @@ mod tests {
                 seen_session: None,
                 clear_target: None,
                 plan_input: None,
+                clone_page: None,
                 block_page: None,
                 mode: Mode::Confirm {
                     action: ConfirmAction::AddCandidate {
@@ -10482,6 +10592,7 @@ mod tests {
             seen_session: None,
             clear_target: None,
             plan_input: None,
+            clone_page: None,
             block_page: None,
             mode: Mode::LogScroll,
             picker: &[],

@@ -1286,6 +1286,22 @@ Examples:
   # copy an agent from your library by name
   clank agent add opus")]
     Add(AgentAddArgs),
+    /// Add a copy of an agent that continues in a fork of its session
+    ///
+    /// The copy gets the source's tool, launch profile and auto-mode
+    /// setting, and the tier from `--review` (`standby` when omitted; a
+    /// clone is never the master, `agent make-master` does that). Its
+    /// first start forks the source's session, with a prompt telling it
+    /// who it now is; `--fresh` starts it in a new session instead, as
+    /// does a session that cannot be forked. Like `agent add`, it only
+    /// changes the roster: the status TUI opens the new agent's pane.
+    #[command(after_long_help = "\
+Examples:
+  # a standby that shares the master's context
+  clank agent clone alice alice-2
+  # a commit reviewer with the same launch profile, starting fresh
+  clank agent clone bob bob-2 --review commit --fresh")]
+    Clone(AgentCloneArgs),
     /// Make an agent the repo's master
     ///
     /// The previous master becomes a `commit` reviewer. The agent must
@@ -1400,6 +1416,26 @@ pub struct AgentAddArgs {
     /// tool's own config file or a per-agent home (`--env`).
     #[arg(last = true, value_name = "TOOL ARGS")]
     pub tool_args: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct AgentCloneArgs {
+    /// Agent to copy. Must be on the roster.
+    #[arg(value_name = "FROM")]
+    pub from: String,
+    /// Label for the copy. Must not be on the roster.
+    #[arg(value_name = "NAME")]
+    pub name: String,
+    /// Tier for the copy: `commit`, `plan`, `final`, `gate`, or
+    /// `standby`. Omitted, it is `standby`.
+    #[arg(long, value_enum)]
+    pub review: Option<ReviewKindArg>,
+    /// Start the copy in a new session instead of a fork of the source's.
+    #[arg(long)]
+    pub fresh: bool,
+    /// Repo root. Defaults to the cwd's git toplevel.
+    #[arg(long, value_name = "PATH")]
+    pub repo: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]

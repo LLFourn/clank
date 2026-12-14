@@ -66,16 +66,31 @@ pub fn transact<T>(
     repo: &Path,
     f: impl FnOnce(&mut RepoConfigFile) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
+    transact_or_undo(repo, f, || {})
+}
+
+/// [`transact`], running `undo` while the lock is still held when `f`
+/// fails or its write does not land, so no other writer sees what `f`
+/// did outside the config without the config that goes with it.
+pub fn transact_or_undo<T>(
+    repo: &Path,
+    f: impl FnOnce(&mut RepoConfigFile) -> anyhow::Result<T>,
+    undo: impl FnOnce(),
+) -> anyhow::Result<T> {
     let path = path(repo);
-    replace(repo, |prior| {
-        let mut cfg = match prior {
-            Prior::Absent => RepoConfigFile::default(),
-            Prior::Legacy => return Err(legacy_schema_error(&path)),
-            Prior::Valid(cfg) => *cfg,
-        };
-        let out = f(&mut cfg)?;
-        Ok((Some(cfg), out))
-    })
+    replace_or_undo(
+        repo,
+        |prior| {
+            let mut cfg = match prior {
+                Prior::Absent => RepoConfigFile::default(),
+                Prior::Legacy => return Err(legacy_schema_error(&path)),
+                Prior::Valid(cfg) => *cfg,
+            };
+            let out = f(&mut cfg)?;
+            Ok((Some(cfg), out))
+        },
+        undo,
+    )
 }
 
 /// [`transact`] on the raw document, for an edit spelled as a JSON path.
@@ -85,16 +100,20 @@ pub fn transact_document<T>(
     f: impl FnOnce(&mut Document) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     let path = path(repo);
-    locked(repo, |stored| {
-        let before = stored.as_ref().map(|s| s.doc.clone());
-        if let Prior::Legacy = shape(&path, stored)? {
-            return Err(legacy_schema_error(&path));
-        }
-        let mut doc = before.clone().unwrap_or_default();
-        let out = f(&mut doc)?;
-        let changed = before.as_ref() != Some(&doc);
-        Ok((changed.then_some(doc), out))
-    })
+    locked(
+        repo,
+        |stored| {
+            let before = stored.as_ref().map(|s| s.doc.clone());
+            if let Prior::Legacy = shape(&path, stored)? {
+                return Err(legacy_schema_error(&path));
+            }
+            let mut doc = before.clone().unwrap_or_default();
+            let out = f(&mut doc)?;
+            let changed = before.as_ref() != Some(&doc);
+            Ok((changed.then_some(doc), out))
+        },
+        || {},
+    )
 }
 
 /// The general transaction: `f` sees what the file held, legacy shape
@@ -103,50 +122,69 @@ pub(crate) fn replace<T>(
     repo: &Path,
     f: impl FnOnce(Prior) -> anyhow::Result<(Option<RepoConfigFile>, T)>,
 ) -> anyhow::Result<T> {
+    replace_or_undo(repo, f, || {})
+}
+
+fn replace_or_undo<T>(
+    repo: &Path,
+    f: impl FnOnce(Prior) -> anyhow::Result<(Option<RepoConfigFile>, T)>,
+    undo: impl FnOnce(),
+) -> anyhow::Result<T> {
     let path = path(repo);
-    locked(repo, |before| {
-        let prior = shape(&path, before)?;
-        let kept = match &prior {
-            Prior::Valid(cfg) => Some(document(cfg)?),
-            Prior::Absent | Prior::Legacy => None,
-        };
-        let (after, out) = f(prior)?;
-        let write = match after {
-            Some(cfg) => {
-                let doc = document(&cfg)?;
-                (kept.as_ref() != Some(&doc)).then_some(doc)
-            }
-            None => None,
-        };
-        Ok((write, out))
-    })
+    locked(
+        repo,
+        |before| {
+            let prior = shape(&path, before)?;
+            let kept = match &prior {
+                Prior::Valid(cfg) => Some(document(cfg)?),
+                Prior::Absent | Prior::Legacy => None,
+            };
+            let (after, out) = f(prior)?;
+            let write = match after {
+                Some(cfg) => {
+                    let doc = document(&cfg)?;
+                    (kept.as_ref() != Some(&doc)).then_some(doc)
+                }
+                None => None,
+            };
+            Ok((write, out))
+        },
+        undo,
+    )
 }
 
 fn locked<T>(
     repo: &Path,
     f: impl FnOnce(Option<Stored>) -> anyhow::Result<(Option<Document>, T)>,
+    undo: impl FnOnce(),
 ) -> anyhow::Result<T> {
     let _permit = crate::upgrade::writing()?;
     let path = path(repo);
     let dir = repo.join(".clank");
     std::fs::create_dir_all(&dir)?;
     let _lock = super::exclusive_lock(&dir.join("config.lock"))?;
-    let (write, out) = f(versioned::read_stored(&path, VERSION)?)?;
-    if let Some(doc) = write {
-        // Every edit, typed or raw, must leave what the reader accepts, as
-        // a current document since the write stamps its version: the typed
-        // roster carries the settings it does not own, legacy markers
-        // included, in `extra` unchecked.
-        shape(
-            &path,
-            Some(Stored {
-                doc: doc.clone(),
-                versioned: true,
-            }),
-        )?;
-        versioned::write(&path, &doc, VERSION)?;
+    let committed = (|| {
+        let (write, out) = f(versioned::read_stored(&path, VERSION)?)?;
+        if let Some(doc) = write {
+            // Every edit, typed or raw, must leave what the reader accepts, as
+            // a current document since the write stamps its version: the typed
+            // roster carries the settings it does not own, legacy markers
+            // included, in `extra` unchecked.
+            shape(
+                &path,
+                Some(Stored {
+                    doc: doc.clone(),
+                    versioned: true,
+                }),
+            )?;
+            versioned::write(&path, &doc, VERSION)?;
+        }
+        Ok(out)
+    })();
+    if committed.is_err() {
+        undo();
     }
-    Ok(out)
+    committed
 }
 
 /// Only an unversioned document can be a legacy one: every clank that

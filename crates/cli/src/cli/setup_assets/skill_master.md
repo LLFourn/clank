@@ -90,7 +90,9 @@ must amend BEFORE anything else proceeds. Three ways to break it:
   `git rebase` to resolve and `--continue`
 - roster: `clank agent add <name> [--tool claude|codex|grok|opencode|agy] [--review
   commit|plan|final|gate|standby]` (by name from the global library, or `--tool`
-  to define inline), `clank agent make-master <name>` (elevate an agent to
+  to define inline), `clank agent clone <from> <name> [--review <tier>]
+  [--fresh]` (a copy of `<from>` in a fork of its session, `standby` by
+  default), `clank agent make-master <name>` (elevate an agent to
   master, demoting the current one — NOT `clank queue promote`, which
   activates a queued plan), `clank agent set-review <name>
   commit|plan|final|gate|standby` (change a reviewer's tier in place;
