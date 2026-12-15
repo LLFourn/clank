@@ -906,6 +906,121 @@ fn removal_refuses_what_it_must_not_delete() {
     assert!(repo.exists());
 }
 
+/// A repository `clank spawn` made is deleted without `--yes` while its
+/// team has added nothing to it. Once the team has work there, uncommitted
+/// or committed, it needs `--yes`, and a removal decided before the work
+/// appeared refuses at the last moment.
+#[test]
+fn a_spawned_team_is_removed_unconfirmed_only_while_it_holds_nothing_new() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    use crate::cli::spawn::tests::{World, spawned};
+    let untouched = World::new();
+    let dest = runtime.block_on(spawned(&untouched));
+    let target = removal_target(&dest, &away(&untouched.home), false).unwrap();
+    assert!(
+        matches!(
+            (&target.target, &target.warrant),
+            (Target::Plain, Warrant::Created(_))
+        ),
+        "{target:?}"
+    );
+    remove(&target, &AllGone(())).unwrap();
+    assert!(!dest.exists());
+
+    let worked = World::new();
+    let dest = runtime.block_on(spawned(&worked));
+    let here = away(&worked.home);
+    let decided = removal_target(&dest, &here, false).unwrap();
+    std::fs::write(dest.join("draft.md"), "half done").unwrap();
+    let err = removal_target(&dest, &here, false).unwrap_err();
+    assert!(format!("{err}").contains("added work"), "{err}");
+    crate::git_plumbing::commit_paths_as(
+        &dest,
+        &["draft.md"],
+        "the team's work",
+        &crate::cli::spawn::tests::ident(),
+    )
+    .unwrap();
+    let err = removal_target(&dest, &here, false).unwrap_err();
+    assert!(format!("{err}").contains("added work"), "{err}");
+    let err = remove(&decided, &AllGone(())).unwrap_err();
+    assert!(format!("{err}").contains("--yes"), "{err}");
+    assert!(dest.join("draft.md").exists());
+    let confirmed = removal_target(&dest, &here, true).unwrap();
+    assert_eq!(confirmed.warrant, Warrant::Confirmed);
+    remove(&confirmed, &AllGone(())).unwrap();
+    assert!(!dest.exists());
+}
+
+/// Work a spawned team kept anywhere but HEAD withholds the proof that
+/// clank made the repository and nothing more: a branch of its own with
+/// HEAD back on the seed, a stash, a tag, or a commit reset away and
+/// left only in the reflog. Each needs `--yes`.
+#[test]
+fn work_a_spawned_team_kept_off_head_needs_yes() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    use crate::cli::spawn::tests::{World, spawned};
+    let git = |repo: &Path, args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+            .arg(repo)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    type Hiding<'a> = (&'static str, &'a dyn Fn(&Path));
+    let hidings: [Hiding; 4] = [
+        ("a branch", &|dest| {
+            let home = crate::git_io::current_branch_at(dest).unwrap().unwrap();
+            git(dest, &["checkout", "--quiet", "-b", "side"]);
+            std::fs::write(dest.join("finding.md"), "found it").unwrap();
+            git(dest, &["add", "finding.md"]);
+            git(dest, &["commit", "--quiet", "-m", "finding"]);
+            git(dest, &["checkout", "--quiet", &home]);
+        }),
+        ("a stash", &|dest| {
+            std::fs::write(dest.join("PROMPT.md"), "half an answer").unwrap();
+            git(dest, &["stash", "--quiet"]);
+        }),
+        ("a tag", &|dest| git(dest, &["tag", "v1"])),
+        ("a reset", &|dest| {
+            let seed = crate::git_io::rev_parse_head(dest).unwrap().unwrap();
+            std::fs::write(dest.join("finding.md"), "found it").unwrap();
+            git(dest, &["add", "finding.md"]);
+            git(dest, &["commit", "--quiet", "-m", "finding"]);
+            git(dest, &["reset", "--quiet", "--hard", seed.as_str()]);
+        }),
+    ];
+    for (what, hide) in hidings {
+        let world = World::new();
+        let dest = runtime.block_on(spawned(&world));
+        let here = away(&world.home);
+        let decided = removal_target(&dest, &here, false).unwrap();
+        let seed = crate::git_io::rev_parse_head(&dest).unwrap().unwrap();
+        hide(&dest);
+        assert_eq!(
+            crate::git_io::rev_parse_head(&dest).unwrap().unwrap(),
+            seed,
+            "{what}: HEAD is back on the seed"
+        );
+        assert!(crate::git_io::working_tree_clean(&dest).unwrap(), "{what}");
+        let err = removal_target(&dest, &here, false).unwrap_err();
+        assert!(format!("{err}").contains("--yes"), "{what}: {err}");
+        let err = remove(&decided, &AllGone(())).unwrap_err();
+        assert!(format!("{err}").contains("--yes"), "{what}: {err}");
+        assert!(dest.exists(), "{what}");
+    }
+}
+
 fn on_roster(dir: &Path) {
     crate::cli::agent::add_repo_roster_agent(
         dir,

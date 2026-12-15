@@ -2400,20 +2400,60 @@ fn add_by_name(
         repo,
         label,
         role,
-        || {
-            let mut desc = library_description(home, label)?;
-            if let (None, None) = pin {
-                return Ok(desc);
-            }
-            let launch = desc.launch.get_or_insert_default();
-            launch.model = pin.0.or(launch.model.take());
-            launch.effort = pin.1.or(launch.effort.take());
-            Ok(desc)
-        },
+        || pinned_library_description(home, label, pin),
         crate::cli::init::support_before_first_config,
         " (copied from the library)",
     )?;
     Ok(())
+}
+
+/// `label`'s description in the user-scope library, with `pin`'s model
+/// and effort set over the library's own where given.
+pub(crate) fn pinned_library_description(
+    home: Option<&Path>,
+    label: &AgentLabel,
+    pin: (Option<String>, Option<String>),
+) -> anyhow::Result<AgentDescription> {
+    let mut desc = library_description(home, label)?;
+    if let (None, None) = pin {
+        return Ok(desc);
+    }
+    let launch = desc.launch.get_or_insert_default();
+    launch.model = pin.0.or(launch.model.take());
+    launch.effort = pin.1.or(launch.effort.take());
+    Ok(desc)
+}
+
+/// Make `label`, described by `desc`, the one agent and master of
+/// `repo`'s roster, whose clank support the caller has already set up.
+/// Refused on a roster that has any agent.
+pub(crate) fn add_first_master(
+    repo: &Path,
+    label: &AgentLabel,
+    desc: AgentDescription,
+) -> anyhow::Result<()> {
+    insert_roster_entry(
+        repo,
+        label,
+        NewRole::Given(RosterRole::Master),
+        |roster| {
+            anyhow::ensure!(
+                roster.agents.is_empty(),
+                "{} already has a roster ({})",
+                repo.display(),
+                roster
+                    .agents
+                    .keys()
+                    .map(AgentLabel::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            Ok(desc)
+        },
+        |_, _| Ok(()),
+        publish_entry,
+        "",
+    )
 }
 
 /// Add `name` to THIS repo's roster as a copy of `from`: the same tool,
@@ -3249,7 +3289,7 @@ fn set_repo_launch(repo: &Path, label: &AgentLabel, change: &LaunchChange) -> an
     })
 }
 
-fn build_launch(
+pub(crate) fn build_launch(
     command: Option<String>,
     args: Vec<String>,
     env: BTreeMap<String, String>,

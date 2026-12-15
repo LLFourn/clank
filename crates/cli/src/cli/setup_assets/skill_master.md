@@ -114,6 +114,12 @@ must amend BEFORE anything else proceeds. Three ways to break it:
   home (`--env CODEX_HOME=…`), not on the launch line.
 - `clank send (--to <agent> | --master) [--repo <path>] -m "…"` —
   message an agent, here or in another repo (see Messages).
+- `clank spawn <dir> (--agent <name> | --tool <tool>) [--model M] [--effort E]
+  [--seed FILE]... --brief FILE` — start a clean-room child team in one
+  command: a new repo with the seeds committed, one master briefed to reply
+  to you, attended until its reply, then opened. Never hand-roll it with
+  `git init`/`agent add`/`send`/`attend`; if it stops part way, rerun the
+  same command.
 - `clank attend --child <dir> [--until commit|reply|finished] --expect 2h`
   — wait on a child team's repo, then end the turn: your one wait wakes
   with a message when that happens there after now (default: its next

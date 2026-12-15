@@ -60,14 +60,22 @@ pub(crate) fn session_of(
     repo: &std::path::Path,
     label: &clank_core::ids::AgentLabel,
 ) -> anyhow::Result<clank_core::SessionId> {
-    if let Some((_, session)) = crate::agent_env::detect_session_from_env()? {
-        return Ok(session);
+    session_in(repo, label, &crate::agent_env::Process)?.ok_or_else(|| {
+        anyhow::anyhow!("no session is bound to `{label}`, so there is nothing to attend for")
+    })
+}
+
+/// [`session_of`] for a process whose environment is `env`: `None` when
+/// it runs in no session and `label` has none bound.
+pub(crate) fn session_in(
+    repo: &std::path::Path,
+    label: &clank_core::ids::AgentLabel,
+    env: &dyn crate::agent_env::Ambient,
+) -> anyhow::Result<Option<clank_core::SessionId>> {
+    if let Some((_, session)) = crate::agent_env::detect_session_in(env)? {
+        return Ok(Some(session));
     }
-    crate::agent_store::binding(repo, label)?
-        .map(|s| s.id)
-        .ok_or_else(|| {
-            anyhow::anyhow!("no session is bound to `{label}`, so there is nothing to attend for")
-        })
+    Ok(crate::agent_store::binding(repo, label)?.map(|s| s.id))
 }
 
 /// The request `args` make for `label`'s `session`, attending `child` when

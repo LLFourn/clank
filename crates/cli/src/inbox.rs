@@ -153,6 +153,45 @@ pub fn deliver_with_options(
     )
 }
 
+/// [`deliver_with_options`] under the caller's `handle`, unless `to`'s log
+/// already holds a message under it, handled or not: whether this call
+/// logged it. A caller that keeps its handle can retry without sending
+/// twice.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn deliver_once(
+    repo: &Path,
+    to: &AgentLabel,
+    handle: &str,
+    from: Option<&Sender>,
+    sent: &str,
+    body: &str,
+    reply_route: Option<&clank_core::wait::MessageReplyRoute>,
+) -> anyhow::Result<bool> {
+    message_transaction(repo, to, |log| {
+        let held = log.read_rows()?.is_some_and(|rows| {
+            rows.rows
+                .iter()
+                .any(|row| matches!(&row.item, WaitItem::Message { handle: h, .. } if h == handle))
+        });
+        if held {
+            return Ok(false);
+        }
+        append_message(
+            log,
+            None,
+            to,
+            handle,
+            from.map(|s| (Some(s.label.as_str()), s.repo.as_path())),
+            sent,
+            body,
+            false,
+            reply_route,
+        )?;
+        compact(log, to);
+        Ok(true)
+    })
+}
+
 /// Log clank's own words to `to` about the repository `about`, which no
 /// agent sent and nobody answers: what `to` is told of a child it attends.
 /// `authorized` is asked once, when every lock the append needs is held:

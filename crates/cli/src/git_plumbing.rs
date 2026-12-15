@@ -843,6 +843,35 @@ pub fn commit(repo: &Path, msg: &str, amend: bool) -> anyhow::Result<()> {
     run(repo, &args)
 }
 
+/// Commit exactly `paths` of the work tree on HEAD as `who`, each added
+/// even where an ignore rule would leave it out: the new HEAD. Why not
+/// gix: staging work-tree files needs git's clean filters, fileMode and
+/// autocrlf handling, which `git add` applies.
+pub fn commit_paths_as(
+    repo: &Path,
+    paths: &[&str],
+    message: &str,
+    who: &crate::git_io::Ident,
+) -> anyhow::Result<String> {
+    let mut add = vec!["add", "--force", "--"];
+    add.extend_from_slice(paths);
+    run(repo, &add)?;
+    let spec = run_spec(repo, &["commit", "--quiet", "-m", message])
+        .env("GIT_AUTHOR_NAME", &who.name)
+        .env("GIT_AUTHOR_EMAIL", &who.email)
+        .env("GIT_COMMITTER_NAME", &who.name)
+        .env("GIT_COMMITTER_EMAIL", &who.email);
+    let status = on_the_terminal(spec).context("spawning git commit")?;
+    anyhow::ensure!(
+        status.success(),
+        "git commit failed (exit {})",
+        status.code().unwrap_or(-1)
+    );
+    crate::git_io::rev_parse_head(repo)?
+        .map(|sha| sha.to_string())
+        .ok_or_else(|| anyhow::anyhow!("git commit left {} with no HEAD", repo.display()))
+}
+
 /// `git commit --quiet -- <pathspec> -m <msg>` — commit exactly the
 /// given path (used to promote a queued plan file).
 pub fn commit_pathspec(repo: &Path, pathspec: &str, msg: &str) -> anyhow::Result<()> {

@@ -94,6 +94,7 @@ pub(crate) mod source_diagnostic;
 pub mod source_group;
 pub(crate) mod source_ids;
 pub(crate) mod source_status;
+pub mod spawn;
 pub mod stash;
 pub(crate) mod stash_txn;
 pub mod status;
@@ -2171,6 +2172,68 @@ impl From<AttendUntil> for clank_core::turn_policy::Until {
             AttendUntil::Finished => Self::Finished,
         }
     }
+}
+
+#[derive(Args, Debug)]
+#[command(group(clap::ArgGroup::new("spawn_master").required(true).args(["agent", "tool"])))]
+pub struct SpawnArgs {
+    /// The new team's repository: a directory that does not exist yet, or
+    /// an empty one, outside every git repository. Run the same command
+    /// again to finish a spawn that stopped part way.
+    #[arg(value_name = "DIR")]
+    pub dir: PathBuf,
+    /// The master, copied by name from your agent library (`clank team
+    /// agent add`): its tool, launch and initial prompt come with it.
+    #[arg(long, value_name = "NAME")]
+    pub agent: Option<String>,
+    /// The master's tool, to define the master here instead.
+    #[arg(long, value_enum)]
+    pub tool: Option<ToolArg>,
+    /// The master's label in the new repository. Defaults to the library
+    /// name, or the tool's.
+    #[arg(long, value_name = "LABEL")]
+    pub label: Option<String>,
+    /// Pin the model the master's tool starts on, as `clank agent add`
+    /// pins one.
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+    /// Pin the master's reasoning effort, as `clank agent add` pins one.
+    #[arg(long, value_name = "EFFORT")]
+    pub effort: Option<String>,
+    /// A file committed at the new repository's root under its own name;
+    /// repeatable. Nothing else of yours goes in.
+    #[arg(long = "seed", value_name = "FILE")]
+    pub seeds: Vec<PathBuf>,
+    /// The master's first message, from this file (`-` reads stdin).
+    #[arg(long, value_name = "FILE")]
+    pub brief: PathBuf,
+    /// The agent the brief asks to reply, in the invoking repo. Defaults
+    /// to you when an agent runs this; a person gets no reply route
+    /// without it.
+    #[arg(long, value_name = "AGENT")]
+    pub reply_to: Option<String>,
+    /// The repo `--reply-to` names an agent of. Defaults to the
+    /// invoking one.
+    #[arg(long, value_name = "PATH", requires = "reply_to")]
+    pub reply_repo: Option<PathBuf>,
+    /// What ends your attendance on the new team, as `--until` does on
+    /// `clank attend`: `reply` (its agents message you), `commit` or
+    /// `finished`.
+    #[arg(long, value_enum, value_name = "EVENT", default_value = "reply")]
+    pub until: AttendUntil,
+    /// How long you expect the team to take before that, as `--expect`
+    /// does on `clank attend`: past it you are checked in on once.
+    #[arg(long, value_name = "DURATION", default_value = "1h",
+          value_parser = crate::cli::attend::parse_expect)]
+    pub expect: std::time::Duration,
+    /// Inside zellij, leave the team unopened; outside zellij it never
+    /// opens on its own.
+    #[arg(long)]
+    pub no_open: bool,
+    /// With `--tool`, the master tool's own arguments, as `clank agent add`
+    /// takes them after `--`.
+    #[arg(last = true, value_name = "TOOL ARGS", requires = "tool")]
+    pub tool_args: Vec<String>,
 }
 
 #[derive(Args, Debug)]

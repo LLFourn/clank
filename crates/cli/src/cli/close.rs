@@ -651,8 +651,9 @@ struct Discovered {
 /// Why the directory may be deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Warrant {
-    /// `clank fork create` recorded making it. Deletion still refuses
-    /// uncommitted work and a clone's unpushed commits.
+    /// `clank fork create` recorded making it, and deletion still refuses
+    /// uncommitted work and a clone's unpushed commits; or `clank spawn`
+    /// did, and its team has added nothing since.
     Created(provenance::Created),
     /// The person confirmed deleting it and whatever it holds.
     Confirmed,
@@ -663,10 +664,36 @@ mod provenance {
     use crate::cli::fork::{ForkKind, WORKTREE_KIND, load_fork_descriptor};
     use std::path::Path;
 
-    /// That `clank fork create` made the fork found at a path: its
-    /// descriptor there names that fork. Only [`created`] makes one.
+    /// That clank made what is at a path: [`created`] found the fork its
+    /// descriptor names, or [`spawned`] a spawned team holding only what
+    /// `clank spawn` gave it.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct Created(());
+
+    /// That `clank spawn` made the repository at `at` and its team has
+    /// added nothing since: its refs are exactly HEAD and the branch spawn
+    /// committed on, both at the seed commit it recorded, every reflog entry
+    /// names only that commit, and the work tree is clean. Work kept on
+    /// another branch, a tag, a stash, or left in a reflog by a reset would
+    /// exist nowhere else, so any of it withholds the proof.
+    pub(super) fn spawned(at: &Path) -> anyhow::Result<Option<Created>> {
+        let Some(record) = crate::cli::spawn::load_record(at)? else {
+            return Ok(None);
+        };
+        let (Some(base), Some(branch)) = (record.base, record.branch) else {
+            return Ok(None);
+        };
+        let named = crate::git_io::named_objects(at)?;
+        let ours = |name: &str| {
+            name == "HEAD"
+                || name == branch
+                || name == "HEAD@{log}"
+                || name.strip_suffix("@{log}") == Some(branch.as_str())
+        };
+        let only_the_seed = named.iter().all(|(name, id)| *id == base && ours(name))
+            && named.iter().any(|(name, _)| *name == branch);
+        Ok((only_the_seed && crate::git_io::working_tree_clean(at)?).then_some(Created(())))
+    }
 
     pub(super) fn created(at: &Path, fork: &Discovered) -> anyhow::Result<Option<Created>> {
         let canonical = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
@@ -788,11 +815,21 @@ fn removal_target(given: &Path, here: &Here, confirmed: bool) -> anyhow::Result<
     };
     let created = match &target {
         Target::Fork(fork) => provenance::created(&path, fork)?,
-        Target::Worktree { .. } | Target::Plain => None,
+        Target::Plain => provenance::spawned(&path)?,
+        Target::Worktree { .. } => None,
     };
     let warrant = match (created, confirmed) {
         (_, true) => Warrant::Confirmed,
         (Some(created), false) => Warrant::Created(created),
+        (None, false)
+            if matches!(target, Target::Plain)
+                && crate::cli::spawn::load_record(&path)?.is_some() =>
+        {
+            return Err(refuse(format!(
+                "{shown}'s team has added work since `clank spawn` made it; pass --yes to \
+                 delete it anyway"
+            )));
+        }
         (None, false) => {
             return Err(refuse(format!(
                 "clank has no record of creating {shown}; pass --yes to delete it anyway"
@@ -824,6 +861,12 @@ fn remove(removal: &Removal, _: &AllGone) -> anyhow::Result<Vec<String>> {
             )])
         }
         Target::Plain => {
+            if !confirmed && provenance::spawned(path)?.is_none() {
+                anyhow::bail!(
+                    "{}'s team added work after `clank spawn` made it; pass --yes to delete it anyway",
+                    path.display()
+                );
+            }
             std::fs::remove_dir_all(path)?;
             Ok(vec![format!("removed {}", path.display())])
         }
