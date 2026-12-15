@@ -1441,7 +1441,9 @@ async fn a_failing_receipt_callback_keeps_the_evidence_and_bounds_its_diagnostic
         source.receipt_command = Some(vec![
             "/bin/sh".into(),
             "-c".into(),
-            "i=0; while [ $i -lt 2000 ]; do printf '%064d' 0 >&2; i=$((i+1)); done; exit 7".into(),
+            // One write, not a shell loop: the phase allows a callback 800ms,
+            // and a loaded runner spent that looping, so it timed out instead.
+            "cat >/dev/null; printf '%0128000d' 0 >&2; exit 7".into(),
         ])
     });
     let mut turns = Turns::new(fixture.repo.clone());
