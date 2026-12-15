@@ -312,7 +312,7 @@ fn apply_confirm(
 /// The confirmed clone, through the core `clank agent clone` runs.
 fn apply_clone(
     repo: &std::path::Path,
-    home: Option<&std::path::Path>,
+    caller: crate::agent_env::StoreCaller<'_>,
     page: Option<&ClonePage>,
     tier: crate::cli::teams_config::ReviewKind,
 ) -> anyhow::Result<()> {
@@ -321,9 +321,9 @@ fn apply_clone(
         clank_core::ids::AgentLabel::parse(s)
             .map_err(|e| anyhow::anyhow!("invalid agent label `{s}`: {e}"))
     };
-    crate::cli::agent::clone_repo_agent(
+    crate::cli::agent::clone_repo_agent_as(
         repo,
-        home,
+        caller,
         &label(&page.from)?,
         &label(&page.name.buf)?,
         Some(tier),
@@ -4019,7 +4019,15 @@ pub(crate) async fn run_tui(
             mode,
             &snapshot.agents,
             &mut seen_session,
-            |tool, id| crate::session_probe::session_jsonl_exists(&tool, id, home.as_deref()),
+            |tool, id| {
+                let store = crate::session_probe::store_root(
+                    &tool,
+                    None,
+                    &repo,
+                    &crate::agent_env::StoreCaller::Process,
+                );
+                crate::session_probe::session_jsonl_exists(&tool, id, store.as_deref())
+            },
         );
         if !matches!(
             mode,
@@ -5170,7 +5178,7 @@ pub(crate) async fn run_tui(
                                     let applied = match action {
                                         ConfirmAction::CloneAgent { tier } => apply_clone(
                                             &repo,
-                                            home.as_deref(),
+                                            crate::agent_env::StoreCaller::Process,
                                             clone_page.as_ref(),
                                             tier,
                                         ),
@@ -11406,7 +11414,7 @@ pub(crate) mod tests {
 
         apply_clone(
             repo.path(),
-            None,
+            crate::agent_env::StoreCaller::Home(None),
             clone_page("carol").as_ref(),
             ReviewKind::Plan,
         )

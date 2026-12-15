@@ -445,7 +445,7 @@ fn probe(socket: &Path, repo: &Path, deadline: Instant) -> Outcome {
 /// The repo a monitor process serves: a process this uid may signal,
 /// identified by its birth across the read, whose command line is
 /// `clank monitor start --repo <path>`.
-fn repo_of_monitor(pid: i32, me: u32) -> Result<Verified, String> {
+pub(crate) fn repo_of_monitor(pid: i32, me: u32) -> Result<Verified, String> {
     use crate::proc_identity::inspect::{Inspection, inspect};
     let token = crate::proc_identity::token_for(pid)
         .ok_or(format!("process {pid} has no birth to check"))?;
@@ -504,7 +504,7 @@ fn retire(pid: i32, verified: &Verified, deadline: Instant) -> Retirement {
 /// One look at a pid against the `birth` it was verified with. Another
 /// birth there means ours exited and the pid was reused; nothing there
 /// means it exited; a look that establishes neither proves nothing.
-fn observe_with(
+pub(crate) fn observe_with(
     token: impl Fn() -> Option<crate::proc_identity::ProcToken>,
     probe: impl Fn() -> crate::signal::Probe,
     birth: &crate::proc_identity::ProcToken,
@@ -520,7 +520,7 @@ fn observe_with(
 /// [`retire`] with the look and the signal supplied, so no test sends a
 /// real one. The deadline is checked after every look and immediately
 /// before each signal, so no signal is sent past it.
-fn retire_with(
+pub(crate) fn retire_with(
     observe: impl Fn() -> Still,
     signal: impl Fn(libc::c_int),
     grace: Duration,

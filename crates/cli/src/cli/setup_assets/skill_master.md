@@ -113,6 +113,12 @@ must amend BEFORE anything else proceeds. Three ways to break it:
   commit; `reply` is one of its agents messaging you), and once per stall
   (an agent past its deadline or unreachable, no monitor, a block). Never
   run `clank wait --for` or poll `clank status --repo` for it.
+- `clank close --repo <dir> [--rm [--yes]]` — stop a child team (its
+  TUI, agents and monitor), never by `ps`, `kill` or `rm -rf`. `--rm`
+  then deletes it once nothing is left: a fork clank recorded making, any
+  other repo only with `--yes`. Sessions stay bound, so `clank open` resumes it; to
+  reattach one into a recreated repo, `clank agent bind <agent> --session
+  <id> --repo <dir>`, never `clank as` with your environment edited.
 - `clank block ask <name> -m "question"` — ask the human. A block is
   always repo-wide: while one is pending the review cycle pauses (no
   promote, review or finish work), though messages and events still

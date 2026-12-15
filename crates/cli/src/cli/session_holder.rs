@@ -56,8 +56,15 @@ pub(crate) struct ClaudeSession {
 
 /// Lenient: anything that is not a JSON array of entries is an empty
 /// listing, and an empty listing names no holder.
+#[cfg(test)]
 pub(crate) fn parse_claude_agents(json: &[u8]) -> Vec<ClaudeSession> {
-    serde_json::from_slice(json).unwrap_or_default()
+    parse_claude_agents_strictly(json).unwrap_or_default()
+}
+
+/// The listing, or why `json` is not one.
+pub(crate) fn parse_claude_agents_strictly(json: &[u8]) -> Result<Vec<ClaudeSession>, String> {
+    serde_json::from_slice(json)
+        .map_err(|e| format!("`claude agents --json` printed no listing: {e}"))
 }
 
 /// How long the all-sessions pane scan may take before unanswered
@@ -69,20 +76,20 @@ const SCAN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(1);
 /// Gather the listings and decide. Every probe is a read.
 ///
 /// `session` is the agent's bound session, `None` for a fresh agent:
-/// then only a live pane can hold it. `claude_program` is what the
-/// launch would exec, so a wrapper sees the listing request the same way
-/// it would see the launch.
+/// then only a live pane can hold it. `claude` is how the launch would
+/// ask Claude, so a wrapper and a profile's store see the listing request
+/// the same way they would see the launch.
 pub(crate) fn find(
     session: Option<&Session>,
     label: &AgentLabel,
     repo: &Path,
-    claude_program: String,
+    claude: ClaudeQuery,
 ) -> Holder {
     let caller = open_zellij::caller_identity();
     let scan = (caller != CallerIdentity::Unidentified)
         .then(|| open_zellij::panes_in_all_sessions(SCAN_DEADLINE));
     let claude = match session {
-        Some(s) if s.tool == Tool::Claude => claude_agents_listing(claude_program),
+        Some(s) if s.tool == Tool::Claude => claude_agents_probe(&claude).unwrap_or_default(),
         _ => Vec::new(),
     };
     let candidates = crate::cli::pane_owners::candidates(repo, label.as_str());
@@ -97,21 +104,105 @@ pub(crate) fn find(
     )
 }
 
-/// `claude agents --json` needs no TTY. Any failure is an empty listing.
-pub(crate) fn claude_agents_listing(program: String) -> Vec<ClaudeSession> {
+/// How `claude agents --json` is asked: the program, the variables set over
+/// the inherited environment, and the directory it runs in. Equal queries
+/// read the same store, so they may share one listing.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct ClaudeQuery {
+    program: String,
+    env: std::collections::BTreeMap<String, String>,
+    cwd: Option<std::path::PathBuf>,
+    /// Scrub the caller's session identity first, as a launch does.
+    scrubbed: bool,
+}
+
+impl ClaudeQuery {
+    /// As the caller itself would ask, in its own environment.
+    #[cfg(test)]
+    pub(crate) fn inherited(program: String) -> Self {
+        Self {
+            program,
+            env: Default::default(),
+            cwd: None,
+            scrubbed: false,
+        }
+    }
+
+    /// As the agent `clank agent start` launches in `repo` under `launch`
+    /// reads its store: that launch's program and environment, run in
+    /// `repo`, with the [`crate::cli::setup::ClaudeProfile`] its start pins.
+    /// Refused when no HOME can be established.
+    ///
+    /// For a launch-side look that must not refuse, [`Self::for_launch`].
+    pub(crate) fn of_agent(
+        repo: &Path,
+        launch: Option<&clank_core::agent_config::LaunchConfig>,
+        caller: &dyn crate::agent_env::Ambient,
+    ) -> Result<Self, String> {
+        let mut env = crate::cli::agent::tool_env(Tool::Claude, launch);
+        let composed = clank_core::agent_config::LaunchConfig {
+            env: env.clone(),
+            ..launch.cloned().unwrap_or_default()
+        };
+        crate::cli::setup::ClaudeProfile::of(repo, Some(&composed), caller)
+            .map_err(|e| format!("which Claude store it reads is unknown: {e:#}"))?
+            .pin(&mut env);
+        Ok(Self {
+            program: crate::cli::agent::launch_program(Tool::Claude, launch),
+            env,
+            cwd: Some(repo.to_path_buf()),
+            scrubbed: true,
+        })
+    }
+}
+
+#[cfg(test)]
+impl ClaudeQuery {
+    pub(crate) fn var(&self, key: &str) -> Option<&str> {
+        self.env.get(key).map(String::as_str)
+    }
+}
+
+impl ClaudeQuery {
+    /// [`Self::of_agent`] for a launch or a display, which may not fail
+    /// for want of a listing: without a HOME it asks as the caller would.
+    pub(crate) fn for_launch(
+        repo: &Path,
+        launch: Option<&clank_core::agent_config::LaunchConfig>,
+    ) -> Self {
+        Self::of_agent(repo, launch, &crate::agent_env::Process).unwrap_or_else(|_| Self {
+            program: crate::cli::agent::launch_program(Tool::Claude, launch),
+            env: Default::default(),
+            cwd: None,
+            scrubbed: false,
+        })
+    }
+}
+
+/// `claude agents --json` asked as `query` says, or why it gave no
+/// listing: it could not run, ran out of time, failed, or printed
+/// something that is not one.
+pub(crate) fn claude_agents_probe(query: &ClaudeQuery) -> Result<Vec<ClaudeSession>, String> {
     const CLAUDE_AGENTS_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
-    use crate::proc_run::{Group, Out, Spec};
-    crate::proc_run::run_blocking(
-        Spec::new(program)
-            .args(["agents", "--json"])
-            .stdout(Out::Capture { cap: 16 << 20 })
-            .group(Group::New),
-        CLAUDE_AGENTS_BUDGET,
-    )
-    .ok()
-    .filter(|o| o.status.success())
-    .map(|o| parse_claude_agents(&o.stdout))
-    .unwrap_or_default()
+    use crate::proc_run::{Group, Identity, Out, Spec};
+    let program = &query.program;
+    let mut spec = Spec::new(program)
+        .args(["agents", "--json"])
+        .envs(&query.env)
+        .stdout(Out::Capture { cap: 16 << 20 })
+        .group(Group::New);
+    if query.scrubbed {
+        spec = spec.identity(Identity::ScrubInherited);
+    }
+    if let Some(cwd) = &query.cwd {
+        spec = spec.cwd(cwd);
+    }
+    let out = crate::proc_run::run_blocking(spec, CLAUDE_AGENTS_BUDGET)
+        .map_err(|e| format!("`{program} agents --json` did not run: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("`{program} agents --json` exited {}", out.status));
+    }
+    parse_claude_agents_strictly(&out.stdout)
 }
 
 /// A pane holds `label` when it is a live pane named `label` in the
@@ -486,5 +577,71 @@ mod tests {
             background("1f47fd71-2eb5-4f8c-9244-f74e5e4c7c69", Some(&scan)),
             Holder::Pane { .. }
         ));
+    }
+
+    /// The store a background query asks is the one the start of the same
+    /// agent resolves: what `provider_launch_paths`, which startup and
+    /// setup select by, names, for an explicit empty CLAUDE_CONFIG_DIR over
+    /// an inherited one, the default profile, a relative profile, and an
+    /// inherited relative HOME and CLAUDE_CONFIG_DIR.
+    #[test]
+    fn a_query_asks_the_store_the_launch_resolves() {
+        use crate::agent_env::Stated;
+        use clank_core::agent_config::LaunchConfig;
+        let repo = Path::new("/selected/repo");
+        let launch = |pairs: &[(&str, &str)]| LaunchConfig {
+            env: pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..LaunchConfig::default()
+        };
+        let startup = |launch: &LaunchConfig, caller: &Stated| {
+            crate::cli::setup::provider_launch_paths(repo, Tool::Claude, Some(launch), caller)
+                .unwrap()
+        };
+        let asked = |launch: &LaunchConfig, caller: &Stated| {
+            let q = ClaudeQuery::of_agent(repo, Some(launch), caller).unwrap();
+            (
+                q.var("HOME").unwrap().to_string(),
+                q.var("CLAUDE_CONFIG_DIR").unwrap().to_string(),
+            )
+        };
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+
+        let inheriting = Stated::saying(&[
+            ("HOME", "/caller/home"),
+            ("CLAUDE_CONFIG_DIR", "/caller/cfg"),
+        ])
+        .at(Path::new("/caller/home"), Path::new("/caller/cwd"));
+        let empty = launch(&[("CLAUDE_CONFIG_DIR", "")]);
+        let (home, _, roots) = startup(&empty, &inheriting);
+        assert_eq!(roots, [Path::new("/caller/home/.claude")]);
+        assert_eq!(asked(&empty, &inheriting), (s(&home), String::new()));
+
+        let bare = Stated::saying(&[("HOME", "/caller/home")])
+            .at(Path::new("/caller/home"), Path::new("/caller/cwd"));
+        assert_eq!(
+            asked(&launch(&[]), &bare),
+            ("/caller/home".to_string(), String::new())
+        );
+
+        let relative = launch(&[("HOME", ".h"), ("CLAUDE_CONFIG_DIR", "cfg")]);
+        let (home, _, roots) = startup(&relative, &bare);
+        assert_eq!((&home, &roots[0]), (&repo.join(".h"), &repo.join("cfg")));
+        assert_eq!(asked(&relative, &bare), (s(&home), s(&roots[0])));
+
+        let inherited_relative =
+            Stated::saying(&[("HOME", "rel-home"), ("CLAUDE_CONFIG_DIR", "rel-cfg")])
+                .at(Path::new("/caller/home"), Path::new("/caller/cwd"));
+        let (home, _, roots) = startup(&launch(&[]), &inherited_relative);
+        assert_eq!(
+            (&home, &roots[0]),
+            (&repo.join("rel-home"), &repo.join("rel-cfg"))
+        );
+        assert_eq!(
+            asked(&launch(&[]), &inherited_relative),
+            (s(&home), s(&roots[0]))
+        );
     }
 }

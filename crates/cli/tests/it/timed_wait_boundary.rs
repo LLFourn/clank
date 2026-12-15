@@ -132,6 +132,7 @@ const SITES: &[Site] = &[
     site("cli/src/cli/agent_state.rs", "View::changes_at", "passes", 2, NotAWait, "a local closure that computes an instant"),
     site("cli/src/cli/agent_state.rs", "View::changes_at", "passes", 3, NotAWait, "a local closure that computes an instant"),
     site("cli/src/cli/claude_trust.rs", "NativeLock::acquire", "sleep", 0, BoundedRetry, "six fixed pauses for Claude's config lock, then it fails"),
+    site("cli/src/cli/close.rs", "Live::settle", "sleep", 0, BoundedRetry, "PANE_LOOKS pauses for closed panes to leave the listing, then it reports them open"),
     site("cli/src/cli/codex_chat.rs", "connect", "set_read_timeout", 0, OneShot, "bounds each read of one Codex control exchange"),
     site("cli/src/cli/codex_chat.rs", "connect", "set_write_timeout", 1, OneShot, "bounds each write of one Codex control exchange"),
     site("cli/src/cli/codex_chat.rs", "send", "sleep", 0, BoundedRetry, "looks for Codex to release its interrupted turn for 3s, then fails"),

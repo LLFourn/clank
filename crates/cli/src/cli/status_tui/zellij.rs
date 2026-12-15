@@ -77,6 +77,50 @@ fn lost_bound_labels(
         .collect()
 }
 
+/// The bound Claude sessions with no process of their own that Claude
+/// Code keeps in the background, each looked for in the store its own
+/// agent's launch on `repo`'s roster reads, and each distinct query asked
+/// once. A listing that fails names none: this only shows.
+fn claude_background_ids(
+    repo: &std::path::Path,
+    bound: &[(String, Tool, String)],
+    processes: &std::collections::BTreeSet<String>,
+    mut probe: impl FnMut(
+        &crate::cli::session_holder::ClaudeQuery,
+    ) -> Vec<crate::cli::session_holder::ClaudeSession>,
+) -> std::collections::BTreeSet<String> {
+    use crate::cli::session_holder::ClaudeQuery;
+    let mut listings: std::collections::BTreeMap<ClaudeQuery, Vec<_>> = Default::default();
+    let mut found = std::collections::BTreeSet::new();
+    let roster = crate::agent_store::try_resolve_via_team(repo)
+        .ok()
+        .flatten();
+    let launch_of = |label: &str| {
+        let label = clank_core::ids::AgentLabel::parse(label).ok()?;
+        crate::cli::agent::find_in_set(roster.as_ref()?, &label)?.launch
+    };
+    for (label, tool, id) in bound {
+        if *tool != Tool::Claude || processes.contains(id) {
+            continue;
+        }
+        let query = ClaudeQuery::for_launch(repo, launch_of(label).as_ref());
+        let listing = match listings.entry(query) {
+            std::collections::btree_map::Entry::Occupied(seen) => seen.into_mut(),
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                let listing = probe(slot.key());
+                slot.insert(listing)
+            }
+        };
+        if listing
+            .iter()
+            .any(|agent| agent.kind == "background" && &agent.session_id == id)
+        {
+            found.insert(id.clone());
+        }
+    }
+    found
+}
+
 /// The zellij tab operations the tab mirror needs, injected so its
 /// lifecycle is testable without a zellij.
 pub(super) trait TabIo {
@@ -859,18 +903,9 @@ impl PaneIo for ZellijPaneIo<'_> {
                     .collect::<Vec<_>>()
             })
             .collect();
-        let claude_background = if bound
-            .iter()
-            .any(|(_, tool, id)| *tool == Tool::Claude && !processes.contains(id))
-        {
-            crate::cli::session_holder::claude_agents_listing("claude".to_string())
-                .into_iter()
-                .filter(|agent| agent.kind == "background")
-                .map(|agent| agent.session_id)
-                .collect()
-        } else {
-            Default::default()
-        };
+        let claude_background = claude_background_ids(self.repo, &bound, &processes, |query| {
+            crate::cli::session_holder::claude_agents_probe(query).unwrap_or_default()
+        });
         lost_bound_labels(&bound, &panes, &processes, &claude_background)
     }
 }
@@ -1993,6 +2028,81 @@ mod tests {
             set(&["claude"]),
             "Claude's background session listing is also positive process evidence",
         );
+    }
+
+    /// Each Claude agent's background session is looked for in its own
+    /// roster profile's store: two agents on one executable with their own HOMEs
+    /// are asked apart, a session in another agent's store is not found,
+    /// a session with a live process is not asked about, and agents with
+    /// one profile share one listing.
+    #[test]
+    fn background_sessions_are_asked_in_each_agents_own_store() {
+        use crate::cli::session_holder::{ClaudeQuery, ClaudeSession};
+        use clank_core::agent_config::LaunchConfig;
+        let repo = tempfile::tempdir().unwrap();
+        let home = |dir: &str| LaunchConfig {
+            env: [("HOME".to_string(), dir.to_string())].into(),
+            ..LaunchConfig::default()
+        };
+        let bound = vec![
+            ("boss".to_string(), Tool::Claude, "b1".to_string()),
+            ("rev".to_string(), Tool::Claude, "r1".to_string()),
+            ("twin".to_string(), Tool::Claude, "t1".to_string()),
+            ("busy".to_string(), Tool::Claude, "u1".to_string()),
+        ];
+        for (label, launch, role) in [
+            (
+                "boss",
+                Some(home("/profiles/boss")),
+                crate::cli::teams_config::RosterRole::Master,
+            ),
+            (
+                "rev",
+                Some(home(".rev")),
+                crate::cli::teams_config::RosterRole::Commit,
+            ),
+            (
+                "twin",
+                Some(home(".rev")),
+                crate::cli::teams_config::RosterRole::Commit,
+            ),
+            ("busy", None, crate::cli::teams_config::RosterRole::Commit),
+        ] {
+            crate::cli::agent::add_repo_roster_agent(
+                repo.path(),
+                &clank_core::ids::AgentLabel::parse(label).unwrap(),
+                crate::cli::teams_config::AgentDescription {
+                    tool: Tool::Claude,
+                    launch,
+                    initial_prompt: None,
+                },
+                role,
+            )
+            .unwrap();
+        }
+        let rev = ClaudeQuery::for_launch(repo.path(), Some(&home(".rev")));
+        let in_store = |query: &ClaudeQuery| -> Vec<ClaudeSession> {
+            let ids: &[&str] = match query == &rev {
+                true => &["r1", "b1"],
+                false => &[],
+            };
+            ids.iter()
+                .map(|id| ClaudeSession {
+                    kind: "background".into(),
+                    session_id: id.to_string(),
+                    id: None,
+                })
+                .collect()
+        };
+        let mut asked = Vec::new();
+        let found =
+            claude_background_ids(repo.path(), &bound, &["u1".to_string()].into(), |query| {
+                asked.push(query.clone());
+                in_store(query)
+            });
+        assert_eq!(found, ["r1".to_string()].into());
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked.contains(&rev), "{asked:?}");
     }
 
     #[test]

@@ -21,6 +21,7 @@
 //! way, so `clank open --repo "$(clank fork create --no-open x)"`
 //! composes.
 
+use crate::agent_env::StoreCaller;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -118,7 +119,7 @@ pub(crate) enum SeedSource {
 pub(crate) fn classify_binding(
     tool: clank_core::vocab::Tool,
     bound: Option<String>,
-    home: Option<&Path>,
+    store: Option<&Path>,
     fresh: bool,
 ) -> (Option<String>, SeedSource) {
     // Asked for cleanly: the binding is not consulted, so a live one
@@ -133,7 +134,7 @@ pub(crate) fn classify_binding(
             // profile's GROK_HOME/HOME. The generic ~/.grok probe here could
             // discard live history stored in a configured alternate home.
             if tool != clank_core::vocab::Tool::Grok
-                && crate::session_probe::session_jsonl_exists(&tool, &sid, home) == Some(false)
+                && crate::session_probe::session_jsonl_exists(&tool, &sid, store) == Some(false)
             {
                 (None, SeedSource::FreshStale { dead: sid })
             } else {
@@ -196,16 +197,17 @@ pub(crate) fn summarize_seeds(members: &[(String, SeedSource)], source: &Path) -
     }
 }
 
-/// The durable identity record of a `--clone` fork, at
+/// The durable identity record of a fork `clank fork create` made, at
 /// `<dest>/.clank/fork.json` (gitignored via the inherited
-/// `.clank/.gitignore` allow-list). Every lifecycle decision —
-/// idempotent re-run, discovery, teardown — reads THIS and never
-/// the remote set: `git remote remove origin` is the feature's
-/// motivating act and must break nothing (fork-clone-option).
+/// `.clank/.gitignore` allow-list). For a clone every lifecycle
+/// decision — idempotent re-run, discovery, teardown — reads THIS and
+/// never the remote set: `git remote remove origin` is the feature's
+/// motivating act and must break nothing (fork-clone-option). A worktree
+/// is found by git's registry; its record only says clank made it.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ForkDescriptor {
     pub kind: String,
-    /// Canonical main repo root the clone was cut from.
+    /// Canonical main repo root the fork was cut from.
     pub source: PathBuf,
     pub branch: String,
     /// The pinned base sha the branch was created at.
@@ -214,6 +216,16 @@ pub struct ForkDescriptor {
 
 pub fn fork_descriptor_path(dest: &Path) -> PathBuf {
     dest.join(".clank/fork.json")
+}
+
+/// The descriptor kind of a worktree fork; a clone's is `clone`.
+pub(crate) const WORKTREE_KIND: &str = "worktree";
+
+fn write_fork_descriptor(dest: &Path, desc: &ForkDescriptor) -> anyhow::Result<()> {
+    let dp = fork_descriptor_path(dest);
+    std::fs::create_dir_all(dp.parent().expect("has parent"))?;
+    std::fs::write(&dp, serde_json::to_string_pretty(desc)?)
+        .with_context(|| format!("writing `{}`", dp.display()))
 }
 
 pub fn load_fork_descriptor(dest: &Path) -> anyhow::Result<Option<ForkDescriptor>> {
@@ -442,8 +454,7 @@ pub async fn run(args: ForkArgs) -> anyhow::Result<()> {
 }
 
 async fn run_create(args: super::ForkCreateArgs) -> anyhow::Result<()> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let dest = run_fork(&args, home.as_deref()).await?;
+    let dest = run_fork_as(&args, StoreCaller::Process).await?;
     // SOLE stdout line: the worktree path (composition contract).
     println!("{}", dest.display());
 
@@ -539,12 +550,29 @@ async fn run_remove(args: super::ForkRemoveArgs) -> anyhow::Result<()> {
              (A directory that is not a descriptor-validated fork is never removed.)"
         );
     };
+    for line in remove_fork(&repo, kind, name, &path, args.force, "--force")? {
+        println!("{line}");
+    }
+    Ok(())
+}
 
-    if !args.force {
-        if !crate::git_io::working_tree_clean(&path)? {
+/// Remove the fork `name` of `repo`, which [`resolve_fork`] found at
+/// `path`, and say what was removed. Unless `force`, a fork with
+/// uncommitted work, or a clone holding commits its source cannot reach,
+/// is refused, naming `flag` as the override.
+pub(crate) fn remove_fork(
+    repo: &Path,
+    kind: ForkKind,
+    name: &str,
+    path: &Path,
+    force: bool,
+    flag: &str,
+) -> anyhow::Result<Vec<String>> {
+    if !force {
+        if !crate::git_io::working_tree_clean(path)? {
             anyhow::bail!(
                 "`{name}` has uncommitted changes or untracked files at {} — \
-                 commit, discard, or re-run with --force",
+                 commit, discard, or re-run with {flag}",
                 path.display()
             );
         }
@@ -556,34 +584,37 @@ async fn run_remove(args: super::ForkRemoveArgs) -> anyhow::Result<()> {
             // would read as safe and authorize destroying the last
             // copy. Any failure to ANSWER counts as unique: never
             // delete on a question we could not resolve.
-            let main = main_repo_root(&repo)?;
-            let unique = crate::git_io::branch_tip(&path, name)
+            let main = main_repo_root(repo)?;
+            let unique = crate::git_io::branch_tip(path, name)
                 .map(|tip| crate::git_io::commits_unreachable_from_refs(&main, &tip).unwrap_or(1))
                 .unwrap_or(1);
             if unique > 0 {
                 anyhow::bail!(
                     "clone `{name}` holds {unique} commit(s) the source cannot reach, and its \
                      branch exists ONLY inside the clone — removing it would destroy them. \
-                     Push or cherry-pick them first, or re-run with --force to lose them."
+                     Push or cherry-pick them first, or re-run with {flag} to lose them."
                 );
             }
         }
     }
 
-    match kind {
+    Ok(match kind {
         ForkKind::Worktree => {
-            crate::git_plumbing::worktree_remove(&repo, &path, args.force)?;
-            println!("removed worktree fork `{name}` ({})", path.display());
-            println!("  branch `{name}` kept — `git branch -D {name}` to drop it too");
+            crate::git_plumbing::worktree_remove(repo, path, force)?;
+            vec![
+                format!("removed worktree fork `{name}` ({})", path.display()),
+                format!("  branch `{name}` kept — `git branch -D {name}` to drop it too"),
+            ]
         }
         ForkKind::Clone => {
-            std::fs::remove_dir_all(&path)
+            std::fs::remove_dir_all(path)
                 .with_context(|| format!("removing clone at {}", path.display()))?;
-            println!("removed clone fork `{name}` ({})", path.display());
-            println!("  its branch `{name}` lived inside the clone and is gone with it");
+            vec![
+                format!("removed clone fork `{name}` ({})", path.display()),
+                format!("  its branch `{name}` lived inside the clone and is gone with it"),
+            ]
         }
-    }
-    Ok(())
+    })
 }
 
 /// The fork core: worktree + seed. Returns the worktree path.
@@ -592,6 +623,17 @@ async fn run_remove(args: super::ForkRemoveArgs) -> anyhow::Result<()> {
 /// read-only validation (fail-closed: no mutation until all
 /// checks pass).
 pub async fn run_fork(args: &ForkCreateArgs, home: Option<&Path>) -> anyhow::Result<PathBuf> {
+    run_fork_as(args, StoreCaller::Home(home)).await
+}
+
+/// [`run_fork`] for `caller`, whose environment a member's launch profile
+/// inherits when its sessions are looked for.
+pub(crate) async fn run_fork_as(
+    args: &ForkCreateArgs,
+    caller: StoreCaller<'_>,
+) -> anyhow::Result<PathBuf> {
+    let home_buf = crate::agent_env::Ambient::home(&caller);
+    let home = home_buf.as_deref();
     let name = derived_name(args.name.as_deref(), args.pr)?;
     let name = name.as_str();
     if name.is_empty() || name.contains('/') || name.contains(char::is_whitespace) {
@@ -826,7 +868,7 @@ pub async fn run_fork(args: &ForkCreateArgs, home: Option<&Path>) -> anyhow::Res
         // no transcript and no error, and the fork's gate then waits
         // forever on a reviewer that never started. One decision
         // drives the spec, the warnings and the counts.
-        let store = crate::session_probe::store_home(agent.launch.as_ref(), &dest, home);
+        let store = crate::session_probe::store_root(&tool, agent.launch.as_ref(), &dest, &caller);
         let (from_session, source_kind) =
             classify_binding(tool, bound, store.as_deref(), args.fresh);
         classified.push((label.as_str().to_string(), source_kind));
@@ -908,12 +950,24 @@ pub async fn run_fork(args: &ForkCreateArgs, home: Option<&Path>) -> anyhow::Res
             branch: name.to_string(),
             base: base_sha.as_str().to_string(),
         };
-        let dp = fork_descriptor_path(&dest);
-        std::fs::create_dir_all(dp.parent().expect("has parent"))?;
-        std::fs::write(&dp, serde_json::to_string_pretty(&desc)?)
-            .with_context(|| format!("writing `{}`", dp.display()))?;
+        write_fork_descriptor(&dest, &desc)?;
     } else {
-        crate::git_plumbing::worktree_add(&source, name, &dest, base)?;
+        let base_sha = crate::git_io::resolve_commit(&source, base).ok_or_else(|| {
+            anyhow::anyhow!("cannot resolve fork base `{base}` in {}", source.display())
+        })?;
+        crate::git_plumbing::worktree_add(&source, name, &dest, base_sha.as_str())?;
+        // A registered worktree on the branch is only where a fork is
+        // found; this record is what says clank made it, which `clank
+        // close --rm` needs before deleting one unconfirmed.
+        write_fork_descriptor(
+            &dest,
+            &ForkDescriptor {
+                kind: WORKTREE_KIND.to_string(),
+                source: canonical(&main_root),
+                branch: name.to_string(),
+                base: base_sha.as_str().to_string(),
+            },
+        )?;
     }
 
     // A clone has its own git directory, so the source's hook does not
@@ -1739,7 +1793,7 @@ detached
         let (from_session, kind) = classify_binding(
             clank_core::vocab::Tool::Claude,
             Some(sid.into()),
-            Some(home.path()),
+            Some(&home.path().join(".claude")),
             false,
         );
         assert_eq!(from_session.as_deref(), Some(sid));
@@ -2087,5 +2141,72 @@ detached
 
         // A relaunch finds nothing — no ancestor re-fork.
         assert!(take_fork_spec(repo, &label).unwrap().is_none());
+    }
+
+    /// A Claude member whose launch profile names its own
+    /// CLAUDE_CONFIG_DIR is classified by the session stored there: the
+    /// fork keeps it as its source rather than starting fresh.
+    #[test]
+    fn a_claude_member_with_its_own_config_dir_keeps_its_source() {
+        let sid = "11111111-2222-3333-4444-555555555555";
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        let home = root.path().join("home");
+        let custom = home.join("custom-claude");
+        std::fs::create_dir_all(&repo).unwrap();
+        crate::git_plumbing::init_repo(&repo).unwrap();
+        std::fs::write(repo.join("f"), "x").unwrap();
+        let boss = AgentLabel::parse("boss").unwrap();
+        crate::cli::agent::add_repo_roster_agent(
+            &repo,
+            &boss,
+            crate::cli::teams_config::AgentDescription {
+                tool: clank_core::vocab::Tool::Claude,
+                launch: Some(clank_core::agent_config::LaunchConfig {
+                    env: [(
+                        "CLAUDE_CONFIG_DIR".to_string(),
+                        custom.to_string_lossy().into_owned(),
+                    )]
+                    .into(),
+                    ..Default::default()
+                }),
+                initial_prompt: None,
+            },
+            crate::cli::teams_config::RosterRole::Master,
+        )
+        .unwrap();
+        crate::git_plumbing::stage(&repo, ".").unwrap();
+        crate::git_plumbing::commit(&repo, "one", false).unwrap();
+        crate::agent_store::bind_session_to_agent(
+            &repo,
+            &boss,
+            clank_core::vocab::Tool::Claude,
+            &clank_core::ids::SessionId::parse(sid).unwrap(),
+        )
+        .unwrap();
+        let projects = custom.join("projects/p");
+        std::fs::create_dir_all(&projects).unwrap();
+        std::fs::write(projects.join(format!("{sid}.jsonl")), "{}\n").unwrap();
+        let args = ForkCreateArgs {
+            name: Some("spike".into()),
+            fresh: false,
+            source: Some(repo.clone()),
+            pr: None,
+            branch: None,
+            path: None,
+            clone: false,
+            team: None,
+            drafts: Vec::new(),
+            prompt: None,
+            no_open: true,
+        };
+        let dest = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run_fork(&args, Some(&home)))
+            .unwrap();
+        let spec = load_fork_spec(&dest, &boss).unwrap().expect("a fork spec");
+        assert_eq!(spec.from_session.as_deref(), Some(sid));
     }
 }

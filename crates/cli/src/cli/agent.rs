@@ -18,7 +18,7 @@ use anyhow::Context;
 use serde::Serialize;
 
 use crate::agent_store::load_agent_config;
-use crate::cli::session_holder::{self, Holder};
+use crate::cli::session_holder::{self, ClaudeQuery, Holder};
 use crate::cli::team::read_user_config;
 use crate::cli::teams_config::{
     AgentDescription, RepoConfigFile, ReviewKind, RosterAgent, RosterRole,
@@ -45,6 +45,7 @@ pub async fn run(args: AgentArgs) -> anyhow::Result<()> {
         AgentCmd::Start(a) => start(a).await,
         AgentCmd::Add(a) => add(a),
         AgentCmd::Clone(a) => clone(a),
+        AgentCmd::Bind(a) => super::agent_bind::run(a),
         AgentCmd::Promote(a) => promote(a),
         AgentCmd::Remove(a) => remove(a),
         AgentCmd::SetReview(a) => set_review(a),
@@ -266,7 +267,7 @@ enum Purpose {
 
 /// Who already runs the agent, its bound session if it has one:
 /// [`session_holder::find`], or a test's answer.
-type FindHolder = fn(Option<&Session>, &AgentLabel, &Path, String) -> Holder;
+type FindHolder = fn(Option<&Session>, &AgentLabel, &Path, ClaudeQuery) -> Holder;
 
 /// What runs a composed launch: [`exec_composed`], or a test's recorder.
 type Exec = fn(ComposedLaunch, Option<&Path>) -> anyhow::Result<()>;
@@ -277,9 +278,9 @@ fn refuse_a_second_fresh_copy(
     find_holder: FindHolder,
     label: &AgentLabel,
     repo: &Path,
-    claude_program: String,
+    claude: ClaudeQuery,
 ) -> anyhow::Result<()> {
-    match find_holder(None, label, repo, claude_program) {
+    match find_holder(None, label, repo, claude) {
         Holder::Pane { session, tab } => anyhow::bail!(
             "`{label}` already has a live pane in this repo's tab (zellij session `{session}`, \
              tab `{tab}`). Starting it here would run a second copy. Use that pane, or close \
@@ -376,7 +377,7 @@ async fn start_with(
                     find_holder,
                     &label,
                     &repo,
-                    launch_program(Tool::Claude, desc.launch.as_ref()),
+                    ClaudeQuery::for_launch(&repo, desc.launch.as_ref()),
                 )?;
             }
             let spec = fork_intent(&repo, &label, desc.tool, superseded, print)?;
@@ -458,7 +459,7 @@ async fn start_with(
                     Some(session),
                     &label,
                     &repo,
-                    launch_program(Tool::Claude, desc.launch.as_ref()),
+                    ClaudeQuery::for_launch(&repo, desc.launch.as_ref()),
                 ),
                 purpose,
             ) {
@@ -609,33 +610,10 @@ async fn start_with(
             args: composed.args.clone(),
             env: composed.env_overrides.clone(),
         };
-        let (home, _, roots) = super::setup::provider_launch_paths(
-            &repo,
-            launch_tool,
-            Some(&launch),
-            &crate::agent_env::Process,
-        )?;
-        // Claude's current storage backend requires absolute configuration paths.
-        // Pin relative profile paths to the same cwd setup used before execution.
-        composed
-            .env_overrides
-            .insert("HOME".into(), home.to_string_lossy().into());
-        let custom = launch
-            .env
-            .get("CLAUDE_CONFIG_DIR")
-            .map(std::ffi::OsString::from)
-            .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR"))
-            .is_some_and(|value| !value.is_empty());
-        let config_home = if custom {
-            let root = &roots[0];
-            composed
-                .env_overrides
-                .insert("CLAUDE_CONFIG_DIR".into(), root.to_string_lossy().into());
-            root.as_path()
-        } else {
-            home.as_path()
-        };
-        super::claude_trust::prepare(config_home, &repo).await?;
+        let profile =
+            super::setup::ClaudeProfile::of(&repo, Some(&launch), &crate::agent_env::Process)?;
+        profile.pin(&mut composed.env_overrides);
+        super::claude_trust::prepare(profile.config_home(), &repo).await?;
     }
 
     // Failed setup or trust preparation must leave the one-shot fork retryable.
@@ -732,7 +710,7 @@ fn launch_args(tool: Tool, launch: Option<&LaunchConfig>) -> Vec<String> {
 
 const CODEX_NO_DAEMON: &str = "--no-daemon";
 
-fn launch_program(tool: Tool, launch: Option<&LaunchConfig>) -> String {
+pub(crate) fn launch_program(tool: Tool, launch: Option<&LaunchConfig>) -> String {
     launch
         .and_then(|l| l.command.clone())
         .unwrap_or_else(|| tool.as_str().to_string())
@@ -946,13 +924,12 @@ fn compose_unbound_launch(
     opencode: &dyn super::opencode_fork::Api,
 ) -> anyhow::Result<ComposedLaunch> {
     if let Some(spec) = fork {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         return Ok(compose_fork_launch(
             label,
             spec,
             desc,
             repo,
-            home.as_deref(),
+            &crate::agent_env::StoreCaller::Process,
         ));
     }
     if desc.tool != Tool::OpenCode {
@@ -1111,7 +1088,7 @@ fn compose_fork_launch(
     spec: &crate::cli::fork::ForkSpec,
     desc: &AgentDescription,
     worktree: &Path,
-    home: Option<&Path>,
+    caller: &dyn crate::agent_env::Ambient,
 ) -> ComposedLaunch {
     // A preview must describe the preparation owner, never print an
     // interactive fork command that would misplace the child.
@@ -1131,7 +1108,12 @@ fn compose_fork_launch(
     // (unprobeable) still resumes — it is not evidence of absence.
     let live = match &spec.from_session {
         Some(sid) => {
-            let store = crate::session_probe::store_home(desc.launch.as_ref(), worktree, home);
+            let store = crate::session_probe::store_root(
+                &spec.tool,
+                desc.launch.as_ref(),
+                worktree,
+                caller,
+            );
             crate::session_probe::session_jsonl_exists(&spec.tool, sid, store.as_deref())
                 != Some(false)
         }
@@ -1461,7 +1443,7 @@ fn launch_env(
 /// ([`super::opencode_launch`]). Every OpenCode process clank starts, the
 /// pane and each `opencode api` call, takes this, since whichever starts
 /// OpenCode's server decides its config.
-fn tool_env(
+pub(crate) fn tool_env(
     tool: Tool,
     launch: Option<&LaunchConfig>,
 ) -> std::collections::BTreeMap<String, String> {
@@ -1779,24 +1761,27 @@ fn add_with_home(args: AgentAddArgs, home: Option<&Path>) -> anyhow::Result<()> 
 }
 
 fn clone(args: AgentCloneArgs) -> anyhow::Result<()> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    clone_with_home(args, home.as_deref())
+    clone_with(args, crate::agent_env::StoreCaller::Process)
 }
 
 /// [`clone`] with `$HOME` passed in.
-fn clone_with_home(args: AgentCloneArgs, home: Option<&Path>) -> anyhow::Result<()> {
+fn clone_with(
+    args: AgentCloneArgs,
+    caller: crate::agent_env::StoreCaller<'_>,
+) -> anyhow::Result<()> {
     let from = AgentLabel::parse(&args.from)
         .map_err(|e| anyhow::anyhow!("invalid agent label `{}`: {e}", args.from))?;
     let name = AgentLabel::parse(&args.name)
         .map_err(|e| anyhow::anyhow!("invalid agent label `{}`: {e}", args.name))?;
     let repo = resolve_repo(args.repo.as_deref())?;
-    clone_repo_agent(
+    clone_repo_agent_via(
         &repo,
-        home,
+        caller,
         &from,
         &name,
         args.review.map(ReviewKind::from),
         args.fresh,
+        publish_entry,
     )
 }
 
@@ -2391,12 +2376,33 @@ pub fn clone_repo_agent(
     tier: Option<ReviewKind>,
     fresh: bool,
 ) -> anyhow::Result<()> {
-    clone_repo_agent_via(repo, home, from, name, tier, fresh, publish_entry)
+    clone_repo_agent_via(
+        repo,
+        crate::agent_env::StoreCaller::Home(home),
+        from,
+        name,
+        tier,
+        fresh,
+        publish_entry,
+    )
+}
+
+/// [`clone_repo_agent`] for `caller`, whose environment `from`'s launch
+/// profile inherits when its session is looked for.
+pub(crate) fn clone_repo_agent_as(
+    repo: &Path,
+    caller: crate::agent_env::StoreCaller<'_>,
+    from: &AgentLabel,
+    name: &AgentLabel,
+    tier: Option<ReviewKind>,
+    fresh: bool,
+) -> anyhow::Result<()> {
+    clone_repo_agent_via(repo, caller, from, name, tier, fresh, publish_entry)
 }
 
 fn clone_repo_agent_via(
     repo: &Path,
-    home: Option<&Path>,
+    caller: crate::agent_env::StoreCaller<'_>,
     from: &AgentLabel,
     name: &AgentLabel,
     tier: Option<ReviewKind>,
@@ -2420,7 +2426,7 @@ fn clone_repo_agent_via(
                     )
                 })
         },
-        |repo, pending| prepare_clone(repo, home, from, name, fresh, pending),
+        |repo, pending| prepare_clone(repo, &caller, from, name, fresh, pending),
         publish,
         &format!(" (cloned from `{}`)", from.as_str()),
     )?;
@@ -2450,7 +2456,7 @@ fn clone_repo_agent_via(
 /// neither refused nor touched.
 fn prepare_clone(
     repo: &Path,
-    home: Option<&Path>,
+    caller: &crate::agent_env::StoreCaller<'_>,
     from: &AgentLabel,
     name: &AgentLabel,
     fresh: bool,
@@ -2499,7 +2505,7 @@ fn prepare_clone(
         }
         None => None,
     };
-    let store = crate::session_probe::store_home(pending.desc.launch.as_ref(), repo, home);
+    let store = crate::session_probe::store_root(&tool, pending.desc.launch.as_ref(), repo, caller);
     let (from_session, seed) = classify_binding(tool, bound, store.as_deref(), fresh);
     let from_master = pending
         .roster
@@ -3218,7 +3224,7 @@ mod tests {
                 &spec,
                 &desc_with(tool, None),
                 Path::new("/repo/.clank/worktrees/x"),
-                None,
+                &crate::agent_env::StoreCaller::Home(None),
             )
         };
         for s in [
@@ -3287,7 +3293,7 @@ mod tests {
             &spec,
             &desc,
             Path::new("/repo/.clank/worktrees/x"),
-            None,
+            &crate::agent_env::StoreCaller::Home(None),
         );
         assert!(!fork.env_overrides.contains_key(BOOTSTRAP_VAR));
     }
@@ -4434,7 +4440,7 @@ mod tests {
         assert_eq!(read_repo(repo.path()).agents[&web].launch, None);
     }
 
-    fn running_in_a_pane(_: Option<&Session>, _: &AgentLabel, _: &Path, _: String) -> Holder {
+    fn running_in_a_pane(_: Option<&Session>, _: &AgentLabel, _: &Path, _: ClaudeQuery) -> Holder {
         Holder::Pane {
             session: "elsewhere".into(),
             tab: "work".into(),
@@ -4495,13 +4501,103 @@ mod tests {
         assert!(format!("{err:#}").contains("already running"), "{err:#}");
     }
 
-    fn nobody_runs_it(_: Option<&Session>, _: &AgentLabel, _: &Path, _: String) -> Holder {
+    fn nobody_runs_it(_: Option<&Session>, _: &AgentLabel, _: &Path, _: ClaudeQuery) -> Holder {
         Holder::Nobody
+    }
+
+    thread_local! {
+        static ASKED: std::cell::RefCell<Vec<(bool, ClaudeQuery)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Records the query it is handed, and whether a session was bound;
+    /// a pane runs any fresh copy, so a fresh start stops here.
+    fn records_its_query(
+        session: Option<&Session>,
+        _: &AgentLabel,
+        _: &Path,
+        claude: ClaudeQuery,
+    ) -> Holder {
+        ASKED.with(|asked| asked.borrow_mut().push((session.is_some(), claude)));
+        match session {
+            None => Holder::Pane {
+                session: "work".into(),
+                tab: "proj".into(),
+            },
+            Some(_) => Holder::Nobody,
+        }
+    }
+
+    fn asked() -> Vec<(bool, ClaudeQuery)> {
+        ASKED.with(|asked| std::mem::take(&mut *asked.borrow_mut()))
+    }
+
+    /// Who holds an agent's session is asked in the store its launch
+    /// profile names, whether the agent is bound or starts fresh: its
+    /// relative HOME resolves under the repo, not the caller's.
+    #[tokio::test]
+    async fn the_holder_is_asked_in_the_profiles_store() {
+        let (repo, path) = bound_and_running();
+        let web = AgentLabel::parse("web").unwrap();
+        set(
+            repo.path(),
+            &web,
+            &["web", "--repo", &path, "--env", "HOME=.h"],
+        );
+        let root = dunce::canonicalize(repo.path()).unwrap();
+        let launch = read_repo(repo.path()).agents[&web].launch.clone();
+        let profile = ClaudeQuery::for_launch(&root, launch.as_ref());
+        assert!(
+            format!("{profile:?}").contains(&root.join(".h").to_string_lossy().to_string()),
+            "{profile:?}"
+        );
+        asked();
+        start_with(
+            AgentStartArgs {
+                name: "web".into(),
+                repo: Some(repo.path().to_path_buf()),
+                print: true,
+            },
+            Purpose::Preview,
+            records_its_query,
+            &NoApiCalls,
+            &NoApiCalls,
+            never_launched,
+        )
+        .await
+        .unwrap();
+        assert_eq!(asked(), [(true, profile.clone())]);
+
+        std::fs::remove_file(repo.path().join(".clank/agents/web/state.json")).unwrap();
+        let err = start_with(
+            AgentStartArgs {
+                name: "web".into(),
+                repo: Some(repo.path().to_path_buf()),
+                print: false,
+            },
+            Purpose::Start,
+            records_its_query,
+            &NoApiCalls,
+            &NoApiCalls,
+            never_launched,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("already has a live pane"),
+            "{err:#}"
+        );
+        assert_eq!(asked(), [(false, profile)]);
     }
 
     /// A live pane runs the agent only when it has no bound session: the
     /// holder `agent start` asks about a fresh agent.
-    fn a_fresh_copy_runs(session: Option<&Session>, _: &AgentLabel, _: &Path, _: String) -> Holder {
+    fn a_fresh_copy_runs(
+        session: Option<&Session>,
+        _: &AgentLabel,
+        _: &Path,
+        _: ClaudeQuery,
+    ) -> Holder {
         match session {
             None => Holder::Pane {
                 session: "work".into(),
@@ -4517,16 +4613,25 @@ mod tests {
     #[test]
     fn a_fresh_agent_with_a_live_pane_is_not_started_again() {
         let label = AgentLabel::parse("web").unwrap();
-        let err =
-            refuse_a_second_fresh_copy(a_fresh_copy_runs, &label, Path::new("/r"), "claude".into())
-                .unwrap_err();
+        let err = refuse_a_second_fresh_copy(
+            a_fresh_copy_runs,
+            &label,
+            Path::new("/r"),
+            ClaudeQuery::inherited("claude".into()),
+        )
+        .unwrap_err();
         let err = format!("{err:#}");
         assert!(
             err.contains("already has a live pane") && err.contains("`work`"),
             "{err}"
         );
-        refuse_a_second_fresh_copy(nobody_runs_it, &label, Path::new("/r"), "claude".into())
-            .unwrap();
+        refuse_a_second_fresh_copy(
+            nobody_runs_it,
+            &label,
+            Path::new("/r"),
+            ClaudeQuery::inherited("claude".into()),
+        )
+        .unwrap();
     }
 
     /// The real holder decision over a listing of `/r`'s tab: the
@@ -4536,7 +4641,7 @@ mod tests {
         session: Option<&Session>,
         label: &AgentLabel,
         repo: &Path,
-        _: String,
+        _: ClaudeQuery,
     ) -> Holder {
         session_holder::decide_over(
             &format!(
@@ -4562,7 +4667,7 @@ mod tests {
             an_ambiguous_pane_may_run_it,
             &label,
             Path::new("/r"),
-            "claude".into(),
+            ClaudeQuery::inherited("claude".into()),
         )
         .unwrap_err();
         let err = format!("{err:#}");
@@ -5177,7 +5282,13 @@ mod tests {
                     from_session: (tool != Tool::OpenCode).then(|| "src-session".into()),
                     prompt: "orient".into(),
                 };
-                let forked = compose_fork_launch(&lbl("p"), &spec, &desc, wt, None);
+                let forked = compose_fork_launch(
+                    &lbl("p"),
+                    &spec,
+                    &desc,
+                    wt,
+                    &crate::agent_env::StoreCaller::Home(None),
+                );
                 assert_eq!(count(&forked), expected, "{tool:?} fork: {:?}", forked.args);
             }
         }
@@ -5270,7 +5381,7 @@ mod tests {
             &spec,
             &desc_with(Tool::Claude, None),
             wt,
-            None,
+            &crate::agent_env::StoreCaller::Home(None),
         );
         let n = c
             .args
@@ -5292,7 +5403,13 @@ mod tests {
             from_session: Some("src-session".into()),
             prompt: orient.into(),
         };
-        let c = compose_fork_launch(&lbl("kimi"), &spec, &desc_with(tool, None), wt, None);
+        let c = compose_fork_launch(
+            &lbl("kimi"),
+            &spec,
+            &desc_with(tool, None),
+            wt,
+            &crate::agent_env::StoreCaller::Home(None),
+        );
         let prompt = c.args.last().expect("a prompt");
         assert!(
             prompt.starts_with("recovery-scan · kimi"),
@@ -6622,6 +6739,51 @@ mod tests {
         home
     }
 
+    /// A forked Claude agent whose profile names its own
+    /// CLAUDE_CONFIG_DIR is re-probed there at launch: its session there is
+    /// forked, and one only under HOME/.claude is not its own.
+    #[test]
+    fn a_claude_fork_is_reprobed_in_its_profiles_config_dir() {
+        let sid = "cccccccc-1111-2222-3333-444444444444";
+        for in_custom in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let custom = home.path().join("custom-claude");
+            let projects = match in_custom {
+                true => custom.join("projects/p"),
+                false => home.path().join(".claude/projects/p"),
+            };
+            std::fs::create_dir_all(&projects).unwrap();
+            std::fs::write(projects.join(format!("{sid}.jsonl")), "{}\n").unwrap();
+            let desc = AgentDescription {
+                tool: Tool::Claude,
+                launch: Some(LaunchConfig {
+                    env: [(
+                        "CLAUDE_CONFIG_DIR".to_string(),
+                        custom.to_string_lossy().into_owned(),
+                    )]
+                    .into(),
+                    ..LaunchConfig::default()
+                }),
+                initial_prompt: None,
+            };
+            let spec = crate::cli::fork::ForkSpec {
+                fork_request: None,
+                grok: None,
+                tool: Tool::Claude,
+                from_session: Some(sid.into()),
+                prompt: "orient".into(),
+            };
+            let c = compose_fork_launch(
+                &lbl("tester"),
+                &spec,
+                &desc,
+                std::path::Path::new("/repo/.clank/worktrees/x"),
+                &crate::agent_env::StoreCaller::Home(Some(home.path())),
+            );
+            assert_eq!(c.args.iter().any(|a| a == sid), in_custom, "{:?}", c.args);
+        }
+    }
+
     #[test]
     fn grok_fork_preview_uses_preparation_owner() {
         let desc = AgentDescription {
@@ -6638,7 +6800,13 @@ mod tests {
             prompt: "orient".into(),
         };
         let home = home_with_session(Tool::Grok, "cccccccc-1111-2222-3333-444444444444");
-        let c = compose_fork_launch(&lbl("tester"), &spec, &desc, wt, Some(home.path()));
+        let c = compose_fork_launch(
+            &lbl("tester"),
+            &spec,
+            &desc,
+            wt,
+            &crate::agent_env::StoreCaller::Home(Some(home.path())),
+        );
         assert_eq!(c.program, "clank");
         assert_eq!(
             c.args,
@@ -6658,7 +6826,13 @@ mod tests {
             from_session: None,
             prompt: "orient".into(),
         };
-        let c = compose_fork_launch(&lbl("tester"), &spec, &desc, wt, None);
+        let c = compose_fork_launch(
+            &lbl("tester"),
+            &spec,
+            &desc,
+            wt,
+            &crate::agent_env::StoreCaller::Home(None),
+        );
         assert_eq!(c.program, "clank");
         assert_eq!(
             c.args,
@@ -6738,7 +6912,13 @@ mod tests {
             prompt: "You are `claude` in worktree `x`…".into(),
         };
         let wt = std::path::Path::new("/repo/.clank/worktrees/x");
-        let c = compose_fork_launch(&lbl("tester"), &spec, &desc, wt, None);
+        let c = compose_fork_launch(
+            &lbl("tester"),
+            &spec,
+            &desc,
+            wt,
+            &crate::agent_env::StoreCaller::Home(None),
+        );
         assert_eq!(c.program, "claude");
         assert_eq!(
             c.args,
@@ -6757,7 +6937,13 @@ mod tests {
             launch: None,
             initial_prompt: None,
         };
-        let c = compose_fork_launch(&lbl("tester"), &spec, &desc, wt, None);
+        let c = compose_fork_launch(
+            &lbl("tester"),
+            &spec,
+            &desc,
+            wt,
+            &crate::agent_env::StoreCaller::Home(None),
+        );
         assert_eq!(c.program, "codex");
         assert_eq!(
             c.args,
@@ -6788,7 +6974,13 @@ mod tests {
                 from_session: Some("gone-999".into()),
                 prompt: "orient".into(),
             };
-            let c = compose_fork_launch(&lbl("tester"), &spec, &desc, wt, Some(empty.path()));
+            let c = compose_fork_launch(
+                &lbl("tester"),
+                &spec,
+                &desc,
+                wt,
+                &crate::agent_env::StoreCaller::Home(Some(empty.path())),
+            );
             assert!(
                 !c.args.iter().any(|a| a == "--resume" || a == "fork"),
                 "{tool:?} must not resume a transcript that is gone: {:?}",
@@ -6828,7 +7020,7 @@ mod tests {
             &spec,
             &desc,
             std::path::Path::new("/repo/.clank/worktrees/x"),
-            Some(empty.path()),
+            &crate::agent_env::StoreCaller::Home(Some(empty.path())),
         );
         assert_eq!(
             c.args,
@@ -6864,7 +7056,13 @@ mod tests {
         };
         let wt = std::path::Path::new("/repo/.clank/worktrees/x");
         let home = home_with_session(Tool::Claude, "abc-123");
-        let c = compose_fork_launch(&lbl("tester"), &spec, &desc, wt, Some(home.path()));
+        let c = compose_fork_launch(
+            &lbl("tester"),
+            &spec,
+            &desc,
+            wt,
+            &crate::agent_env::StoreCaller::Home(Some(home.path())),
+        );
         assert_eq!(c.program, "claude");
         // claude takes cwd from the pane — no -C.
         assert_eq!(
@@ -6893,7 +7091,13 @@ mod tests {
             prompt: "orient".into(),
         };
         let codex_home = home_with_session(Tool::Codex, "def-456");
-        let c = compose_fork_launch(&lbl("tester"), &spec, &desc, wt, Some(codex_home.path()));
+        let c = compose_fork_launch(
+            &lbl("tester"),
+            &spec,
+            &desc,
+            wt,
+            &crate::agent_env::StoreCaller::Home(Some(codex_home.path())),
+        );
         assert_eq!(c.program, "codex");
         // codex gets -C <worktree> so it doesn't prompt for the cwd
         // (fork-codex-cd-flag).
@@ -7419,6 +7623,16 @@ mod tests {
     /// stand-in that only answers `--version`, with its home and profile
     /// in the tempdir: a real start there runs everything but the exec.
     fn claude_agent() -> tempfile::TempDir {
+        claude_agent_with(|repo| {
+            serde_json::json!({
+                "HOME": repo.join("home"),
+                "CLAUDE_CONFIG_DIR": repo.join("profile"),
+            })
+        })
+    }
+
+    /// [`claude_agent`] with the launch environment `env` names for the repo.
+    fn claude_agent_with(env: impl Fn(&Path) -> serde_json::Value) -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt;
         let repo = tempfile::tempdir().unwrap();
         crate::git_plumbing::init_repo(repo.path()).unwrap();
@@ -7427,10 +7641,7 @@ mod tests {
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let launch = serde_json::json!({
             "command": program,
-            "env": {
-                "HOME": repo.path().join("home"),
-                "CLAUDE_CONFIG_DIR": repo.path().join("profile"),
-            },
+            "env": env(repo.path()),
         });
         seed_repo_config(
             repo.path(),
@@ -7509,6 +7720,33 @@ mod tests {
         (time::OffsetDateTime::now_utc() - time::Duration::seconds(secs))
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap()
+    }
+
+    /// A real start pins Claude's store absolute in the launch's
+    /// environment, and a background-session query for the same agent asks
+    /// that very store: a relative HOME under the repo, a relative profile
+    /// there, and an emptied profile left as Claude's default.
+    #[tokio::test]
+    async fn a_start_and_its_background_query_name_one_store() {
+        for config in [Some("profile"), Some(""), None] {
+            let repo = claude_agent_with(|_| match config {
+                Some(dir) => serde_json::json!({ "HOME": "home", "CLAUDE_CONFIG_DIR": dir }),
+                None => serde_json::json!({ "HOME": "home" }),
+            });
+            let root = dunce::canonicalize(repo.path()).unwrap();
+            start_browser2(repo.path(), false).await;
+            let [launch] = &launched()[..] else {
+                panic!("one launch")
+            };
+            let pinned = |key: &str| launch.env_overrides.get(key).cloned();
+            let home = root.join("home").to_string_lossy().into_owned();
+            assert_eq!(pinned("HOME"), Some(home), "{config:?}");
+            let profile = read_repo(repo.path()).agents[&browser2()].launch.clone();
+            let query = ClaudeQuery::for_launch(&root, profile.as_ref());
+            for key in ["HOME", "CLAUDE_CONFIG_DIR"] {
+                assert_eq!(query.var(key), pinned(key).as_deref(), "{key} {config:?}");
+            }
+        }
     }
 
     #[tokio::test]

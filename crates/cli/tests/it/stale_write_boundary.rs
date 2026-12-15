@@ -90,9 +90,18 @@ const UNGATED: &[(&str, &str, &str)] = &[
         "write_atomic",
         "ONE-SHOT: `clank feedback write`",
     ),
+    ("cli/close.rs", "remove", "ONE-SHOT: `clank close --rm`"),
     ("cli/finish.rs", "*", "ONE-SHOT: `clank finish`"),
-    ("cli/fork.rs", "run_fork", "ONE-SHOT: `clank fork create`"),
-    ("cli/fork.rs", "run_remove", "ONE-SHOT: `clank fork remove`"),
+    (
+        "cli/fork.rs",
+        "write_fork_descriptor",
+        "ONE-SHOT: `clank fork create`",
+    ),
+    (
+        "cli/fork.rs",
+        "remove_fork",
+        "ONE-SHOT: `clank fork remove` and `clank close --rm`",
+    ),
     (
         "cli/fork.rs",
         "save_fork_spec",
