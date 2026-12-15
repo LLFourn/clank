@@ -823,7 +823,22 @@ fn clank_repo(dir: &Path) {
     )
     .unwrap();
     crate::git_plumbing::stage(dir, ".").unwrap();
-    crate::git_plumbing::commit(dir, "one", false).unwrap();
+    // The committer is named here: CI has no git identity of its own.
+    let committed = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "--quiet",
+            "-m",
+            "one",
+        ])
+        .current_dir(dir)
+        .status()
+        .unwrap();
+    assert!(committed.success());
 }
 
 fn canonical(p: &Path) -> PathBuf {
