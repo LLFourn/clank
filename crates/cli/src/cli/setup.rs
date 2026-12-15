@@ -530,23 +530,29 @@ fn opencode_install_version(executable: &Path) -> Option<String> {
     })
 }
 
-pub(super) fn resolve_provider_root(
-    home: &Path,
-    tool: Tool,
-    cwd: &Path,
-    env: impl Fn(&str) -> Option<std::ffi::OsString>,
-) -> PathBuf {
-    let override_key = match tool {
+/// The variable that moves `tool`'s state out of HOME.
+fn store_var(tool: Tool) -> Option<&'static str> {
+    match tool {
         Tool::Claude => Some("CLAUDE_CONFIG_DIR"),
         Tool::Codex => Some("CODEX_HOME"),
         Tool::Grok => Some("GROK_HOME"),
         Tool::OpenCode => Some("OPENCODE_CONFIG_DIR"),
         // agy 1.5.25 documents no variable that moves its customization root.
         Tool::Agy => None,
-    };
-    let path = override_key
+    }
+}
+
+pub(super) fn resolve_provider_root(
+    home: &Path,
+    tool: Tool,
+    cwd: &Path,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> PathBuf {
+    let path = store_var(tool)
         .and_then(&env)
-        .filter(|value| tool != Tool::Claude || !value.is_empty())
+        // codex 0.177.3 reads an empty CODEX_HOME as unset (its app server's
+        // `initialize` names HOME/.codex then); Claude does the same.
+        .filter(|value| !matches!(tool, Tool::Claude | Tool::Codex) || !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             if tool == Tool::OpenCode {
@@ -565,59 +571,68 @@ pub(super) fn resolve_provider_root(
     }
 }
 
-/// Where a Claude launch in `repo` keeps its state: its HOME, and its
-/// CLAUDE_CONFIG_DIR when the launch's environment (`launch.env` over
-/// `ambient`) names a non-empty one. Both absolute, relative ones resolved
-/// against `repo`, the launch's working directory; an empty
-/// CLAUDE_CONFIG_DIR is Claude's default, under HOME.
+/// Where a Claude or Codex launch in `repo` keeps its state: its HOME, and
+/// the store its variable (CLAUDE_CONFIG_DIR, CODEX_HOME) names when the
+/// launch's environment (`launch.env` over `ambient`) names a non-empty
+/// one, else the tool's directory under HOME. Both absolute, relative ones
+/// resolved against `repo`, the launch's working directory; both tools read
+/// an empty variable as unset.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ClaudeProfile {
+pub(crate) struct LaunchStore {
+    tool: Tool,
     pub(crate) home: PathBuf,
-    pub(crate) config_dir: Option<PathBuf>,
+    root: PathBuf,
+    custom: bool,
 }
 
-impl ClaudeProfile {
+impl LaunchStore {
+    /// Fails for a tool whose launch environment names no store, and when
+    /// the launch has no HOME.
     pub(crate) fn of(
         repo: &Path,
+        tool: Tool,
         launch: Option<&clank_core::agent_config::LaunchConfig>,
         ambient: &dyn crate::agent_env::Ambient,
     ) -> anyhow::Result<Self> {
-        let (home, _, roots) = provider_launch_paths(repo, Tool::Claude, launch, ambient)?;
-        let custom = launch
-            .and_then(|l| l.env.get("CLAUDE_CONFIG_DIR"))
-            .map(std::ffi::OsString::from)
-            .or_else(|| ambient.var_os("CLAUDE_CONFIG_DIR"))
-            .is_some_and(|value| !value.is_empty());
+        let var = match tool {
+            Tool::Claude | Tool::Codex => store_var(tool).expect("Claude and Codex name a store"),
+            _ => anyhow::bail!("{} keeps no store clank pins", tool.as_str()),
+        };
+        let (home, root) = provider_paths_in(repo, tool, launch, ambient)?;
+        let custom = launch_env(launch, ambient)(var).is_some_and(|value| !value.is_empty());
         Ok(Self {
+            tool,
             home,
-            config_dir: custom.then(|| roots[0].clone()),
+            root,
+            custom,
         })
     }
 
-    /// Set this profile into a launch's environment overrides. Claude's
-    /// storage needs absolute paths, and an empty CLAUDE_CONFIG_DIR keeps
-    /// one inherited from the caller from choosing another store.
+    /// Set this store into a launch's environment overrides, absolute, so
+    /// the child reads it whatever directory it runs in.
     pub(crate) fn pin(&self, env: &mut std::collections::BTreeMap<String, String>) {
         env.insert("HOME".into(), self.home.to_string_lossy().into());
-        let config = self
-            .config_dir
-            .as_ref()
-            .map(|dir| dir.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        env.insert("CLAUDE_CONFIG_DIR".into(), config);
+        let var = store_var(self.tool).expect("only a tool with a store is constructed");
+        if self.custom {
+            env.insert(var.into(), self.root.to_string_lossy().into());
+        } else if self.tool == Tool::Claude {
+            // An empty CLAUDE_CONFIG_DIR keeps one inherited from the caller
+            // from choosing another store. Codex's is left out instead:
+            // clank's own codex readers (codex_chat) take a set CODEX_HOME
+            // as the store.
+            env.insert(var.into(), String::new());
+        }
     }
 
-    /// The directory Claude keeps its sessions under: the custom config
-    /// directory, else `HOME/.claude`.
-    pub(crate) fn store(&self) -> PathBuf {
-        self.config_dir
-            .clone()
-            .unwrap_or_else(|| self.home.join(".claude"))
+    /// The directory the tool keeps its sessions under.
+    pub(crate) fn store(&self) -> &Path {
+        &self.root
     }
 
-    /// The directory Claude's own config lives in.
+    /// The directory Claude's own config lives in: its custom store, else
+    /// HOME.
     pub(crate) fn config_home(&self) -> &Path {
-        self.config_dir.as_deref().unwrap_or(&self.home)
+        if self.custom { &self.root } else { &self.home }
     }
 }
 
@@ -628,28 +643,15 @@ pub(crate) fn provider_launch_paths(
     launch: Option<&clank_core::agent_config::LaunchConfig>,
     ambient: &dyn crate::agent_env::Ambient,
 ) -> anyhow::Result<(PathBuf, PathBuf, Vec<PathBuf>)> {
-    let env = |name: &str| {
-        launch
-            .and_then(|l| l.env.get(name))
-            .map(std::ffi::OsString::from)
-            .or_else(|| ambient.var_os(name))
-    };
-    let cwd = if matches!(tool, Tool::Grok | Tool::Claude) {
+    let env = launch_env(launch, ambient);
+    let cwd = if matches!(tool, Tool::Grok | Tool::Claude | Tool::Codex) {
         repo.to_owned()
     } else {
         ambient
             .cwd()
             .context("provider working directory is unset")?
     };
-    let home = env("HOME")
-        .map(PathBuf::from)
-        .context("provider HOME is unset; cannot locate Clank integration")?;
-    let home = if home.is_absolute() {
-        home
-    } else {
-        cwd.join(home)
-    };
-    let root = resolve_provider_root(&home, tool, &cwd, env);
+    let (home, root) = provider_paths_in(&cwd, tool, launch, ambient)?;
     let mut roots = vec![root];
     if tool == Tool::OpenCode {
         let global = resolve_provider_root(&home, tool, &cwd, |key| {
@@ -674,6 +676,41 @@ pub(crate) fn provider_launch_paths(
         }
     }
     Ok((home, cwd, roots))
+}
+
+/// The HOME and the root `tool` keeps its state in (CODEX_HOME and the
+/// like, else under HOME) for a launch under `launch` whose working
+/// directory is `cwd`: `launch.env` over `ambient`, relative paths under
+/// `cwd`.
+pub(crate) fn provider_paths_in(
+    cwd: &Path,
+    tool: Tool,
+    launch: Option<&clank_core::agent_config::LaunchConfig>,
+    ambient: &dyn crate::agent_env::Ambient,
+) -> anyhow::Result<(PathBuf, PathBuf)> {
+    let env = launch_env(launch, ambient);
+    let home = env("HOME")
+        .map(PathBuf::from)
+        .context("provider HOME is unset; cannot locate Clank integration")?;
+    let home = if home.is_absolute() {
+        home
+    } else {
+        cwd.join(home)
+    };
+    let root = resolve_provider_root(&home, tool, cwd, env);
+    Ok((home, root))
+}
+
+fn launch_env<'a>(
+    launch: Option<&'a clank_core::agent_config::LaunchConfig>,
+    ambient: &'a dyn crate::agent_env::Ambient,
+) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
+    move |name| {
+        launch
+            .and_then(|l| l.env.get(name))
+            .map(std::ffi::OsString::from)
+            .or_else(|| ambient.var_os(name))
+    }
 }
 
 /// Repair only at a real launch boundary. This never starts a provider or
@@ -2230,6 +2267,70 @@ mod tests {
                 .unwrap()
                 .2,
             [repo.join("relative-home/.claude")]
+        );
+    }
+
+    /// A Codex launch's store resolves against the selected repo, never the
+    /// caller's working directory, and is pinned absolute; one with no
+    /// CODEX_HOME pins only its HOME.
+    #[test]
+    fn a_codex_store_resolves_in_the_repo_and_pins_absolute() {
+        let repo = Path::new("/selected/repo");
+        let caller = crate::agent_env::Stated::saying(&[("CODEX_HOME", "inherited")])
+            .at(Path::new("/caller/home"), Path::new("/caller/cwd"));
+        let launch = |pairs: &[(&str, &str)]| clank_core::agent_config::LaunchConfig {
+            env: pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..Default::default()
+        };
+        let pinned = |launch: &clank_core::agent_config::LaunchConfig| {
+            let store = LaunchStore::of(repo, Tool::Codex, Some(launch), &caller).unwrap();
+            let mut env = std::collections::BTreeMap::new();
+            store.pin(&mut env);
+            (store.store().to_path_buf(), env)
+        };
+        for (env, store, pins) in [
+            (
+                launch(&[]),
+                repo.join("inherited"),
+                vec![
+                    ("CODEX_HOME", "/selected/repo/inherited"),
+                    ("HOME", "/caller/home"),
+                ],
+            ),
+            (
+                launch(&[("HOME", "h"), ("CODEX_HOME", "profile")]),
+                repo.join("profile"),
+                vec![
+                    ("CODEX_HOME", "/selected/repo/profile"),
+                    ("HOME", "/selected/repo/h"),
+                ],
+            ),
+            (
+                launch(&[("HOME", "h"), ("CODEX_HOME", "")]),
+                repo.join("h/.codex"),
+                vec![("HOME", "/selected/repo/h")],
+            ),
+        ] {
+            let pins = pins
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            assert_eq!(pinned(&env), (store, pins), "{env:?}");
+        }
+        assert_eq!(
+            provider_launch_paths(
+                repo,
+                Tool::Codex,
+                Some(&launch(&[("CODEX_HOME", "profile")])),
+                &caller
+            )
+            .unwrap()
+            .2,
+            [repo.join("profile")],
+            "setup repairs the store the launch pins"
         );
     }
 

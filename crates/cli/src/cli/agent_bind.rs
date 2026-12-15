@@ -225,6 +225,25 @@ mod tests {
         assert_eq!(bound(repo.path(), "child"), Some((Tool::Codex, OLD.into())));
     }
 
+    /// A rollout codex has compressed is still the session codex resumes.
+    #[test]
+    fn a_compressed_rollout_is_bound() {
+        let repo = repo(Tool::Codex, None);
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join(".codex/sessions/2026/07/02");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-07-02T00-00-00-{NAMED}.jsonl.zst")),
+            b"",
+        )
+        .unwrap();
+        bind(repo.path(), &request(NAMED), &caller(home.path())).unwrap();
+        assert_eq!(
+            bound(repo.path(), "child"),
+            Some((Tool::Codex, NAMED.into()))
+        );
+    }
+
     /// A launch profile with its own HOME is where the session is looked
     /// for: one only in the caller's HOME is refused, one in the profile's
     /// is bound.
@@ -247,6 +266,52 @@ mod tests {
             bound(repo.path(), "child"),
             Some((Tool::Codex, NAMED.into()))
         );
+    }
+
+    /// A profile's CODEX_HOME, absolute or relative to the repo, is the
+    /// store looked in: a session only under the caller's HOME/.codex is
+    /// refused, one under the profile's CODEX_HOME is bound.
+    #[test]
+    fn the_profiles_codex_home_is_the_store() {
+        for relative in [false, true] {
+            let scratch = tempfile::tempdir().unwrap();
+            let absolute = scratch.path().join("profile");
+            let codex_home = match relative {
+                true => ".codex-profile".to_string(),
+                false => absolute.to_string_lossy().into_owned(),
+            };
+            let launch = LaunchConfig {
+                env: [("CODEX_HOME".to_string(), codex_home)].into(),
+                ..LaunchConfig::default()
+            };
+            let repo = repo(Tool::Codex, Some(launch));
+            let store = match relative {
+                true => repo.path().join(".codex-profile"),
+                false => absolute.clone(),
+            };
+            let home = tempfile::tempdir().unwrap();
+            codex_rollout(home.path(), NAMED);
+            let err = bind(repo.path(), &request(NAMED), &caller(home.path())).unwrap_err();
+            assert!(
+                format!("{err:#}").contains(&*store.to_string_lossy()),
+                "{err:#}"
+            );
+            assert_eq!(bound(repo.path(), "child"), Some((Tool::Codex, OLD.into())));
+
+            let day = store.join("sessions/2026/12/16");
+            std::fs::create_dir_all(&day).unwrap();
+            std::fs::write(
+                day.join(format!("rollout-2026-12-16T00-00-00-{NAMED}.jsonl")),
+                b"",
+            )
+            .unwrap();
+            bind(repo.path(), &request(NAMED), &caller(home.path())).unwrap();
+            assert_eq!(
+                bound(repo.path(), "child"),
+                Some((Tool::Codex, NAMED.into())),
+                "relative: {relative}"
+            );
+        }
     }
 
     /// `--tool` picks the store looked in and the tool bound: a claude

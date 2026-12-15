@@ -1039,9 +1039,10 @@ pub(crate) fn transcript_in(
             if let Some(path) = recorded {
                 return Some(path.to_path_buf());
             }
-            let mut found = Vec::new();
-            codex_candidates(&store.join("sessions"), session_id, &mut found);
-            pick_newest(found)
+            pick_newest(crate::session_probe::codex_rollouts(
+                &store.join("sessions"),
+                session_id,
+            ))
         }
         Tool::Grok => Some(
             recorded
@@ -1132,30 +1133,6 @@ fn base36(mut n: u32) -> String {
         }
     }
     digits.iter().rev().collect()
-}
-
-/// Every `rollout-*-<id>.jsonl` under the sessions dir — walked, not
-/// globbed, so nothing new is depended on.
-fn codex_candidates(dir: &Path, session_id: &str, out: &mut Vec<(PathBuf, std::time::SystemTime)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            codex_candidates(&path, session_id, out);
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if name.starts_with("rollout-")
-            && name.ends_with(&format!("-{session_id}.jsonl"))
-            && let Ok(modified) = entry.metadata().and_then(|m| m.modified())
-        {
-            out.push((path, modified));
-        }
-    }
 }
 
 /// Several files for one id (a resumed session writes a new rollout)
@@ -2015,6 +1992,16 @@ mod tests {
         assert_eq!(
             transcript_path(Tool::Codex, "other", None, cwd, home.path()),
             None
+        );
+        let compressed = home
+            .path()
+            .join(".codex/sessions/2026/07/02/rollout-2026-07-02T00-00-00-zst1.jsonl.zst");
+        std::fs::create_dir_all(compressed.parent().unwrap()).unwrap();
+        std::fs::write(&compressed, b"").unwrap();
+        assert_eq!(
+            transcript_path(Tool::Codex, "zst1", None, cwd, home.path()),
+            Some(compressed.with_extension("")),
+            "a compressed rollout is named by the .jsonl codex restores"
         );
         assert_eq!(
             transcript_path(Tool::Grok, "x", None, cwd, home.path()),

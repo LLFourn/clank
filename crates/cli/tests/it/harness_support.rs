@@ -1001,7 +1001,7 @@ fn an_acceptance_entry_for_a_test_not_required_is_rejected() {
 }
 
 /// The provider-root variables `resolve_provider_root` reads, from its
-/// parsed body.
+/// parsed body and that of `store_var`, which names the tools' own.
 fn provider_root_vars() -> BTreeSet<String> {
     struct Lits(BTreeSet<String>);
     impl<'ast> Visit<'ast> for Lits {
@@ -1013,16 +1013,18 @@ fn provider_root_vars() -> BTreeSet<String> {
         }
     }
     let parsed = syn::parse_file(&read(&crates_dir().join("cli/src/cli/setup.rs"))).unwrap();
-    let f = parsed
-        .items
-        .iter()
-        .find_map(|item| match item {
-            syn::Item::Fn(f) if f.sig.ident == "resolve_provider_root" => Some(f),
-            _ => None,
-        })
-        .expect("resolve_provider_root");
     let mut lits = Lits(BTreeSet::new());
-    lits.visit_item_fn(f);
+    for name in ["resolve_provider_root", "store_var"] {
+        let f = parsed
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Fn(f) if f.sig.ident == name => Some(f),
+                _ => None,
+            })
+            .expect(name);
+        lits.visit_item_fn(f);
+    }
     lits.0
 }
 

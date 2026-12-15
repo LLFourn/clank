@@ -56,7 +56,7 @@ acceptance = []
 version = "2.1.223"
 readme = "2.1.223 or later for the async loop; older versions get the legacy loop"
 file = "crates/cli/src/cli/setup.rs"
-line = 1817
+line = 1854
 
 [[harness.behaviour]]
 capability = "stop"
@@ -206,8 +206,17 @@ value = "rollout turn_context payload.model"
 status = "observed"
 version = "0.177.3"
 conditions = "2026-12-16: only the model, effort, time and session fields of session records already on this machine were read: rollouts under ~/.codex/sessions whose session_meta names cli_version 0.177.3."
-evidence = "Each turn writes a `turn_context` line whose payload carries `model` and `effort`. A switch inside one session shows as a later `turn_context` with another model (one rollout went from gpt-6-astra to gpt-6.3-astra). The rollout is found under the launch's CODEX_HOME by the session id in its name."
-uncertain = "A switch appears only when the next turn starts. Older rollouts compressed to `.jsonl.zst` are not read."
+evidence = "Each turn writes a `turn_context` line whose payload carries `model` and `effort`. A switch inside one session shows as a later `turn_context` with another model (one rollout went from gpt-6-astra to gpt-6.3-astra). The rollout is found under the launch's CODEX_HOME by the session id in its name, where clank also looks for the session before resuming or forking it. Which CODEX_HOME: on 2026-12-16, 0.177.3's `codex app-server` `initialize`, run with a scratch HOME, answered `codexHome` as CODEX_HOME resolved against its working directory when relative, and as HOME/.codex when CODEX_HOME was empty or unset."
+uncertain = "A switch appears only when the next turn starts. A rollout codex has compressed to `.jsonl.zst` is not decompressed: its model reads as unknown, saying it is compressed, until a resume restores the `.jsonl` (resume_compressed_rollout)."
+
+[[harness.launch]]
+capability = "resume_compressed_rollout"
+value = "rollout-<stamp>-<id>.jsonl.zst"
+status = "observed"
+version = "0.177.3"
+conditions = "2026-12-16, codex-cli 0.177.3 (its --version), each run in a scratch CODEX_HOME and HOME holding only a COPY of one compressed rollout from ~/.codex/sessions (a top-level `cli` session of 0.146.0, and a 0.159.3 guardian sub-agent), without credentials. `codex app-server` over stdio was sent `initialize`, then `thread/read`, `thread/resume` and, on a fresh copy, `thread/fork` by the rollout's id, and `thread/resume` of an id no rollout has; `codex archive <id>` and `codex migrate-rollouts --thread <id> --json` were run by the same id. No turn was started and no model called. The TUI's `codex resume <id>` stopped at the sign-in screen without credentials, so its own path was not reached."
+evidence = "`thread/resume` of the compressed-only id answered the thread with its model and cwd and status idle, and the `.jsonl.zst` was replaced by the `.jsonl` of the same name in the same directory; the unknown id answered `no rollout found for thread id <id>`. `thread/fork` restored the source's `.jsonl` the same way and wrote a new rollout whose session_meta names it in forked_from_id. `thread/read` alone left the rollout compressed and reported its `path` as the `.jsonl` name. `codex archive` found and moved the compressed rollout by id. The 0.177.3 binary carries a rollout compression worker and reader (rollout/src/compression.rs, compression/blocking_reader.rs, `codex.rollout_compression.materialize`). So clank counts either file as the session (crates/cli/src/session_probe.rs, codex_rollouts) and names it by its `.jsonl` path."
+uncertain = "The TUI's `codex resume` and `codex fork` were not run on a compressed rollout; that they share the app server's thread store is inferred from the TUI being an app-server client (`--remote`), not read from source. Only these two rollouts on one version were tried. When codex compresses a rollout, and whether it recompresses a restored one, was not established."
 
 [[harness]]
 name = "Grok"

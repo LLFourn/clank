@@ -1830,6 +1830,70 @@ detached
         assert_eq!(kind, SeedSource::FreshNoBinding);
     }
 
+    /// A codex session whose rollout codex has compressed is forked, not
+    /// started fresh as gone.
+    #[test]
+    fn a_compressed_codex_rollout_is_forked() {
+        let sid = "019fd9e3-9263-74c1-866e-177b1ddf4a66";
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join(".codex/sessions/2026/08/07");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-08-07T11-43-17-{sid}.jsonl.zst")),
+            b"",
+        )
+        .unwrap();
+        assert_eq!(
+            classify_binding(
+                clank_core::vocab::Tool::Codex,
+                Some(sid.into()),
+                Some(&home.path().join(".codex")),
+                false,
+            ),
+            (Some(sid.into()), SeedSource::Resume)
+        );
+    }
+
+    /// Classification looks where the member's launch keeps codex
+    /// sessions: its profile's CODEX_HOME, not HOME/.codex.
+    #[test]
+    fn a_codex_member_is_classified_in_its_profiles_codex_home() {
+        let sid = "019fd9e3-9263-74c1-866e-177b1ddf4a66";
+        let home = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let launch = clank_core::agent_config::LaunchConfig {
+            env: [("CODEX_HOME".to_string(), "rel".to_string())].into(),
+            ..Default::default()
+        };
+        let classify = || {
+            let caller = crate::agent_env::StoreCaller::Home(Some(home.path()));
+            let store = crate::session_probe::store_root(
+                &clank_core::vocab::Tool::Codex,
+                Some(&launch),
+                dest.path(),
+                &caller,
+            );
+            classify_binding(
+                clank_core::vocab::Tool::Codex,
+                Some(sid.into()),
+                store.as_deref(),
+                false,
+            )
+        };
+        let rollout = |root: &Path| {
+            let day = root.join("sessions/2026/08/07");
+            std::fs::create_dir_all(&day).unwrap();
+            std::fs::write(day.join(format!("rollout-{sid}.jsonl")), b"").unwrap();
+        };
+        rollout(&home.path().join(".codex"));
+        assert_eq!(
+            classify(),
+            (None, SeedSource::FreshStale { dead: sid.into() })
+        );
+        rollout(&dest.path().join("rel"));
+        assert_eq!(classify(), (Some(sid.into()), SeedSource::Resume));
+    }
+
     /// A bound agy conversation is forked while agy's store holds it, and
     /// started fresh once it is gone.
     #[test]

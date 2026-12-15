@@ -2102,7 +2102,7 @@ mod tests {
         std::fs::create_dir(&cwd).unwrap();
         let calling_home = temp.path().join("caller");
         let home = temp.path().join("selected-home");
-        let root = cwd.join("profile");
+        let root = temp.path().join("profile");
         super::super::setup::install_provider(
             &home,
             clank_core::Tool::Codex,
