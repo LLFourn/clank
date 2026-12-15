@@ -1,7 +1,7 @@
 pub(super) use super::{
-    clients::*, connect::*, custody::*, deadline_round, expire_deliveries, fold::*, hosted::*,
-    lease::*, published::*, releases::*, retire::*, retire_gone_runs, retry_contended, runtime::*,
-    settle_result, socket::*, spawn::*, wire::*,
+    child_heard, children::*, clients::*, connect::*, custody::*, deadline_round,
+    expire_deliveries, fold::*, hosted::*, lease::*, published::*, releases::*, retire::*,
+    retire_gone_runs, retry_contended, runtime::*, settle_result, socket::*, spawn::*, wire::*,
 };
 pub(super) use crate::cli::watch_store::Stream;
 pub(super) use clank_core::ids::AgentLabel;

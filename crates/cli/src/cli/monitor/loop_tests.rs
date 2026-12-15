@@ -180,3 +180,44 @@ fn the_loop_waits_only_on_events_and_its_own_deadlines() {
         );
     }
 }
+
+/// Every pass hands the children agents attend to their watches, the
+/// owner's alone, and a watch's report wakes the loop, which acts on it
+/// with the owner's word and serves the agent's parks again when it
+/// changed an attendance. Read, since no test may run a monitor.
+#[test]
+fn the_loop_watches_attended_children_and_acts_on_what_they_report() {
+    let src = include_str!("mod.rs");
+    let select = src
+        .find("        let wake = tokio::select! {")
+        .expect("the loop's select");
+    let arms = &src[select..select + src[select..].find("\n        };\n").expect("its end")];
+    assert!(
+        arms.contains("Some(heard) = custody.children_saw.recv() => Wake::Child(heard),"),
+        "{arms}"
+    );
+    let body = &src[src.find("    let ended = loop {").expect("the loop")..];
+    let body = &body[..body.find("\n    };\n").expect("its end")];
+    let arm = &body[body
+        .find("            Wake::Child(heard) => child_heard(")
+        .expect("the arm")..];
+    let arm = &arm[..arm.find("),\n").expect("its end")];
+    assert!(arm.contains("owner,"), "{arm}");
+    assert!(
+        body.contains("custody.track_children(owner);"),
+        "every pass tracks the children"
+    );
+    let heard = item(src, "fn child_heard(");
+    let acted = heard
+        .find("custody.child_heard(repo, heard, owner, &g)")
+        .expect("it acts");
+    let served = heard.find("serve_parks(").expect("and serves");
+    assert!(acted < served, "{heard}");
+    let tracked = method(include_str!("custody.rs"), "pub(super) fn track_children(");
+    assert!(
+        tracked.contains("true => self.turns.children(),")
+            && tracked.contains("false => Vec::new(),")
+            && tracked.contains("self.children.track(wanted);"),
+        "{tracked}"
+    );
+}

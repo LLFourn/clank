@@ -659,6 +659,10 @@ impl Turns {
     ) -> Option<Output> {
         let releasing = self.user_commands.contains(author);
         let custody = self.custody(author, g)?;
+        if let Some(owed) = &g.owed {
+            let messages = super::attend_child::messages(owed.iter().map(|(_, _, item)| item));
+            custody.state.replied(&messages);
+        }
         let owed = g.owed_now(Some(&custody.state));
         Some(custody.state.step(
             event,
@@ -687,6 +691,61 @@ impl Turns {
             .child(seen, &facts(g, Some(tool), &[], &Process));
         self.persist(author, Some(permit));
         recorded
+    }
+
+    /// Every child repository a bound agent held here attends, as its
+    /// watcher takes it.
+    pub(crate) fn children(&self) -> Vec<super::attend_child::Watched> {
+        self.agents
+            .iter()
+            .flat_map(|(author, c)| watched(author, &c.state))
+            .collect()
+    }
+
+    /// `author`'s attendance watched by `watch` in `session`, while it is
+    /// still that: the session holds the label and the attendance still
+    /// stands, waiting for what it waited for when `watch` was given.
+    pub(crate) fn child_watch(
+        &mut self,
+        author: &AgentLabel,
+        g: &Gathered,
+        session: &SessionId,
+        watch: clank_core::turn_policy::WatchId,
+    ) -> Option<super::attend_child::Watched> {
+        let custody = self.custody(author, g)?;
+        if &custody.state.binding != session {
+            return None;
+        }
+        watched(author, &custody.state)
+            .into_iter()
+            .find(|w| w.watch == watch)
+    }
+
+    /// Record that the agent was told what `watch` saw in `session`: the
+    /// stall episodes told (`told`), and whether its end. Nothing is
+    /// recorded for an attendance no longer watched by it. Whether the
+    /// entry changed.
+    pub(crate) fn child_saw(
+        &mut self,
+        author: &AgentLabel,
+        g: &Gathered,
+        session: &SessionId,
+        watch: clank_core::turn_policy::WatchId,
+        told: Vec<String>,
+        ended: bool,
+    ) -> bool {
+        if self.child_watch(author, g, session, watch).is_none() {
+            return false;
+        }
+        let Some(custody) = self.custody(author, g) else {
+            return false;
+        };
+        let changed = match ended {
+            true => custody.state.child_ended(watch),
+            false => custody.state.child_told(watch, told),
+        };
+        self.persist(author, None);
+        changed
     }
 
     /// The agents whose next Stop, or parked report, ends rather than parks
@@ -1132,33 +1191,36 @@ impl Turns {
         request: AttendRequest,
         g: &Gathered,
     ) -> Result<String, String> {
-        let said = match &request {
-            AttendRequest::Run { desc, expect, .. } => {
-                Some((format!("the `clank run` \"{desc}\""), true, *expect))
-            }
-            AttendRequest::Declare { name, expect, .. } => {
-                Some((format!("\"{name}\""), false, *expect))
-            }
-            AttendRequest::Clear { .. } => None,
-        };
         let listed = g.binding.as_ref().is_some_and(|(tool, _)| {
             clank_core::harness::of(*tool)
                 .behaviour
                 .lists_background_tasks
         });
+        let said = match &request {
+            AttendRequest::Run { desc, expect, .. } => Some((
+                format!("the `clank run` \"{desc}\""),
+                "until its process ends, which wakes you once".to_string(),
+                *expect,
+            )),
+            AttendRequest::Declare { name, expect, .. } => Some((
+                format!("\"{name}\""),
+                match listed {
+                    true => "until your harness stops listing the task with that exact \
+                             description and any background work it left running"
+                        .to_string(),
+                    false => "until you clear it with `clank attend --clear` once your harness \
+                              reports it finished"
+                        .to_string(),
+                },
+                *expect,
+            )),
+            AttendRequest::Child { target, expect, .. } => {
+                Some((target.repo.clone(), child_ends(target.until), *expect))
+            }
+            AttendRequest::Clear { .. } => None,
+        };
         let attending = |verb: &str| {
-            let (what, run, expect) = said.clone().expect("an attend names what it attends");
-            let ends = match (run, listed) {
-                (true, _) => "until its process ends, which wakes you once",
-                (false, true) => {
-                    "until your harness stops listing the task with that exact description and \
-                     any background work it left running"
-                }
-                (false, false) => {
-                    "until you clear it with `clank attend --clear` once your harness reports it \
-                     finished"
-                }
-            };
+            let (what, ends, expect) = said.clone().expect("an attend names what it attends");
             format!(
                 "{verb} {what} {ends}. Work you have already been shown stays quiet and new work \
                  still wakes you; if it is still going after {} you are checked in on once, \
@@ -1396,6 +1458,40 @@ fn rfc3339(ms: Ms) -> String {
         .unwrap_or_default()
 }
 
+/// Each child `author`'s session in `state` attends, as its watcher takes it.
+fn watched(author: &AgentLabel, state: &SessionState) -> Vec<super::attend_child::Watched> {
+    state
+        .children()
+        .into_iter()
+        .map(|(watch, name, target, told)| super::attend_child::Watched {
+            author: author.clone(),
+            session: state.binding.clone(),
+            watch,
+            name: name.to_string(),
+            target: target.clone(),
+            told: told.to_vec(),
+        })
+        .collect()
+}
+
+/// What ends an attendance on a child, as its acceptance says it.
+fn child_ends(until: clank_core::turn_policy::Until) -> String {
+    use clank_core::turn_policy::Until;
+    let event = match until {
+        Until::Commit => "its HEAD moves",
+        Until::Reply => "one of its agents messages you",
+        Until::Finished => "a plan finishes there",
+    };
+    format!(
+        "until {event}, which wakes you with a message (a reply is its own); you are also told, \
+         once each, of an agent of its past its deadline or unreachable, its monitor not \
+         running, or a block it raises, and that it ended if it can no longer be watched"
+    )
+}
+
+/// How a published attendance whose check-in is owed says so.
+pub(crate) const CHECK_IN_DUE: &str = "check-in due";
+
 /// One entry as status and the TUI show it, with why it covers nothing
 /// when it does not.
 fn attended(entry: &Entry, qualifies: &Qualifies) -> super::agent_state::Attended {
@@ -1410,10 +1506,10 @@ fn attended(entry: &Entry, qualifies: &Qualifies) -> super::agent_state::Attende
         pid: shell.map(|p| p.pid),
         token: shell.and_then(|p| serde_json::from_str(&p.token).ok()),
         at: rfc3339(entry.window.since),
-        declared: matches!(entry.work, Attending::Declared { .. }),
+        declared: !matches!(entry.work, Attending::Run(_)),
         check_in: match &entry.window.check_in {
             CheckIn::Armed => None,
-            CheckIn::Due => Some("check-in due".into()),
+            CheckIn::Due => Some(CHECK_IN_DUE.into()),
             CheckIn::Fired => Some("checked in".into()),
         },
         unqualified: match qualifies {

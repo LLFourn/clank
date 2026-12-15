@@ -18,6 +18,7 @@ pub(crate) mod agy_launch;
 pub(crate) mod agy_setup;
 pub mod as_cmd;
 pub mod attend;
+pub(crate) mod attend_child;
 pub mod auto;
 pub mod block;
 mod claude_trust;
@@ -2021,9 +2022,29 @@ pub struct RunArgs {
 pub struct AttendArgs {
     /// The work you are waiting on, by its name. Shell work is run with
     /// `clank run`; its `--desc` here renews that run's expectation. With
-    /// `--clear`, the one entry to clear.
+    /// `--clear`, the one entry to clear. With `--child`, defaults to the
+    /// child's path.
     #[arg(value_name = "NAME")]
     pub selector: Option<String>,
+    /// Attend another clank repository: a child team you wait on. Your
+    /// wait wakes with a message when `--until` happens there, and once
+    /// for each stall its agents' status shows (past a deadline,
+    /// unreachable, no monitor, a block for a person). Only what happens
+    /// after this command counts. `--repo` stays the repository whose
+    /// agent attends.
+    #[arg(long, value_name = "DIR")]
+    pub child: Option<PathBuf>,
+    /// With `--child`, what ends the attendance: `commit` (its HEAD moves:
+    /// the first progress of any kind), `reply` (one of its agents
+    /// messages you) or `finished` (a plan finishes there).
+    #[arg(
+        long,
+        value_enum,
+        value_name = "EVENT",
+        default_value = "commit",
+        requires = "child"
+    )]
+    pub until: AttendUntil,
     /// TWO WORDS for what you are waiting on — `--desc "test run"`. What
     /// `clank tui` shows; the name otherwise.
     #[arg(long, value_name = "TEXT")]
@@ -2044,6 +2065,24 @@ pub struct AttendArgs {
     pub author: Option<String>,
     #[arg(long, value_name = "PATH")]
     pub repo: Option<PathBuf>,
+}
+
+/// What ends an attendance on a child repository.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum AttendUntil {
+    Commit,
+    Reply,
+    Finished,
+}
+
+impl From<AttendUntil> for clank_core::turn_policy::Until {
+    fn from(until: AttendUntil) -> Self {
+        match until {
+            AttendUntil::Commit => Self::Commit,
+            AttendUntil::Reply => Self::Reply,
+            AttendUntil::Finished => Self::Finished,
+        }
+    }
 }
 
 #[derive(Args, Debug)]

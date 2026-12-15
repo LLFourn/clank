@@ -63,7 +63,10 @@ use crate::cli::watch_store::Producer;
 // presentation's items carry their identities and its check-ins come as
 // lines, and its wait answers with the portion it printed, so a wake cut to
 // its harness's limit spends only what reached the agent.
-pub(crate) const PROTO: u32 = 30;
+// 31 takes `attend_child`, an attendance on another repository that the
+// monitor watches; a 30 monitor cannot decode it, and a 30 client never
+// sends it.
+pub(crate) const PROTO: u32 = 31;
 
 /// What a monitor can do, not just what its frames look like.
 ///
@@ -207,6 +210,18 @@ pub(crate) enum Control {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         desc: Option<String>,
         expect_ms: u64,
+    },
+    /// A `clank attend --child`: another repository, standing until its
+    /// `target` end happens there, it can no longer be watched, or
+    /// `author` clears it.
+    AttendChild {
+        author: String,
+        session: clank_core::SessionId,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desc: Option<String>,
+        expect_ms: u64,
+        target: clank_core::turn_policy::ChildTarget,
     },
     /// Withdraw `which` of `author`'s attendances, and the check-ins they
     /// owe.

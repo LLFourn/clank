@@ -16,6 +16,7 @@ pub(crate) mod outage;
 pub mod upgrade;
 pub(crate) mod watchdog;
 
+mod children;
 mod clients;
 mod connect;
 mod control;
@@ -193,6 +194,7 @@ async fn start(args: crate::cli::MonitorStartArgs) -> anyhow::Result<()> {
             _ = crate::cli::timer_source::deadline(fold_retry) => Wake::Changed(true),
             _ = crate::cli::timer_source::deadline(settles) => Wake::Settled,
             _ = crate::cli::timer_source::deadline(quiesced) => Wake::Settled,
+            Some(heard) = custody.children_saw.recv() => Wake::Child(heard),
             Some(ended) = custody.runs_ended.recv() => match ended {
                 Ok(author) => Wake::RunEnded(author),
                 Err(why) => anyhow::bail!("a process watch failed: {why}"),
@@ -274,6 +276,15 @@ async fn start(args: crate::cli::MonitorStartArgs) -> anyhow::Result<()> {
                     );
                 }
             }
+            Wake::Child(heard) => child_heard(
+                &repo,
+                heard,
+                owner,
+                folding.state(),
+                &mut clients,
+                &mut sources,
+                &mut custody,
+            ),
             Wake::UserCommands | Wake::UserCommandsDue => {}
             Wake::UserCommandDone(done) => user_commands.finished(done),
             Wake::UserCommandAsk(ask) => {
@@ -477,6 +488,7 @@ async fn start(args: crate::cli::MonitorStartArgs) -> anyhow::Result<()> {
         if owner {
             custody.reach(&repo, &clients, &mut owned);
         }
+        custody.track_children(owner);
         if let Some(changed) = uc_round
             && owner
         {
@@ -582,6 +594,28 @@ fn retire_gone_runs(
     }
     custody.project(author, &g);
     serve_parks(repo, state, author, clients, sources, custody);
+}
+
+/// Act on what a child's watch reported ([`Custody::child_heard`]). An
+/// attendance it ended no longer quiets what the agent already received, so
+/// the agent's parks are served again; what it was told reaches them by the
+/// fold its write causes.
+fn child_heard(
+    repo: &std::path::Path,
+    heard: children::ChildNews,
+    owner: bool,
+    state: Option<&crate::repo_state::RepoState>,
+    clients: &mut Clients,
+    sources: &mut Sources,
+    custody: &mut Custody,
+) {
+    let author = heard.key().author.clone();
+    let g = sources.gather(repo, state, &author, &mut Reading::afresh());
+    if !custody.child_heard(repo, heard, owner, &g) {
+        return;
+    }
+    custody.project(&author, &g);
+    serve_parks(repo, state, &author, clients, sources, custody);
 }
 
 /// Serve `author`'s parks again, its held reports and its automatic wait,
@@ -806,6 +840,8 @@ enum Wake {
     Released,
     /// A registered run's process exited.
     RunEnded(AgentLabel),
+    /// An attended child's watch reported a look, or a write it led to.
+    Child(children::ChildNews),
     /// A deadline that only asks the loop to look again: the waiters'
     /// settling, a quiescing build's end, a client gone.
     Settled,

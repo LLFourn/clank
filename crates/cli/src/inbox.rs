@@ -22,7 +22,8 @@ pub fn sender_words(from: Option<&str>, repo: Option<&str>) -> String {
     match (from, repo) {
         (Some(from), Some(repo)) => format!("from {from} ({repo})"),
         (Some(from), None) => format!("from {from}"),
-        (None, _) => "from a person".to_string(),
+        (None, Some(repo)) => format!("from clank, about {repo}"),
+        (None, None) => "from a person".to_string(),
     }
 }
 
@@ -144,7 +145,7 @@ pub fn deliver_with_options(
         repo,
         to,
         &mint_id(),
-        from,
+        from.map(|s| (Some(s.label.as_str()), s.repo.as_path())),
         sent,
         body,
         interrupt,
@@ -152,12 +153,68 @@ pub fn deliver_with_options(
     )
 }
 
+/// Log clank's own words to `to` about the repository `about`, which no
+/// agent sent and nobody answers: what `to` is told of a child it attends.
+/// `authorized` is asked once, when every lock the append needs is held:
+/// when it says no, nothing is logged and this is `Ok(false)`.
+pub(crate) fn deliver_about_while(
+    repo: &Path,
+    to: &AgentLabel,
+    about: &Path,
+    sent: &str,
+    bodies: &[String],
+    authorized: impl FnOnce() -> bool,
+) -> anyhow::Result<bool> {
+    let _writer = message_writer_lock(repo, to)?;
+    let log = message_log(repo, to)?;
+    let permit = log
+        .permit_for_writes()
+        .context("this build may no longer write")?;
+    let mut log = match &permit {
+        Some(permit) => log.under(permit),
+        None => log,
+    };
+    let sidecar = log
+        .sidecar(false, crate::cli::github::log::Locking::Wait)?
+        .ok_or_else(|| anyhow::anyhow!("a blocking sidecar take returned untaken"))?;
+    // Asked only once the writer lock, the write permit and the log's
+    // sidecar are all held, and every step after it uses those, so nothing
+    // between this answer and the bytes landing waits on anyone: a
+    // revocation before it abandons the write, and one after it lands on
+    // an append already under way.
+    if !authorized() {
+        return Ok(false);
+    }
+    for body in bodies {
+        append_message(
+            &mut log,
+            Some(&sidecar),
+            to,
+            &mint_id(),
+            Some((None, about)),
+            sent,
+            body,
+            false,
+            None,
+        )?;
+    }
+    drop(sidecar);
+    compact(&mut log, to);
+    Ok(true)
+}
+
+/// The writer lock on `to`'s messages, held: what a write waits behind.
+#[cfg(test)]
+pub(crate) fn hold_writer(repo: &Path, to: &AgentLabel) -> std::fs::File {
+    message_writer_lock(repo, to).unwrap()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn log_message(
     repo: &Path,
     to: &AgentLabel,
     handle: &str,
-    from: Option<&Sender>,
+    from: Option<(Option<&str>, &Path)>,
     sent: &str,
     body: &str,
     interrupt: bool,
@@ -168,27 +225,79 @@ fn log_message(
     // make them one.
     let _writer = message_writer_lock(repo, to)?;
     let mut log = message_log(repo, to)?;
-    log.load();
+    append_message(
+        &mut log,
+        None,
+        to,
+        handle,
+        from,
+        sent,
+        body,
+        interrupt,
+        reply_route,
+    )?;
+    compact(&mut log, to);
+    Ok(handle.to_string())
+}
+
+/// Append one message to `log`, `to`'s, under its writer lock: under
+/// `held`, its sidecar, or a sidecar each step takes.
+#[allow(clippy::too_many_arguments)]
+fn append_message(
+    log: &mut EventLog,
+    held: Option<&crate::cli::github::log::Sidecar>,
+    to: &AgentLabel,
+    handle: &str,
+    from: Option<(Option<&str>, &Path)>,
+    sent: &str,
+    body: &str,
+    interrupt: bool,
+    reply_route: Option<&clank_core::wait::MessageReplyRoute>,
+) -> anyhow::Result<()> {
     let item = WaitItem::Message {
         presentation: None,
         handle: handle.to_string(),
-        from: from.map(|s| s.label.clone()),
-        repo: from.map(|s| s.repo.display().to_string()),
+        from: from.and_then(|(label, _)| label.map(str::to_string)),
+        repo: from.map(|(_, repo)| repo.display().to_string()),
         subject: first_line(body).to_string(),
         body: body.to_string(),
         requires_reply: reply_route.is_some(),
         reply_route: reply_route.cloned(),
         selector: None,
     };
-    log.append_interruptible_inbox(
-        Transport::Message,
-        None,
-        Some(&action_key(to, handle)),
-        parse_rfc3339_secs(sent),
-        &item,
-        interrupt.into(),
-    )
+    let key = action_key(to, handle);
+    let at = parse_rfc3339_secs(sent);
+    match held {
+        Some(held) => {
+            log.load_held(held);
+            log.append_interruptible_inbox_held(
+                held,
+                Transport::Message,
+                None,
+                Some(&key),
+                at,
+                &item,
+                interrupt.into(),
+            )
+        }
+        None => {
+            log.load();
+            log.append_interruptible_inbox(
+                Transport::Message,
+                None,
+                Some(&key),
+                at,
+                &item,
+                interrupt.into(),
+            )
+        }
+    }
     .with_context(|| format!("logging a message for `{}`", to.as_str()))?;
+    Ok(())
+}
+
+/// Compact `log`, `to`'s, under its writer lock.
+fn compact(log: &mut EventLog, to: &AgentLabel) {
     // Compaction runs HERE, on the write path and under the same
     // writer lock, because a message log has no coordinator to run it
     // for it. Every other producer compacts through the loop that owns
@@ -205,7 +314,6 @@ fn log_message(
             to.as_str()
         );
     }
-    Ok(handle.to_string())
 }
 
 /// Seconds since the epoch for an RFC3339 stamp, or `None` when it
@@ -295,6 +403,62 @@ mod tests {
 
     fn grok() -> AgentLabel {
         AgentLabel::parse("grok").unwrap()
+    }
+
+    /// Once its authority says yes, an authorized write waits on nobody:
+    /// every lock it appends under was taken before the answer. Here the
+    /// log's sidecar is held by another from the moment of the answer, and
+    /// the write lands all the same, never having gone to sleep on it.
+    #[test]
+    fn an_authorized_write_waits_on_nobody_after_its_answer() {
+        let repo = tempfile::tempdir().unwrap();
+        let events = crate::agent_store::agents_root(repo.path()).join("grok/events");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = repo.path().to_path_buf();
+        let writer = std::thread::spawn(move || {
+            deliver_about_while(
+                &path,
+                &grok(),
+                Path::new("/w/child"),
+                SENT,
+                &["one".into(), "two".into()],
+                || {
+                    tx.send(crate::cli::github::log::tests::hold(&[(
+                        &events,
+                        MESSAGES_SOURCE,
+                    )]))
+                    .unwrap();
+                    true
+                },
+            )
+        });
+        let held = rx.recv().unwrap();
+        let sidecar = held.paths()[0].clone();
+        while !writer.is_finished() && crate::cli::github::log::tests::blocked(&sidecar) == 0 {
+            std::thread::yield_now();
+        }
+        let slept = crate::cli::github::log::tests::blocked(&sidecar);
+        held.release();
+        assert!(writer.join().unwrap().unwrap(), "written");
+        assert_eq!(slept, 0, "the append took no lock after its answer");
+        assert_eq!(pending(repo.path(), &grok()).len(), 2);
+    }
+
+    /// An authority that says no logs nothing.
+    #[test]
+    fn a_refused_write_logs_nothing() {
+        let repo = tempfile::tempdir().unwrap();
+        let written = deliver_about_while(
+            repo.path(),
+            &grok(),
+            Path::new("/w/child"),
+            SENT,
+            &["one".into()],
+            || false,
+        )
+        .unwrap();
+        assert!(!written);
+        assert!(pending(repo.path(), &grok()).is_empty());
     }
 
     #[test]

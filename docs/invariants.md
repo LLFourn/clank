@@ -227,6 +227,11 @@ whether its assertions protect the invariant. Reviewers check that.
   nothing sent, with
   one report deadline its first failure sets, shown in status as waiting
   for you.
+  An attended child repository (`clank attend --child`) is looked at
+  when the parent's monitor hears one of its watched files change, and
+  at the declaration: a child monitor that dies with nothing else
+  changing is noticed at the next change, the attendance's `--expect`
+  check-in being the bound.
   A held event-log sidecar or ingest lease wakes the monitor on its release,
   and a remote's browser streams wake on a sessions-store write or their
   expiry. A client with no monitor (a parked wait, a turn child, the TUI's

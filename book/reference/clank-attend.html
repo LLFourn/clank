@@ -26,11 +26,26 @@
 <dl class="terms">
   <dt id="arg-selector"><code>[NAME]</code></dt>
   <dd>
-<p>The work you are waiting on, by its name. Shell work is run with <code>clank run</code>; its <code>--desc</code> here renews that run&#39;s expectation. With <code>--clear</code>, the one entry to clear</p>
+<p>The work you are waiting on, by its name. Shell work is run with <code>clank run</code>; its <code>--desc</code> here renews that run&#39;s expectation. With <code>--clear</code>, the one entry to clear. With <code>--child</code>, defaults to the child&#39;s path</p>
   </dd>
 </dl>
 <h2 id="options">Options</h2>
 <dl class="terms">
+  <dt id="option-child"><code>--child &lt;DIR&gt;</code></dt>
+  <dd>
+<p>Attend another clank repository: a child team you wait on. Your wait wakes with a message when <code>--until</code> happens there, and once for each stall its agents&#39; status shows (past a deadline, unreachable, no monitor, a block for a person). Only what happens after this command counts. <code>--repo</code> stays the repository whose agent attends</p>
+  </dd>
+  <dt id="option-until"><code>--until &lt;EVENT&gt;</code></dt>
+  <dd>
+<p>With <code>--child</code>, what ends the attendance: <code>commit</code> (its HEAD moves: the first progress of any kind), <code>reply</code> (one of its agents messages you) or <code>finished</code> (a plan finishes there)</p>
+<p>Default: <code>commit</code>.</p>
+<p>Possible values:</p>
+<ul>
+<li><code>commit</code></li>
+<li><code>reply</code></li>
+<li><code>finished</code></li>
+</ul>
+  </dd>
   <dt id="option-desc"><code>--desc &lt;TEXT&gt;</code></dt>
   <dd>
 <p>TWO WORDS for what you are waiting on — <code>--desc &quot;test run&quot;</code>. What <code>clank tui</code> shows; the name otherwise</p>

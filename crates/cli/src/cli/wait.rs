@@ -957,7 +957,7 @@ async fn items_with_context(
 }
 
 /// What a wait says when its repo watcher's channel closes.
-fn watcher_stopped(watcher: &crate::repo_watch::RepoStateWatcher) -> String {
+pub(crate) fn watcher_stopped(watcher: &crate::repo_watch::RepoStateWatcher) -> String {
     match watcher.fault() {
         Some(why) => format!("the repo watcher failed: {why}"),
         None => "the repo watcher stopped".to_string(),
@@ -1057,7 +1057,7 @@ async fn run_observer(
 /// The observer's delta anchor: repo facts at startup that `--for`
 /// events are measured against. An observer must fire for a plan that
 /// is introduced AND finalized after it starts.
-struct ObserverBaseline {
+pub(crate) struct ObserverBaseline {
     head: Option<CommitSha>,
     /// Every (plan, finalize sha) pair already in history.
     finalized: std::collections::BTreeSet<(PlanKey, CommitSha)>,
@@ -1066,6 +1066,32 @@ struct ObserverBaseline {
 }
 
 impl ObserverBaseline {
+    /// An attended child's mark, which is this baseline taken when the
+    /// attendance was declared. It knows no blocks: a child's blocks are
+    /// its stalls, told apart from its end.
+    pub(crate) fn of_mark(mark: &clank_core::turn_policy::ChildMark) -> Self {
+        Self {
+            head: mark.head.clone(),
+            finalized: mark.finished.iter().cloned().collect(),
+            unanswered_blocks: Default::default(),
+        }
+    }
+
+    /// The mark an attendance on a child declared now takes: its HEAD and
+    /// finished plans as `state`, the child's fold, has them.
+    pub(crate) fn mark(state: &crate::repo_state::RepoState) -> clank_core::turn_policy::ChildMark {
+        clank_core::turn_policy::ChildMark {
+            head: state.head.clone(),
+            finished: state
+                .fold
+                .finished_plans
+                .iter()
+                .map(|fp| (fp.plan.clone(), fp.finalized_at.clone()))
+                .collect(),
+            replies: Vec::new(),
+        }
+    }
+
     fn capture(repo: &Path, state: &crate::repo_state::RepoState) -> Self {
         let finalized = state
             .fold
@@ -1088,7 +1114,7 @@ impl ObserverBaseline {
 
 /// Project one refold round against the baseline: the observer items
 /// that have occurred since. Empty = keep blocking.
-fn observe_events(
+pub(crate) fn observe_events(
     baseline: &ObserverBaseline,
     repo: &Path,
     state: &crate::repo_state::RepoState,

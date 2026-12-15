@@ -7,6 +7,21 @@ All notable changes to clank are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `clank attend --child <dir> [--until commit|reply|finished]` attends
+  another clank repository, so an agent orchestrating child teams waits
+  on all of them with its one wait instead of a background
+  `clank wait --for` per child and timers polling their status. The
+  parent's monitor watches each child and tells the agent, as a message in
+  its own inbox, when the child commits (the default) or finishes a plan
+  after the declaration, which ends the attendance; a reply from one of
+  the child's agents ends a `reply` attendance by itself. Each stall the
+  child shows (an agent past its deadline or unreachable, its monitor not
+  running, a block waiting for a person) is told once while the
+  attendance stands. A monitor and its clients must be upgraded together
+  (wire protocol 31).
+
 ### Fixed
 
 - An agy or Grok agent attending work (`clank attend`, `clank run`) while
