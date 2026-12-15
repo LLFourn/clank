@@ -39,6 +39,10 @@ use crate::shell_quote::shell_quote;
 #[path = "agent_clone_tests.rs"]
 mod clone_tests;
 
+#[cfg(test)]
+#[path = "agent_pin_tests.rs"]
+mod pin_tests;
+
 pub async fn run(args: AgentArgs) -> anyhow::Result<()> {
     match args.command {
         AgentCmd::List(a) => list(a),
@@ -67,6 +71,7 @@ struct AgentRow {
     /// next start runs this one fresh.
     #[serde(skip_serializing_if = "Option::is_none")]
     configured_tool: Option<String>,
+    model: super::agent_model::ModelView,
 }
 
 impl AgentRow {
@@ -96,7 +101,13 @@ impl AgentRow {
             session_id,
             configured_tool: superseded_session(declared_tool, session)
                 .map(|_| declared_tool.as_str().to_string()),
+            model: Default::default(),
         }
+    }
+
+    fn with_model(mut self, model: super::agent_model::ModelView) -> Self {
+        self.model = model;
+        self
     }
 }
 
@@ -114,6 +125,20 @@ impl AgentRow {
 
 fn list(args: AgentListArgs) -> anyhow::Result<()> {
     let repo = resolve_repo(args.repo.as_deref())?;
+    let rows = list_rows(&repo, &crate::agent_env::Process)?;
+    if args.json {
+        let s = serde_json::to_string_pretty(&rows)?;
+        println!("{s}");
+    } else {
+        print_human(&rows);
+    }
+    Ok(())
+}
+
+/// The roster's rows, master first, each session's record found as
+/// `caller` launching it would find it.
+fn list_rows(repo: &Path, caller: &dyn crate::agent_env::Ambient) -> anyhow::Result<Vec<AgentRow>> {
+    let repo = repo.to_path_buf();
     // Registration is the resolved roster set; skeleton supplies
     // session state only.
     let Some(set) = crate::agent_store::try_resolve_via_team(&repo)? else {
@@ -123,34 +148,37 @@ fn list(args: AgentListArgs) -> anyhow::Result<()> {
         );
     };
     let mut rows: Vec<AgentRow> = Vec::new();
+    let model = |desc: &AgentDescription, bound: Option<&Session>| {
+        super::agent_model::ModelView::of(&repo, desc, bound, caller)
+    };
     // Master first.
     {
         let bound = crate::agent_store::binding(&repo, &set.master)?;
-        rows.push(AgentRow::from_join(
-            &set.master,
-            "master",
-            "—",
-            set.master_desc.tool,
-            bound.as_ref(),
-        ));
+        rows.push(
+            AgentRow::from_join(
+                &set.master,
+                "master",
+                "—",
+                set.master_desc.tool,
+                bound.as_ref(),
+            )
+            .with_model(model(&set.master_desc, bound.as_ref())),
+        );
     }
     for r in &set.members {
         let bound = crate::agent_store::binding(&repo, &r.label)?;
-        rows.push(AgentRow::from_join(
-            &r.label,
-            r.role.resolved().as_str(),
-            role_word(r.role),
-            r.desc.tool,
-            bound.as_ref(),
-        ));
+        rows.push(
+            AgentRow::from_join(
+                &r.label,
+                r.role.resolved().as_str(),
+                role_word(r.role),
+                r.desc.tool,
+                bound.as_ref(),
+            )
+            .with_model(model(&r.desc, bound.as_ref())),
+        );
     }
-    if args.json {
-        let s = serde_json::to_string_pretty(&rows)?;
-        println!("{s}");
-    } else {
-        print_human(&rows);
-    }
-    Ok(())
+    Ok(rows)
 }
 
 fn print_human(rows: &[AgentRow]) {
@@ -164,11 +192,25 @@ fn print_human(rows: &[AgentRow]) {
     let w_bound = 5; // "BOUND"
     let tools: Vec<String> = rows.iter().map(AgentRow::tool_shown).collect();
     let w_tool = tools.iter().map(String::len).max().unwrap_or(4).max(4);
+    let models: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            Some(r.model.brief())
+                .filter(|b| !b.is_empty())
+                .unwrap_or("—".into())
+        })
+        .collect();
+    let w_model = models
+        .iter()
+        .map(|m| m.chars().count())
+        .max()
+        .unwrap_or(5)
+        .max(5);
     println!(
-        "{:<w_label$}  {:<w_role$}  {:<w_bound$}  {:<w_tool$}  SESSION",
-        "LABEL", "ROLE", "BOUND", "TOOL"
+        "{:<w_label$}  {:<w_role$}  {:<w_bound$}  {:<w_tool$}  {:<w_model$}  SESSION",
+        "LABEL", "ROLE", "BOUND", "TOOL", "MODEL"
     );
-    for (r, tool) in rows.iter().zip(&tools) {
+    for ((r, tool), model) in rows.iter().zip(&tools).zip(&models) {
         let bound = if r.bound { "yes" } else { "NO" };
         let session = r.session_id.as_deref().unwrap_or("—");
         // Shorten session ID for the human view; JSON keeps the full id.
@@ -178,9 +220,10 @@ fn print_human(rows: &[AgentRow]) {
         } else {
             format!("{session_short}…")
         };
+        let pad = w_model.saturating_sub(model.chars().count());
         println!(
-            "{:<w_label$}  {:<w_role$}  {:<w_bound$}  {:<w_tool$}  {session_display}",
-            r.label, r.role, bound, tool
+            "{:<w_label$}  {:<w_role$}  {:<w_bound$}  {:<w_tool$}  {model}{:pad$}  {session_display}",
+            r.label, r.role, bound, tool, ""
         );
     }
 }
@@ -326,6 +369,10 @@ async fn start_with(
             registered_labels(&set).join(", ")
         )
     })?;
+    // Every launch below runs `desc.tool`: a bound session or fork intent
+    // of another tool is set aside.
+    launchable(desc.tool, desc.launch.as_ref())
+        .with_context(|| format!("`{label}` cannot be started as configured"))?;
 
     let cfg = load_agent_config(&repo, &label)?;
     let (bound, resume_pending) = crate::agent_store::resume_pending(&repo, &label)?;
@@ -609,6 +656,7 @@ async fn start_with(
             command: Some(composed.program.clone()),
             args: composed.args.clone(),
             env: composed.env_overrides.clone(),
+            ..LaunchConfig::default()
         };
         let profile =
             super::setup::ClaudeProfile::of(&repo, Some(&launch), &crate::agent_env::Process)?;
@@ -1053,6 +1101,7 @@ fn compose_bootstrap_launch(
     if desc.tool == Tool::Grok {
         args.extend(["--cwd".to_string(), repo.to_string_lossy().into_owned()]);
     }
+    push_pin(desc.tool, desc.launch.as_ref(), &mut args);
     push_grok_trust(desc.tool, &mut args);
     push_agy_trust(desc.tool, &mut args, repo);
     let name = session_display_name(repo, label);
@@ -1150,6 +1199,7 @@ fn compose_fork_launch(
         // the fork's orientation prompt instead of the bare bind hint.
         (None, _) => {}
     }
+    push_pin(spec.tool, desc.launch.as_ref(), &mut args);
     push_grok_trust(spec.tool, &mut args);
     push_agy_trust(spec.tool, &mut args, worktree);
     // Named for the FORK's worktree, not the source's. A forked
@@ -1207,6 +1257,7 @@ fn compose_prepared_grok(
         "--cwd".into(),
         repo.to_string_lossy().into_owned(),
     ]);
+    push_pin(Tool::Grok, desc.launch.as_ref(), &mut args);
     push_grok_trust(Tool::Grok, &mut args);
     let name = session_display_name(repo, label);
     push_prompt(
@@ -1583,6 +1634,7 @@ fn compose_launch(
 
     let mut args = launch_args(tool, launch);
     args.extend(session_restore);
+    push_pin(tool, launch, &mut args);
     push_grok_trust(tool, &mut args);
     push_agy_trust(tool, &mut args, repo);
     let name = session_display_name(repo, label);
@@ -1749,7 +1801,13 @@ fn add_with_home(args: AgentAddArgs, home: Option<&Path>) -> anyhow::Result<()> 
             add_repo_roster_agent(&repo, &label, desc, role)?;
         }
         // By-name: copy the description from the user-scope library.
-        None => add_repo_roster_agent_by_name(&repo, home, &label, role)?,
+        None => add_by_name(
+            &repo,
+            home,
+            &label,
+            role,
+            (args.model.clone(), args.effort.clone()),
+        )?,
     }
     // No zellij projection here: the status TUI owns roster→pane
     // convergence (tui-zellij-pane-reconcile), so this command — like
@@ -2142,6 +2200,7 @@ pub fn declare_global_agent(
     label: &AgentLabel,
     desc: AgentDescription,
 ) -> anyhow::Result<()> {
+    launchable(desc.tool, desc.launch.as_ref())?;
     crate::cli::team::mutate_user_config(home, |file| {
         if file.agents.contains_key(label) {
             anyhow::bail!(
@@ -2283,6 +2342,7 @@ fn insert_roster_entry<S>(
                 );
             }
             let desc = describe(repo_cfg)?;
+            launchable(desc.tool, desc.launch.as_ref())?;
             let setup = setup(
                 repo,
                 Pending {
@@ -2347,11 +2407,32 @@ pub fn add_repo_roster_agent_by_name(
     label: &AgentLabel,
     role: impl Into<NewRole>,
 ) -> anyhow::Result<()> {
+    add_by_name(repo, home, label, role.into(), (None, None))
+}
+
+/// [`add_repo_roster_agent_by_name`], with `pin`'s model and effort set
+/// over the library's own where given.
+fn add_by_name(
+    repo: &Path,
+    home: Option<&Path>,
+    label: &AgentLabel,
+    role: NewRole,
+    pin: (Option<String>, Option<String>),
+) -> anyhow::Result<()> {
     insert_roster_agent(
         repo,
         label,
-        role.into(),
-        || library_description(home, label),
+        role,
+        || {
+            let mut desc = library_description(home, label)?;
+            if let (None, None) = pin {
+                return Ok(desc);
+            }
+            let launch = desc.launch.get_or_insert_default();
+            launch.model = pin.0.or(launch.model.take());
+            launch.effort = pin.1.or(launch.effort.take());
+            Ok(desc)
+        },
         crate::cli::init::support_before_first_config,
         " (copied from the library)",
     )?;
@@ -2922,11 +3003,15 @@ fn library_entry(
         args.cmd.clone(),
         args.tool_args.clone(),
         parse_env_overrides(&args.env)?,
+        args.model.clone(),
+        args.effort.clone(),
     );
+    let tool = args.tool.into();
+    launchable(tool, launch.as_ref())?;
     Ok((
         label,
         AgentDescription {
-            tool: args.tool.into(),
+            tool,
             launch,
             initial_prompt: args.initial_prompt.clone(),
         },
@@ -2967,6 +3052,7 @@ pub fn print_library(home: &Path, json: bool) -> anyhow::Result<()> {
                     .unwrap_or_else(|| tool.to_string()),
             );
             words.extend(l.args.iter().map(|a| shell_quote(a)));
+            words.extend(pin_words(l));
             words.join(" ")
         });
         match line {
@@ -2977,20 +3063,97 @@ pub fn print_library(home: &Path, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A launch's pins as `--model`/`--effort` words, for a listing.
+fn pin_words(launch: &LaunchConfig) -> Vec<String> {
+    [("--model", &launch.model), ("--effort", &launch.effort)]
+        .into_iter()
+        .filter_map(|(flag, value)| Some(format!("{flag} {}", shell_quote(value.as_ref()?))))
+        .collect()
+}
+
 fn launch_from_add(args: &AgentAddArgs) -> anyhow::Result<Option<LaunchConfig>> {
     Ok(build_launch(
         args.cmd.clone(),
         args.tool_args.clone(),
         parse_env_overrides(&args.env)?,
+        args.model.clone(),
+        args.effort.clone(),
     ))
+}
+
+/// Refuse a launch whose pin `tool` cannot be started with: a part the
+/// tool takes no setting for, a value it does not list, or one its raw
+/// arguments already choose. Every writer of a launch and every start
+/// asks, so a refusal comes before anything is written or run.
+pub(crate) fn launchable(tool: Tool, launch: Option<&LaunchConfig>) -> anyhow::Result<()> {
+    pin_args(tool, launch)
+        .map(|_| ())
+        .map_err(|refusal| anyhow::anyhow!("{refusal}"))
+}
+
+fn pin_args(
+    tool: Tool,
+    launch: Option<&LaunchConfig>,
+) -> Result<Vec<String>, clank_core::harness::models::Refusal> {
+    launch.map_or(Ok(Vec::new()), |l| {
+        clank_core::harness::of(tool).pin_args(l.pin(), &l.args)
+    })
+}
+
+/// The pin's arguments, where the launch's composer puts them: after any
+/// session subcommand, whose own flags codex's `resume` and `fork` take.
+/// [`start_with`] refused an unlaunchable pin before any composer runs.
+fn push_pin(tool: Tool, launch: Option<&LaunchConfig>, args: &mut Vec<String>) {
+    args.extend(pin_args(tool, launch).unwrap_or_default());
 }
 
 /// What `clank agent config` was asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LaunchRequest {
     Show,
-    /// The agent's whole new launch; `None` is the bare tool.
-    Set(Option<LaunchConfig>),
+    Change(LaunchChange),
+}
+
+/// A change to an agent's launch. The profile, when given, is the whole
+/// of its command, arguments and environment: nothing of the old one is
+/// kept. Each pin is its own setting, kept unless set or cleared.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct LaunchChange {
+    /// Everything goes, pins included: the bare tool.
+    clear: bool,
+    profile: Option<Profile>,
+    /// `Some(None)` clears the pin.
+    model: Option<Option<String>>,
+    effort: Option<Option<String>>,
+}
+
+/// A launch's command, arguments and environment, which are set together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Profile {
+    command: Option<String>,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+}
+
+impl LaunchChange {
+    fn apply(&self, old: Option<LaunchConfig>) -> Option<LaunchConfig> {
+        if self.clear {
+            return None;
+        }
+        let mut new = old.unwrap_or_default();
+        if let Some(Profile { command, args, env }) = self.profile.clone() {
+            new.command = command;
+            new.args = args;
+            new.env = env;
+        }
+        if let Some(model) = &self.model {
+            new.model = model.clone();
+        }
+        if let Some(effort) = &self.effort {
+            new.effort = effort.clone();
+        }
+        (!new.is_empty()).then_some(new)
+    }
 }
 
 /// `clank agent config <name> [...]`: show the profile and the composed
@@ -3003,8 +3166,8 @@ async fn launch_with(args: AgentConfigArgs, find_holder: FindHolder) -> anyhow::
     let label = AgentLabel::parse(&args.name)
         .map_err(|e| anyhow::anyhow!("invalid agent label `{}`: {e}", args.name))?;
     let repo = resolve_repo(args.repo.as_deref())?;
-    if let LaunchRequest::Set(new) = launch_request(&args)? {
-        set_repo_launch(&repo, &label, new)?;
+    if let LaunchRequest::Change(change) = launch_request(&args)? {
+        set_repo_launch(&repo, &label, &change)?;
         eprintln!(
             "`{}`'s launch is changed; it applies from its next start",
             label.as_str()
@@ -3035,17 +3198,30 @@ async fn launch_with(args: AgentConfigArgs, find_holder: FindHolder) -> anyhow::
 /// The change `agent config` was asked for, or `None` to only show.
 /// What was written is the whole launch: nothing is kept from before.
 fn launch_request(args: &AgentConfigArgs) -> anyhow::Result<LaunchRequest> {
-    if args.clear {
-        return Ok(LaunchRequest::Set(None));
-    }
-    if args.cmd.is_none() && args.env.is_empty() && args.tool_args.is_empty() {
-        return Ok(LaunchRequest::Show);
-    }
-    Ok(LaunchRequest::Set(build_launch(
-        args.cmd.clone(),
-        args.tool_args.clone(),
-        parse_env_overrides(&args.env)?,
-    )))
+    let pin = |value: &Option<String>, clear: bool| match (value, clear) {
+        (Some(v), _) => Some(Some(v.clone())),
+        (None, true) => Some(None),
+        (None, false) => None,
+    };
+    let change = LaunchChange {
+        clear: args.clear,
+        profile: (args.cmd.is_some() || !args.env.is_empty() || !args.tool_args.is_empty())
+            .then(|| -> anyhow::Result<_> {
+                Ok(Profile {
+                    command: args.cmd.clone(),
+                    args: args.tool_args.clone(),
+                    env: parse_env_overrides(&args.env)?,
+                })
+            })
+            .transpose()?,
+        model: pin(&args.model, args.clear_model),
+        effort: pin(&args.effort, args.clear_effort),
+    };
+    Ok(if change == LaunchChange::default() {
+        LaunchRequest::Show
+    } else {
+        LaunchRequest::Change(change)
+    })
 }
 
 /// A launch profile as `agent config` shows it.
@@ -3069,17 +3245,18 @@ fn describe_launch(tool: Tool, launch: Option<&LaunchConfig>) -> String {
     for (key, value) in &launch.env {
         out.push_str(&format!("\nenv:  {key}={}", shell_quote(value)));
     }
+    for (what, value) in [("model", &launch.model), ("effort", &launch.effort)] {
+        if let Some(value) = value {
+            out.push_str(&format!("\n{what}: {value} (pinned)"));
+        }
+    }
     out
 }
 
-/// Set a roster agent's whole launch profile in place (`None`: the bare
-/// tool): one config write, leaving its role, session binding and every
-/// other agent as they are.
-pub fn set_repo_launch(
-    repo: &Path,
-    label: &AgentLabel,
-    launch: Option<LaunchConfig>,
-) -> anyhow::Result<()> {
+/// Change a roster agent's launch in place: one config write, leaving its
+/// role, session binding and every other agent as they are, and none at
+/// all when the result is not [`launchable`].
+fn set_repo_launch(repo: &Path, label: &AgentLabel, change: &LaunchChange) -> anyhow::Result<()> {
     edit_roster(repo, RosterTransitionPolicy::PreserveGate, |repo_cfg| {
         let Some(agent) = repo_cfg.agents.get_mut(label) else {
             anyhow::bail!(
@@ -3088,24 +3265,28 @@ pub fn set_repo_launch(
                 label = label.as_str()
             );
         };
+        let launch = change.apply(agent.launch.clone());
+        launchable(agent.tool, launch.as_ref())?;
         agent.launch = launch;
         Ok(())
     })
 }
 
 fn build_launch(
-    cmd: Option<String>,
+    command: Option<String>,
     args: Vec<String>,
     env: BTreeMap<String, String>,
+    model: Option<String>,
+    effort: Option<String>,
 ) -> Option<LaunchConfig> {
-    if cmd.is_none() && args.is_empty() && env.is_empty() {
-        return None;
-    }
-    Some(LaunchConfig {
-        command: cmd,
+    let launch = LaunchConfig {
+        command,
         args,
         env,
-    })
+        model,
+        effort,
+    };
+    (!launch.is_empty()).then_some(launch)
 }
 
 #[cfg(test)]
@@ -3366,6 +3547,7 @@ mod tests {
                 ("CLANK_X".to_string(), "1".to_string()),
                 (DISABLE_AGENT_VIEW.to_string(), "1".to_string()),
             ]),
+            ..Default::default()
         };
         let c = compose_attach_launch(Tool::Claude, &label("claude"), Some(&launch), "1f47fd71");
         assert_eq!(c.program, "/opt/bin/claude-wrapper");
@@ -4379,10 +4561,10 @@ mod tests {
     }
 
     fn set(repo: &Path, label: &AgentLabel, argv: &[&str]) {
-        let LaunchRequest::Set(new) = launch_request(&launch_args(argv)).unwrap() else {
+        let LaunchRequest::Change(change) = launch_request(&launch_args(argv)).unwrap() else {
             panic!("{argv:?} only shows");
         };
-        set_repo_launch(repo, label, new).unwrap();
+        set_repo_launch(repo, label, &change).unwrap();
     }
 
     #[test]
@@ -4974,6 +5156,7 @@ mod tests {
             command: None,
             args: AWKWARD.map(String::from).to_vec(),
             env: Default::default(),
+            ..Default::default()
         };
         let shown = describe_launch(Tool::Codex, Some(&launch));
         let line = shown.lines().find_map(|l| l.strip_prefix("args:")).unwrap();
@@ -5142,7 +5325,13 @@ mod tests {
         let label = AgentLabel::parse("web").unwrap();
         let desc = AgentDescription {
             tool: Tool::Codex,
-            launch: build_launch(None, vec!["--no-daemon".into()], Default::default()),
+            launch: build_launch(
+                None,
+                vec!["--no-daemon".into()],
+                Default::default(),
+                None,
+                None,
+            ),
             initial_prompt: None,
         };
         declare_global_agent(home.path(), &label, desc.clone()).unwrap();
@@ -5591,6 +5780,7 @@ mod tests {
                     command: None,
                     args: vec!["--model".into(), "moonshotai/kimi-k3".into()],
                     env: Default::default(),
+                    ..Default::default()
                 }),
             )
         }
@@ -5933,6 +6123,7 @@ mod tests {
                         PROFILE_CONFIG.to_string(),
                     ),
                 ]),
+                ..Default::default()
             }),
         )
     }
@@ -6042,6 +6233,7 @@ mod tests {
                         ),
                     ]
                     .into(),
+                    ..Default::default()
                 }),
                 initial_prompt: None,
             };
@@ -6199,6 +6391,7 @@ mod tests {
                 command: None,
                 args: vec![],
                 env,
+                ..Default::default()
             }),
         );
         let c =
@@ -6328,6 +6521,7 @@ mod tests {
                 command: None,
                 args: vec!["--skill".into(), "ruthless".into()],
                 env: Default::default(),
+                ..Default::default()
             }),
         );
         let composed = compose_bootstrap_launch(Path::new("/repo"), &label("phantom"), &desc)
@@ -6365,6 +6559,7 @@ mod tests {
                 command: Some("my-claude-wrapper".into()),
                 args: vec![],
                 env: Default::default(),
+                ..Default::default()
             }),
         );
         let composed = compose_bootstrap_launch(Path::new("/repo"), &label("phantom"), &desc)
@@ -6477,6 +6672,7 @@ mod tests {
             env: [("CLANK_AGENT".to_string(), "impostor".to_string())]
                 .into_iter()
                 .collect(),
+            ..Default::default()
         };
         let desc = desc_with(Tool::Claude, Some(launch.clone()));
         let boot = compose_bootstrap_launch(Path::new("/repo"), &label("real"), &desc).unwrap();
@@ -6859,6 +7055,7 @@ mod tests {
                     ("GROK_SESSION_ID".into(), "ancestor".into()),
                     ("CODEX_THREAD_ID".into(), "foreign".into()),
                 ]),
+                ..Default::default()
             }),
             initial_prompt: None,
         };
@@ -7600,6 +7797,7 @@ mod tests {
                     crate::cli::opencode_launch::CONFIG_CONTENT.to_string(),
                     PROFILE_CONFIG.to_string(),
                 )]),
+                ..Default::default()
             }),
         );
         let c = compose_bootstrap_launch(Path::new("/repo"), &label("kimi"), &desc).unwrap();

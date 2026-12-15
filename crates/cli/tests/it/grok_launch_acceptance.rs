@@ -63,6 +63,7 @@ impl Fixture {
                     command: Some(env!("CARGO_BIN_EXE_clank-test-fixture").into()),
                     args: vec!["grok".into(), "--fixture-profile".into()],
                     env: profile_env,
+                    ..Default::default()
                 }),
             },
             RosterRole::Master,

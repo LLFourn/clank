@@ -1650,6 +1650,7 @@ detached
                 profile.path().to_string_lossy().into_owned(),
             )]
             .into(),
+            ..Default::default()
         };
         let mut config = RepoConfigFile::default();
         config.agents.insert(

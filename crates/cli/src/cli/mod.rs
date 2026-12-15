@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 pub(crate) mod acp;
 pub mod agent;
 mod agent_bind;
+pub(crate) mod agent_model;
 pub(crate) mod agent_state;
 pub(crate) mod agy_fork;
 pub(crate) mod agy_hook;
@@ -1436,6 +1437,17 @@ pub struct AgentAddArgs {
     /// tool home goes here: `--env CODEX_HOME=~/.codex-browser`.
     #[arg(long = "env", value_name = "KEY=VAL")]
     pub env: Vec<String>,
+    /// Pin the model the agent's tool starts on, passed in that tool's own
+    /// launch flag. Omitted, the tool's own default applies. Refused for a
+    /// tool that takes no model at launch, and beside tool arguments that
+    /// already choose one.
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+    /// Pin the reasoning effort the agent's tool starts with, in that
+    /// tool's own setting; a value the tool lists none of is refused.
+    /// Omitted, the tool's own default applies.
+    #[arg(long, value_name = "EFFORT")]
+    pub effort: Option<String>,
     /// Initial prompt passed to the resumed tool as a trailing
     /// positional. Pass `""` to explicitly disable the prompt
     /// (escape hatch when `auto_mode == On` but you don't want
@@ -1488,8 +1500,24 @@ pub struct AgentConfigArgs {
     /// repeatable.
     #[arg(long = "env", value_name = "KEY=VAL")]
     pub env: Vec<String>,
-    /// Empty the launch profile, so the bare tool runs again.
-    #[arg(long, conflicts_with_all = ["cmd", "env", "tool_args"])]
+    /// Pin the model the agent's tool starts on, keeping the rest of its
+    /// launch. Refused for a tool that takes no model at launch, and
+    /// beside tool arguments that already choose one.
+    #[arg(long, value_name = "MODEL", conflicts_with = "clear_model")]
+    pub model: Option<String>,
+    /// Drop the model pin: the tool's own default applies again.
+    #[arg(long)]
+    pub clear_model: bool,
+    /// Pin the reasoning effort the agent's tool starts with, keeping the
+    /// rest of its launch.
+    #[arg(long, value_name = "EFFORT", conflicts_with = "clear_effort")]
+    pub effort: Option<String>,
+    /// Drop the effort pin: the tool's own default applies again.
+    #[arg(long)]
+    pub clear_effort: bool,
+    /// Empty the launch profile, pins included, so the bare tool runs
+    /// again.
+    #[arg(long, conflicts_with_all = ["cmd", "env", "tool_args", "model", "clear_model", "effort", "clear_effort"])]
     pub clear: bool,
     /// Repo root. Defaults to the cwd's git toplevel.
     #[arg(long, value_name = "PATH")]
@@ -1623,6 +1651,13 @@ pub struct TeamAgentAddArgs {
     /// repeatable.
     #[arg(long = "env", value_name = "KEY=VAL")]
     pub env: Vec<String>,
+    /// Pin the model the agent's tool starts on, as for `agent add`.
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+    /// Pin the reasoning effort the agent's tool starts with, as for
+    /// `agent add`.
+    #[arg(long, value_name = "EFFORT")]
+    pub effort: Option<String>,
     /// Initial prompt passed to the resumed tool, as for `agent add`.
     #[arg(long, value_name = "STRING")]
     pub initial_prompt: Option<String>,

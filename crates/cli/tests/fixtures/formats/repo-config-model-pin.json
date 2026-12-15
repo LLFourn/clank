@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "agents": {
+    "claude": {
+      "tool": "claude",
+      "role": "master",
+      "launch": { "model": "opus", "effort": "max" }
+    },
+    "codex": {
+      "tool": "codex",
+      "role": "commit",
+      "launch": {
+        "args": ["--profile", "deep"],
+        "model": "gpt-6.3-astra",
+        "effort": "xhigh"
+      }
+    }
+  }
+}

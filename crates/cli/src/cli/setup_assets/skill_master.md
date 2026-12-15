@@ -103,6 +103,13 @@ must amend BEFORE anything else proceeds. Three ways to break it:
   `clank agent config <name>` shows it and the command `agent start` runs;
   given `--env`/`--cmd`/`-- <args>`, that is the whole new launch (nothing is
   kept), and `--clear` is the bare tool.
+- an agent's model: `--model <m>` / `--effort <e>` on `agent add`, `agent config`
+  and `team agent add` pin them in the tool's own flags (refused where the tool
+  has none); `agent config <name> --clear-model|--clear-effort` drops a pin.
+  `clank agent list` / `clank status` show the pin beside the model the
+  session's record last named: that is a past turn's model, not proof of the
+  live one, and a difference is never a reason to kill a session — the agent
+  may have switched interactively.
   Put MCP servers and feature switches in the tool's own config, or a per-agent
   home (`--env CODEX_HOME=…`), not on the launch line.
 - `clank send (--to <agent> | --master) [--repo <path>] -m "…"` —

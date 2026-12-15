@@ -189,6 +189,10 @@ pub(crate) struct AgentAutoRow {
     /// the bare tool).
     pub(crate) tool: String,
     pub(crate) invocation: String,
+    /// The model its launch pins and the one its bound session's record
+    /// last named.
+    #[serde(skip_serializing_if = "crate::cli::agent_model::ModelView::is_empty")]
+    pub(crate) model: crate::cli::agent_model::ModelView,
     /// The session this label is bound to (`clank as`), from the
     /// agent's local config: its id AND its own tool, which wins over a
     /// roster entry that may have changed since it bound. `None` =
@@ -378,6 +382,12 @@ fn roster_auto_rows(
             auto_mode_explicit: cfg.as_ref().and_then(|c| c.auto_mode),
             tool: desc.tool.as_str().to_string(),
             invocation: agent_invocation(desc),
+            model: crate::cli::agent_model::ModelView::of(
+                repo,
+                desc,
+                session.as_ref(),
+                &crate::agent_env::Process,
+            ),
             session,
             pending_fork,
             attending,
@@ -979,6 +989,19 @@ impl StatusSnapshot {
                     old.tool.as_str(),
                     row.tool,
                     row.tool
+                );
+            }
+            if !row.model.is_empty() {
+                let recorded = row
+                    .model
+                    .recorded_line()
+                    .map(|r| format!("; last recorded {r}"))
+                    .unwrap_or_default();
+                let _ = writeln!(
+                    out,
+                    "model: {} → {}{recorded}",
+                    row.label,
+                    row.model.pinned_line(&row.tool)
                 );
             }
             if let Some(state) = &row.state {
@@ -4741,6 +4764,7 @@ pub(crate) mod dirty_and_wake_tests {
             auto_mode_explicit: None,
             tool: "claude".to_string(),
             invocation: "claude".to_string(),
+            model: Default::default(),
             session: None,
             pending_fork: None,
             waiting_for_you: None,
@@ -5298,6 +5322,45 @@ pub(crate) mod dirty_and_wake_tests {
         );
     }
 
+    /// Status says each pin beside what the bound session's record last
+    /// named, and nothing of a model for an agent with neither.
+    #[test]
+    fn status_says_the_pin_and_the_recorded_model() {
+        let mut snap = minimal_snapshot();
+        let mut codex = agent_row("codex", None);
+        codex.tool = "codex".into();
+        codex.model = crate::cli::agent_model::ModelView {
+            pinned_model: Some("gpt-6.3-astra".into()),
+            pinned_effort: None,
+            recorded: Some(crate::session_probe::RecordedModel::Recorded {
+                model: "gpt-6-astra".into(),
+                effort: Some("xhigh".into()),
+                at: Some("2026-12-15T12:42:06Z".into()),
+                before_bind: false,
+            }),
+        };
+        let mut bare = agent_row("claude", None);
+        bare.model.recorded = Some(crate::session_probe::RecordedModel::Unknown {
+            why: "no record".into(),
+        });
+        snap.agents = vec![codex, bare, agent_row("idle", None)];
+        let said = snap.human(false);
+        assert!(
+            said.contains(
+                "model: codex → pinned gpt-6.3-astra; last recorded gpt-6-astra · effort xhigh, \
+                 at 2026-12-15T12:42:06Z\n"
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains(
+                "model: claude → no pin: claude's own defaults; last recorded unknown: no record\n"
+            ),
+            "{said}"
+        );
+        assert!(!said.contains("model: idle"), "{said}");
+    }
+
     #[test]
     fn an_agent_attending_nothing_adds_no_line() {
         let mut snap = minimal_snapshot();
@@ -5584,6 +5647,16 @@ pub(crate) mod dirty_and_wake_tests {
                     clank_core::vocab::Tool::Claude,
                     "0199a0f2-1111-4444-8888-aaaaaaaaaaaa",
                 )),
+                model: crate::cli::agent_model::ModelView {
+                    pinned_model: Some("opus".into()),
+                    pinned_effort: None,
+                    recorded: Some(crate::session_probe::RecordedModel::Recorded {
+                        model: "claude-sonnet-5".into(),
+                        effort: None,
+                        at: Some("2026-09-22T00:01:00Z".into()),
+                        before_bind: false,
+                    }),
+                },
                 ..roster_row("claude", RosterRole::Master, AutoMode::On)
             },
             roster_row("ruthless", RosterRole::Final, AutoMode::Off),
@@ -5668,6 +5741,15 @@ pub(crate) mod dirty_and_wake_tests {
                     "auto": "on",
                     "tool": "claude",
                     "invocation": "claude",
+                    "model": {
+                        "pinned_model": "opus",
+                        "recorded": {
+                            "is": "recorded",
+                            "model": "claude-sonnet-5",
+                            "at": "2026-09-22T00:01:00Z",
+                            "before_bind": false,
+                        },
+                    },
                     "session": {
                         "id": "0199a0f2-1111-4444-8888-aaaaaaaaaaaa",
                         "tool": "claude",

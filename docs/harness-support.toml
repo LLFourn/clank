@@ -33,7 +33,11 @@
 #   launch               claims clank's launch path rests on that are no
 #                        field of `Behaviour` (how a session forks, notably):
 #                        the same fields as behaviour, `capability` naming
-#                        the claim.
+#                        the claim. Every harness has `model_pin`,
+#                        `effort_pin` and `model_record`, whose values are
+#                        the adapter's `Models::claims`
+#                        (crates/core/src/harness/models.rs): the gate
+#                        holds them equal.
 # A version is "tested" when its latest walk passed and the latest entry for
 # every required test passed. No walk has been run yet: every list is empty.
 # Hook payloads recorded from real runs live under
@@ -96,6 +100,33 @@ version = "unknown"
 evidence = "Claude's hooks documentation describes SessionStart's `additionalContext` output, and clank has surfaced pending work there since claude-asyncrewake-work-loop."
 uncertain = "No recorded experiment shows the model receiving it. clank commits receipts for what it surfaces there, so a context Claude dropped would be wrongly counted as delivered."
 
+[[harness.launch]]
+capability = "model_pin"
+value = "--model"
+status = "observed"
+version = "2.1.332"
+conditions = "`claude --help` on 2.1.332 (its --version), run 2026-12-16 on this machine; the help text only: no session was started and no model called."
+evidence = "It lists `--model <model>`: \"Model for the current session. Use an alias for the latest model (e.g. 'fable', 'opus', or 'sonnet') or a model's full name.\" Claude's options are flat, so clank passes it on every launch it composes: fresh, `--resume <id>` and `--resume <id> --fork-session` (crates/cli/src/cli/agent.rs, push_pin). An absent pin passes nothing and Claude's own default applies."
+uncertain = "Not run: whether `--model` on a resume replaces a model the session switched to interactively, and whether it reaches a forked session. An alias need not equal the full name the transcript records."
+
+[[harness.launch]]
+capability = "effort_pin"
+value = "--effort"
+status = "observed"
+version = "2.1.332"
+conditions = "`claude --help` on 2.1.332 (its --version), run 2026-12-16 on this machine; the help text only: no session was started and no model called."
+evidence = "It lists `--effort <level>`: \"Effort level for the current session (low, medium, high, xhigh, max)\"; clank refuses any other value before writing a pin."
+uncertain = "Not run on a resume or a fork. The value list is 2.1.332's; a later version may add one, which clank then refuses until the adapter lists it."
+
+[[harness.launch]]
+capability = "model_record"
+value = "transcript assistant message.model"
+status = "observed"
+version = "2.1.332"
+conditions = "2026-12-16: only the model, effort, time and session fields of session records already on this machine were read: transcripts under ~/.claude/projects written by 2.1.332."
+evidence = "Each `assistant` line carries `message.model`, `sessionId` and `timestamp`; a reply Claude made up itself names `<synthetic>`, which clank does not count. clank reports the last such line of the bound session (crates/cli/src/session_probe.rs, recorded_model)."
+uncertain = "The transcript records no effort. A model switched interactively appears only with the next reply. Whether a fork's copied lines keep the source's sessionId was not checked; clank counts only lines naming the bound session."
+
 [[harness]]
 name = "Codex"
 required_acceptance = [
@@ -150,6 +181,33 @@ status = "policy"
 version = "0.153"
 evidence = "clank commits no receipt for what a Codex SessionStart surfaces. Codex 0.153's embedded schema declares the same `additionalContext` output as Claude's (a-session-binds-itself-at-start)."
 uncertain = "Whether Codex puts that context before the model has not been recorded."
+
+[[harness.launch]]
+capability = "model_pin"
+value = "--model"
+status = "observed"
+version = "0.177.3"
+conditions = "`codex --help`, `codex resume --help` and `codex fork --help` on codex-cli 0.177.3 (its --version), run 2026-12-16 on this machine; the help text only: no session was started and no model called."
+evidence = "All three list `-m, --model <MODEL>`: \"Model the agent should use\". clank passes the pin after `resume <id> --cd <repo>` and `fork -C <worktree> <id>`, as those subcommands' own option, and at the top level of a fresh launch. Pinning is the fix for a bare launch's model drifting: it is whatever the selected profile's config.toml says at that moment."
+uncertain = "Not run: whether a resumed session started with `--model` keeps a model it switched to interactively. On this machine a bare launch's default changed between launches on 2026-12-15 (a fresh 12:42Z rollout started on gpt-6-astra, a fresh 12:59Z one on gpt-6.3-astra, with ~/.codex/config.toml naming gpt-6.3-astra afterwards), which fits an interactive model choice being saved to config.toml; that was not confirmed against codex's source."
+
+[[harness.launch]]
+capability = "effort_pin"
+value = "-c model_reasoning_effort"
+status = "observed"
+version = "0.177.3"
+conditions = "`codex --help`, `codex resume --help` and `codex fork --help` on codex-cli 0.177.3 (its --version), run 2026-12-16 on this machine; the help text only: no session was started and no model called."
+evidence = "0.177.3 has no effort flag. Each lists `-c, --config <key=value>` (\"Deprecated. Override a legacy configuration key\"; values parsed as TOML), and `model_reasoning_effort` is the key the user's config.toml sets, so clank passes `-c model_reasoning_effort=\"<effort>\"`, quoted as a TOML string, beside the model."
+uncertain = "`-c` is deprecated and may go. The help lists no effort values and rollouts on this machine record efforts the config docs do not name (`ultra`), so clank passes any value on for codex to judge."
+
+[[harness.launch]]
+capability = "model_record"
+value = "rollout turn_context payload.model"
+status = "observed"
+version = "0.177.3"
+conditions = "2026-12-16: only the model, effort, time and session fields of session records already on this machine were read: rollouts under ~/.codex/sessions whose session_meta names cli_version 0.177.3."
+evidence = "Each turn writes a `turn_context` line whose payload carries `model` and `effort`. A switch inside one session shows as a later `turn_context` with another model (one rollout went from gpt-6-astra to gpt-6.3-astra). The rollout is found under the launch's CODEX_HOME by the session id in its name."
+uncertain = "A switch appears only when the next turn starts. Older rollouts compressed to `.jsonl.zst` are not read."
 
 [[harness]]
 name = "Grok"
@@ -206,6 +264,33 @@ version = "n/a"
 evidence = "clank's Grok SessionStart binds or releases and surfaces nothing."
 uncertain = "Nothing about Grok: clank does not use it."
 
+[[harness.launch]]
+capability = "model_pin"
+value = "--model"
+status = "observed"
+version = "1.0.112"
+conditions = "`grok --help` and `grok help` on grok 1.0.112 (its --version), run 2026-12-16 on this machine; the help text only: no session was started and no model called."
+evidence = "It lists `-m, --model <MODEL>`: \"Model ID to use\", a top-level option beside `--resume <id>` and `--session-id <id>`, which is where clank passes it."
+uncertain = "Not run: whether it replaces the model of a resumed session that ran another."
+
+[[harness.launch]]
+capability = "effort_pin"
+value = "--reasoning-effort"
+status = "observed"
+version = "1.0.112"
+conditions = "`grok --help` and `grok help` on grok 1.0.112 (its --version), run 2026-12-16 on this machine; the help text only: no session was started and no model called."
+evidence = "It lists `--reasoning-effort <EFFORT>` (alias `--effort`): \"Reasoning effort for reasoning models\"."
+uncertain = "No values are listed, so clank passes any on. Not run on a resume."
+
+[[harness.launch]]
+capability = "model_record"
+value = "events.jsonl turn_started model_id"
+status = "observed"
+version = "1.0.112"
+conditions = "2026-12-16: only the model, effort, time and session fields of session records already on this machine were read: session directories under ~/.grok/sessions, with grok 1.0.112 installed (the records do not name their version)."
+evidence = "Each `turn_started` line of a session's `events.jsonl` carries `ts`, `session_id` and `model_id` (`grok-4.7`). `chat_history.jsonl` assistant lines carry another spelling (`grok-4.7-build`) and `reasoning_effort` but no time, so clank reads the events."
+uncertain = "The events record no effort."
+
 [[harness]]
 name = "OpenCode"
 required_acceptance = "unavailable"
@@ -257,6 +342,32 @@ status = "policy"
 version = "n/a"
 evidence = "clank's plugin installs no SessionStart; clank commits no receipt for one."
 uncertain = "Nothing about OpenCode: clank does not use it."
+
+[[harness.launch]]
+capability = "model_pin"
+value = "unsupported"
+status = "observed"
+version = "2.1.4"
+conditions = "`opencode --help` and `opencode run --help` on opencode v2.1.4 (its --version), run 2026-12-16 on this machine; the help text only: no session was started and no model called."
+evidence = "The TUI clank launches lists no model flag; only `opencode run` takes `--model provider/model#variant`. clank refuses a model pin for OpenCode; a model is set in OpenCode's own config, which a profile can pass as `--env OPENCODE_CONFIG_CONTENT=...`."
+uncertain = "Whether a later TUI takes a model."
+
+[[harness.launch]]
+capability = "effort_pin"
+value = "unsupported"
+status = "observed"
+version = "2.1.4"
+conditions = "`opencode --help` and `opencode run --help` on opencode v2.1.4 (its --version), run 2026-12-16 on this machine; the help text only: no session was started and no model called."
+evidence = "Neither lists an effort; a variant is only part of `run`'s model."
+uncertain = "Whether a later TUI takes one."
+
+[[harness.launch]]
+capability = "model_record"
+value = "none"
+status = "policy"
+version = "n/a"
+evidence = "clank reads OpenCode's sessions through its API and asks it for no model, so an OpenCode agent's model is shown as unknown."
+uncertain = "Nothing about OpenCode: this is clank's choice."
 
 [[harness]]
 name = "agy (Antigravity CLI)"
@@ -319,3 +430,30 @@ version = "1.5.30"
 conditions = "observed 2026-12-14 on agy 1.5.30 (its --version), in scratch workspaces and conversations: `agy acp` started by hand as a stdio JSON-RPC server, sent `initialize` and then `session/fork`, and the children resumed interactively with `agy -r <child>` in a pty. A fork of an id no conversation has was sent once more the same day (crates/cli/tests/fixtures/agy/acp_session_fork_missing_reply.json)."
 evidence = "`initialize` answers `agentCapabilities.sessionCapabilities.fork: {}` (crates/cli/tests/fixtures/agy/acp_initialize_reply.json), and `session/fork` `{sessionId, cwd, mcpServers: []}` answers `{sessionId: <child>, models, modes, configOptions}` (acp_session_fork_reply.json), with no authentication and nothing from another agy process. The child carries the source's whole history (it recalled a word told to the source and the source's last answer); a word told to the child afterwards never reached the source. It forks a conversation no agy runs, and one another agy process runs mid-turn. A child forked with `cwd` another directory, resumed from that directory, reported it as its workspace and kept the history. A fork of an unknown id is answered `-32002 Session not found: <id>`, which clank reads as a refusal before any copy; every other error after the request is sent is read as a fork that may have happened (crates/cli/src/cli/agy_fork.rs). Rejected routes: the language server's `ForkConversation` Connect RPC needs the CSRF token and address agy exports only to commands it runs itself; the TUI's `/fork` switches the running window to the child."
 uncertain = "One version on one machine. A fork taken mid-turn ends with that turn's prompt unanswered: the child reported the source's in-flight request as its last message, with no reply, so the clone's orientation says such a request was the source's. That `Session not found` precedes any write is read from the answer, not from agy's source. How long a fork of a long conversation takes was not measured; clank gives it 60s (AGY_FORK_BUDGET)."
+
+[[harness.launch]]
+capability = "model_pin"
+value = "--model"
+status = "observed"
+version = "1.5.31"
+conditions = "`agy --help` on agy 1.5.31 (its --version), run 2026-12-16 on this machine; the help text only: no session was started and no model called."
+evidence = "It lists `--model`: \"Model for the current CLI session\". agy parses flags with Go's `flag` package, so clank passes it before the `-i` prompt, after `--conversation <id>` on a resume. `agy models` names models with their effort in them (`gemini-4-neon-high`)."
+uncertain = "Not run: whether it replaces a resumed conversation's model."
+
+[[harness.launch]]
+capability = "effort_pin"
+value = "--effort"
+status = "observed"
+version = "1.5.31"
+conditions = "`agy --help` on agy 1.5.31 (its --version), run 2026-12-16 on this machine; the help text only: no session was started and no model called."
+evidence = "It lists `--effort`: \"Reasoning effort for the current CLI session (none|low|medium|high|xhigh|max)\"; clank refuses any other value."
+uncertain = "How it combines with a model whose name carries an effort was not run."
+
+[[harness.launch]]
+capability = "model_record"
+value = "transcript_full PLANNER_RESPONSE model"
+status = "observed"
+version = "1.5.30"
+conditions = "2026-12-16: only the model, effort, time and session fields of session records already on this machine were read: conversations under ~/.gemini/antigravity-cli/brain, and the 1.5.30 recording crates/core/tests/fixtures/agy/transcript_background_wake.jsonl."
+evidence = "Each `PLANNER_RESPONSE` step carries `model` and `created_at`; the transcript is the conversation's own."
+uncertain = "The step names no effort apart from the model's name."

@@ -1697,6 +1697,7 @@ mod tests {
             command: Some("vim".to_string()),
             args: vec!["-c".to_string()],
             env: Default::default(),
+            ..Default::default()
         });
         cfg.diff.wait = Some(true);
 

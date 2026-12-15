@@ -3,6 +3,7 @@
 //! idle the plugin runs the Stop hook as a long-poll; non-empty stdout is a
 //! prompt, and the renewal wire asks the plugin to poll again instead.
 
+use super::models::Models;
 use super::{Adapter, Answer, Behaviour, Deadline, Protocol, Stop, Stream};
 use crate::hook_io::{HOOK_OK_EXIT, HookOutcome};
 use crate::vocab::Tool;
@@ -19,6 +20,13 @@ pub static ADAPTER: Adapter = Adapter {
         lists_background_tasks: false,
         reports_background_completion: false,
         session_start_reaches_model: false,
+    },
+    // The TUI 2.1.4 takes neither at launch (`opencode --help`); only
+    // `opencode run` takes a model.
+    models: Models {
+        model: None,
+        effort: None,
+        record: None,
     },
     recorded: include_str!("../../tests/fixtures/opencode/manifest.json"),
     answer,
@@ -112,5 +120,31 @@ mod tests {
             "overloaded",
             "a harness that names its own classes keeps them"
         );
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+    use crate::harness::models::{Pin, Refusal};
+
+    #[test]
+    fn neither_part_of_a_pin_is_launched() {
+        for pin in [
+            Pin {
+                model: Some("m/k"),
+                effort: None,
+            },
+            Pin {
+                model: None,
+                effort: Some("high"),
+            },
+        ] {
+            assert!(matches!(
+                ADAPTER.pin_args(pin, &[]),
+                Err(Refusal::Unsupported { .. })
+            ));
+        }
+        assert_eq!(ADAPTER.pin_args(Pin::default(), &[]), Ok(Vec::new()));
     }
 }

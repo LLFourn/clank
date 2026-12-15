@@ -18,6 +18,7 @@ async fn exchange(mode: &str, followup: bool) -> (anyhow::Result<Value>, Vec<Val
         command: Some(env!("CARGO_BIN_EXE_clank-test-fixture").into()),
         args: vec!["grok".into(), "--fixture-profile".into()],
         env,
+        ..Default::default()
     };
     let result = clank::cli::test_support::grok_exchange(
         &launch,
@@ -103,6 +104,7 @@ async fn an_automatic_launch_starts_no_helper_until_its_gate_passes() {
             ("GROK_HOME".into(), profile.to_string_lossy().into_owned()),
             ("HOME".into(), repo.to_string_lossy().into_owned()),
         ]),
+        ..Default::default()
     };
     let started = profile.join("audit.jsonl");
     let label = AgentLabel::parse("grok").unwrap();

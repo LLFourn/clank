@@ -20,6 +20,7 @@ pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod grok;
+pub mod models;
 pub mod opencode;
 
 /// What clank knows of one harness's hooks.
@@ -34,6 +35,7 @@ pub struct Adapter {
     /// The SessionStart payload names the session's transcript.
     pub start_sends_transcript: bool,
     pub behaviour: Behaviour,
+    pub models: models::Models,
     /// The manifest of payloads recorded from real runs, as JSON.
     pub recorded: &'static str,
     answer: fn(&HookOutcome) -> Answer,
@@ -264,6 +266,16 @@ impl Adapter {
             Protocol::AgyNative => agy::session_start_answer(context),
             Protocol::Common | Protocol::GrokNative => session_start_answer(context),
         }
+    }
+
+    /// The arguments that pin `pin` on a launch whose own arguments are
+    /// `raw`, or why it cannot be launched.
+    pub fn pin_args(
+        &self,
+        pin: models::Pin<'_>,
+        raw: &[String],
+    ) -> Result<Vec<String>, models::Refusal> {
+        self.models.args(self.name, pin, raw)
     }
 
     /// The payloads recorded from this harness's real runs.

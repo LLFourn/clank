@@ -460,6 +460,36 @@ fn every_declared_behaviour_has_its_provenance() {
     assert!(errors.is_empty(), "{errors:#?}");
 }
 
+/// Every model and effort claim an adapter makes is a launch claim with
+/// its provenance, holding the value the adapter declares: the flag a pin
+/// is passed in, or `unsupported`, and the record line the model is read
+/// from, or `none`.
+#[test]
+fn every_model_claim_has_its_provenance() {
+    let record = record();
+    let mut errors = Vec::new();
+    for adapter in clank_core::harness::all() {
+        let Some(h) = record.harness.iter().find(|h| h.name == adapter.name) else {
+            errors.push(format!("{}: no harness in the record", adapter.name));
+            continue;
+        };
+        for (capability, value) in adapter.models.claims() {
+            match h.launch.iter().find(|l| l.capability == capability) {
+                None => errors.push(format!(
+                    "{}: `{capability}` = {value} has no launch claim",
+                    adapter.name
+                )),
+                Some(l) if l.value != value => errors.push(format!(
+                    "{}: `{capability}` is {value} in the adapter but {} in the record",
+                    adapter.name, l.value
+                )),
+                Some(_) => {}
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
 #[test]
 fn a_behaviour_without_provenance_or_with_another_value_is_rejected() {
     let record: Record = toml::from_str(

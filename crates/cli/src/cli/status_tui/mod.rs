@@ -1426,9 +1426,16 @@ pub(super) fn agent_facts(agent: &crate::cli::status::AgentAutoRow) -> String {
             agent.label
         ),
     };
+    let recorded = agent
+        .model
+        .recorded_line()
+        .map(|r| format!("\nlast record {r}"))
+        .unwrap_or_default();
     format!(
-        "tool        {}\n\ninvocation\n{}\n\n{session}",
-        agent.tool, agent.invocation
+        "tool        {}\nmodel       {}{recorded}\n\ninvocation\n{}\n\n{session}",
+        agent.tool,
+        agent.model.pinned_line(&agent.tool),
+        agent.invocation
     )
 }
 

@@ -44,9 +44,25 @@
 <p>An environment variable for the agent&#39;s process, <code>KEY=VAL</code>; repeatable</p>
 <p>May be repeated.</p>
   </dd>
+  <dt id="option-model"><code>--model &lt;MODEL&gt;</code></dt>
+  <dd>
+<p>Pin the model the agent&#39;s tool starts on, keeping the rest of its launch. Refused for a tool that takes no model at launch, and beside tool arguments that already choose one</p>
+  </dd>
+  <dt id="option-clear_model"><code>--clear-model</code></dt>
+  <dd>
+<p>Drop the model pin: the tool&#39;s own default applies again</p>
+  </dd>
+  <dt id="option-effort"><code>--effort &lt;EFFORT&gt;</code></dt>
+  <dd>
+<p>Pin the reasoning effort the agent&#39;s tool starts with, keeping the rest of its launch</p>
+  </dd>
+  <dt id="option-clear_effort"><code>--clear-effort</code></dt>
+  <dd>
+<p>Drop the effort pin: the tool&#39;s own default applies again</p>
+  </dd>
   <dt id="option-clear"><code>--clear</code></dt>
   <dd>
-<p>Empty the launch profile, so the bare tool runs again</p>
+<p>Empty the launch profile, pins included, so the bare tool runs again</p>
   </dd>
   <dt id="option-repo"><code>--repo &lt;PATH&gt;</code></dt>
   <dd>

@@ -35,6 +35,7 @@ impl Fixture {
                         .into(),
                 ),
             ]),
+            ..Default::default()
         };
         clank::cli::agent::add_repo_roster_agent(
             env.repo(),
