@@ -856,7 +856,7 @@ pub(crate) fn notice_text(
 ///
 /// A deadline is not an end: this requests inspection and conditional renewal,
 /// without claiming failure or completion. Attendance semantics live in skills.
-fn check_in_text(lines: &[clank_core::turn_policy::CheckInLine]) -> String {
+pub(crate) fn check_in_text(lines: &[clank_core::turn_policy::CheckInLine]) -> String {
     use crate::shell_quote::shell_quote;
     let each: Vec<String> = lines
         .iter()

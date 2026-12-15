@@ -141,15 +141,17 @@ async fn waiting(
     custody: &mut crate::cli::turn_custody::Turns,
     clients: &mut Vec<Client>,
 ) -> tokio::io::BufReader<tokio::net::UnixStream> {
-    waiting_in(repo, author, SESSION, custody, clients).await
+    waiting_in(repo, author, SESSION, None, custody, clients).await
 }
 
 /// A background `clank wait` run by agy session `session`, attaching as
-/// [`waiting`] does.
+/// [`waiting`] does, and presented to on admission against `state` when
+/// the monitor has folded one.
 async fn waiting_in(
     repo: &std::path::Path,
     author: &AgentLabel,
     session: &str,
+    state: Option<&crate::repo_state::RepoState>,
     custody: &mut crate::cli::turn_custody::Turns,
     clients: &mut Vec<Client>,
 ) -> tokio::io::BufReader<tokio::net::UnixStream> {
@@ -166,6 +168,7 @@ async fn waiting_in(
             }),
             has_cli_sources: false,
             turn_end: None,
+            automatic: true,
         },
     };
     peer.write_all(format!("{}\n", serde_json::to_string(&hello).unwrap()).as_bytes())
@@ -177,8 +180,8 @@ async fn waiting_in(
     peer.read_line(&mut welcome).await.unwrap();
     in_sources(&mut Default::default(), &mut Vec::new(), |sources| {
         in_turns(custody, |custody| {
-            drop(admit_into(repo, clients, client, None, sources, custody));
-            drop(tend(repo, clients, None, sources, custody));
+            drop(admit_into(repo, clients, client, state, sources, custody));
+            drop(tend(repo, clients, state, sources, custody));
         });
     });
     peer
@@ -267,9 +270,34 @@ async fn a_wait_that_cannot_reach_the_monitor_is_asked_for_once_per_failure() {
     assert_eq!(out, arm_wait(), "the Stop after that asks again");
 }
 
+/// A wait's attempt to reach this test's monitor over `stream`, which a
+/// first attempt spends.
+async fn over(
+    stream: Option<std::os::unix::net::UnixStream>,
+    repo: std::path::PathBuf,
+    who: Who,
+) -> Attempt {
+    let Some(stream) = stream else {
+        return Attempt::Unproven("its monitor is spent".into());
+    };
+    tokio::task::spawn_blocking(move || {
+        settled(greet_at(
+            "test-socket",
+            &repo,
+            who,
+            std::time::Instant::now() + ATTACH_BUDGET,
+            move |_, _| stream.try_clone(),
+        ))
+        .unwrap_or_else(Attempt::Unproven)
+    })
+    .await
+    .unwrap()
+}
+
 /// The session's background `clank wait`, run as the agent runs it: it
-/// attaches to this monitor, whose admission presents what the agent is
-/// owed and retires it, and prints the wake. What it printed.
+/// attaches to this monitor, whose admission hands it what the agent is
+/// owed, prints the wake and reports it delivered, and exits; the monitor
+/// settles that result as the connection ends. What it printed.
 async fn a_wait_delivers(
     repo: &std::path::Path,
     author: &AgentLabel,
@@ -283,39 +311,30 @@ async fn a_wait_delivers(
     let binding =
         crate::cli::wait::WaitBinding::automatic(Tool::Agy, SessionId::parse(SESSION).unwrap());
     let mut replacing = crate::upgrade::Replacing::never();
-    let waiter = tokio::time::timeout(
-        Duration::from_secs(30),
-        crate::cli::wait::monitored(
-            repo,
-            author,
-            &binding,
-            &mut replacing,
-            |who| {
-                let stream = ours.lock().unwrap().take();
-                let repo = repo.to_path_buf();
-                async move {
-                    let Some(stream) = stream else {
-                        return Attempt::Unproven("its monitor is spent".into());
-                    };
-                    tokio::task::spawn_blocking(move || {
-                        settled(greet_at(
-                            "test-socket",
-                            &repo,
-                            who,
-                            std::time::Instant::now() + ATTACH_BUDGET,
-                            move |_, _| stream.try_clone(),
-                        ))
-                        .unwrap_or_else(Attempt::Unproven)
-                    })
-                    .await
-                    .unwrap()
-                }
-            },
-            crate::cli::monitor::outage::scripted::Scripted::default(),
-        ),
-    );
+    let waiter = async {
+        let woken = tokio::time::timeout(
+            Duration::from_secs(30),
+            crate::cli::wait::monitored(
+                repo,
+                author,
+                &binding,
+                &mut replacing,
+                |who| over(ours.lock().unwrap().take(), repo.to_path_buf(), who),
+                crate::cli::monitor::outage::scripted::Scripted::default(),
+            ),
+        )
+        .await
+        .expect("the wait is answered")
+        .unwrap();
+        let mut printed = Vec::new();
+        woken
+            .deliver(repo, author, &binding, false, &mut printed)
+            .unwrap();
+        String::from_utf8(printed).unwrap()
+    };
     let monitor = async {
         let client = admit(theirs, repo).await.unwrap().client();
+        let exited = client.out.clone();
         let mut waiters = Vec::new();
         let leaving = in_sources(&mut Default::default(), &mut Vec::new(), |sources| {
             in_turns(custody, |custody| {
@@ -323,27 +342,28 @@ async fn a_wait_delivers(
             })
         });
         assert!(
-            waiters.is_empty(),
-            "answered on admission, it is nobody's waiter"
+            waiters.iter().all(|c| registered_waiter(c).is_none()),
+            "handed a wake on admission, it is nobody's waiter"
         );
         for writer in leaving {
             writer.await.unwrap();
         }
+        tokio::time::timeout(Duration::from_secs(30), exited.closed())
+            .await
+            .expect("the wait answers and exits");
+        drop(exited);
+        let leaving = in_sources(&mut Default::default(), &mut Vec::new(), |sources| {
+            in_turns(custody, |custody| {
+                tend(repo, &mut waiters, Some(state), sources, custody)
+            })
+        });
+        for writer in leaving {
+            writer.await.unwrap();
+        }
+        assert!(waiters.is_empty(), "its end was settled");
     };
-    let (woke, ()) = tokio::join!(waiter, monitor);
-    let (items, cwd) = woke.expect("the wait is answered").unwrap();
-    let mut printed = Vec::new();
-    crate::cli::wait::deliver_wake(
-        repo,
-        author,
-        &binding,
-        &items,
-        false,
-        cwd.as_deref(),
-        &mut printed,
-    )
-    .unwrap();
-    String::from_utf8(printed).unwrap()
+    let (printed, ()) = tokio::join!(waiter, monitor);
+    printed
 }
 
 /// An agy agent is handed more than ten work items in a row with nobody
@@ -432,6 +452,7 @@ async fn a_refused_wait_leaves_the_ask_outstanding() {
         &repo,
         &author,
         "00000000-0000-4000-8000-000000000000",
+        None,
         &mut custody,
         &mut clients,
     )
@@ -450,5 +471,616 @@ async fn a_refused_wait_leaves_the_ask_outstanding() {
         (out, err),
         (String::new(), String::new()),
         "the ask is still outstanding"
+    );
+}
+
+/// Log one more owed timer event for `author`, beside the one
+/// [`repo_with`] logs.
+fn log_timer(repo: &std::path::Path, id: &str, due_at: u64, content: &str) {
+    use crate::cli::github::log::{EventLog, Transport as Wal};
+    let events = crate::agent_store::agents_root(repo).join("claude/events");
+    let timer = clank_core::agent_config::TimerSource {
+        interrupt: false,
+        interrupt_message: None,
+        name: "check".into(),
+        repeat_every: None,
+        due_at: "1970-01-01T00:01:40Z".into(),
+        content: Some("scheduled work".into()),
+    };
+    EventLog::open(&events, &timer.source_key(None))
+        .unwrap()
+        .append_inbox(
+            Wal::Timer,
+            Some(id),
+            None,
+            Some(due_at),
+            &WaitItem::TimerEvent {
+                presentation: None,
+                name: "check".into(),
+                recurrence: None,
+                id: id.into(),
+                due_at,
+                content: content.into(),
+                selector: None,
+            },
+        )
+        .unwrap();
+}
+
+/// A `clank run` of this very process, expected within `expect`.
+fn attend_run(
+    repo: &std::path::Path,
+    author: &AgentLabel,
+    expect: u64,
+    custody: &mut crate::cli::turn_custody::Turns,
+) {
+    let pid = std::process::id() as i32;
+    custody
+        .attend(
+            author,
+            clank_core::turn_policy::AttendRequest::Run {
+                session: SessionId::parse(SESSION).unwrap(),
+                proof: crate::cli::turn_custody::shell_proof(
+                    pid,
+                    &crate::proc_identity::token_for(pid).expect("our own token"),
+                ),
+                desc: "defect-ag".into(),
+                expect,
+            },
+            &crate::cli::turn_custody::Gathered::of(repo, author, None),
+        )
+        .unwrap();
+}
+
+/// The next note a wait is told.
+async fn told(peer: &mut tokio::io::BufReader<tokio::net::UnixStream>) -> Note {
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(10), peer.read_line(&mut line))
+        .await
+        .expect("the wait is told something")
+        .unwrap();
+    serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"))
+}
+
+/// The timer ids a wake hands over.
+fn timer_ids(items: &[crate::cli::turn_wire::PresentedItem]) -> Vec<&str> {
+    items
+        .iter()
+        .filter_map(|presented| match &presented.item {
+            WaitItem::TimerEvent { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An agy agent attending a `clank run` while it is owed work it already
+/// received (a repeating item, as `master: continue` is while its gate
+/// stays CONTINUE) keeps its background wait parked: the wait is handed
+/// nothing, so it stays registered and each Stop is silent rather than
+/// asking for another wait it would answer at once. New work still wakes
+/// it, handed alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attending_agy_agent_s_wait_stays_parked_on_received_work() {
+    let (dir, author) = repo_with(Tool::Agy, true);
+    let repo = dunce::canonicalize(dir.path()).unwrap();
+    let state = folded(&repo).await.unwrap();
+    let mut custody = crate::cli::turn_custody::Turns::new(repo.clone());
+    let mut clients = Vec::new();
+    let printed = a_wait_delivers(&repo, &author, &mut custody, &state).await;
+    assert!(printed.contains("scheduled work"), "{printed}");
+    attend_run(&repo, &author, 600_000, &mut custody);
+    let (out, _, _) = agy_stop(&repo, 0, &mut custody, &mut clients).await;
+    assert_eq!(out, arm_wait(), "the wait that delivered has exited");
+
+    let mut wait = waiting_in(
+        &repo,
+        &author,
+        SESSION,
+        Some(&state),
+        &mut custody,
+        &mut clients,
+    )
+    .await;
+    assert_eq!(told(&mut wait).await, Note::Beat, "received work is quiet");
+    for continued in [1, 0, 0] {
+        let (out, err, _) = agy_stop(&repo, continued, &mut custody, &mut clients).await;
+        assert_eq!(
+            (out, err),
+            (String::new(), String::new()),
+            "the parked wait carries the next wake"
+        );
+    }
+
+    log_timer(&repo, "timer/200", 200, "new work");
+    let leaving = in_sources(&mut Default::default(), &mut Vec::new(), |sources| {
+        in_turns(&mut custody, |custody| {
+            present_to(
+                &repo,
+                &mut clients,
+                &state,
+                None,
+                sources,
+                &mut Reading::afresh(),
+                Some(custody),
+            )
+        })
+    });
+    assert!(leaving.is_empty(), "kept until it answers");
+    match told(&mut wait).await {
+        Note::Presented {
+            items, check_ins, ..
+        } => {
+            assert_eq!(timer_ids(&items), ["timer/200"], "{items:?}");
+            assert_eq!(check_ins, []);
+        }
+        other => panic!("new work wakes the wait: {other:?}"),
+    }
+}
+
+/// Clearing the attendance releases the work it quieted: the parked wait
+/// is handed it again, as a parked Stop would be.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cleared_attendance_hands_the_agy_wait_its_received_work() {
+    let (dir, author) = repo_with(Tool::Agy, true);
+    let repo = dunce::canonicalize(dir.path()).unwrap();
+    let state = folded(&repo).await.unwrap();
+    let mut custody = crate::cli::turn_custody::Turns::new(repo.clone());
+    let mut clients = Vec::new();
+    a_wait_delivers(&repo, &author, &mut custody, &state).await;
+    attend_run(&repo, &author, 600_000, &mut custody);
+    let mut wait = waiting_in(
+        &repo,
+        &author,
+        SESSION,
+        Some(&state),
+        &mut custody,
+        &mut clients,
+    )
+    .await;
+    assert_eq!(told(&mut wait).await, Note::Beat);
+
+    custody
+        .attend(
+            &author,
+            clank_core::turn_policy::AttendRequest::Clear {
+                session: SessionId::parse(SESSION).unwrap(),
+                which: clank_core::turn_policy::Clearing::All,
+            },
+            &crate::cli::turn_custody::Gathered::of(&repo, &author, None),
+        )
+        .unwrap();
+    let _ = in_sources(&mut Default::default(), &mut Vec::new(), |sources| {
+        in_turns(&mut custody, |custody| {
+            present_to(
+                &repo,
+                &mut clients,
+                &state,
+                None,
+                sources,
+                &mut Reading::afresh(),
+                Some(custody),
+            )
+        })
+    });
+    match told(&mut wait).await {
+        Note::Presented { items, .. } => assert_eq!(timer_ids(&items), ["timer/100"]),
+        other => panic!("the released work wakes the wait: {other:?}"),
+    }
+}
+
+/// An attendance's expectation passing is a wake its parked wait carries:
+/// the check-in is handed to the wait, a wait that exits without
+/// reporting what it printed, or that claims a whole delivery a wait
+/// cannot make, leaves it owed to the next one, and once one reports
+/// printing it, it is spent and no carrier is handed it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agy_wait_carries_a_due_check_in_once() {
+    use crate::cli::turn_wire::TurnResult;
+    let (dir, author) = repo_with(Tool::Agy, false);
+    let repo = dunce::canonicalize(dir.path()).unwrap();
+    let state = folded(&repo).await.unwrap();
+    let mut custody = crate::cli::turn_custody::Turns::new(repo.clone());
+    let mut clients = Vec::new();
+    attend_run(&repo, &author, 1, &mut custody);
+    std::thread::sleep(Duration::from_millis(5));
+
+    let checked_in = |note: Note| match note {
+        Note::Presented {
+            presentation,
+            items,
+            check_ins,
+            ..
+        } => {
+            assert!(items.is_empty(), "{items:?}");
+            let notices = crate::cli::wake_render::check_in_text(&check_ins);
+            assert!(
+                notices.starts_with("Check-in: run \"defect-ag\""),
+                "{notices}"
+            );
+            presentation
+        }
+        other => panic!("the check-in wakes the wait: {other:?}"),
+    };
+    let settle = |custody: &mut crate::cli::turn_custody::Turns, clients: &mut Vec<Client>| {
+        let _ = in_sources(&mut Default::default(), &mut Vec::new(), |sources| {
+            in_turns(custody, |custody| {
+                tend(&repo, clients, Some(&state), sources, custody)
+            })
+        });
+    };
+    let ended = |clients: &[Client]| clients.iter().map(|c| c.out.clone()).collect::<Vec<_>>();
+
+    let mut failed = waiting_in(
+        &repo,
+        &author,
+        SESSION,
+        Some(&state),
+        &mut custody,
+        &mut clients,
+    )
+    .await;
+    checked_in(told(&mut failed).await);
+    let closing = ended(&clients);
+    drop(failed);
+    for out in closing {
+        tokio::time::timeout(Duration::from_secs(5), out.closed())
+            .await
+            .unwrap();
+    }
+    settle(&mut custody, &mut clients);
+    assert!(!custody.presenting(&author), "its presentation failed");
+
+    let mut whole = waiting_in(
+        &repo,
+        &author,
+        SESSION,
+        Some(&state),
+        &mut custody,
+        &mut clients,
+    )
+    .await;
+    let presentation = checked_in(told(&mut whole).await);
+    let conn = clients
+        .last()
+        .expect("the wait holds its presentation")
+        .conn;
+    let g = crate::cli::turn_custody::Gathered::of(&repo, &author, None);
+    assert!(
+        custody
+            .result(
+                &author,
+                conn,
+                TurnResult::Delivered {
+                    presentation: presentation.clone()
+                },
+                &g
+            )
+            .is_err(),
+        "a hook's result never settles what a wait carries"
+    );
+    let closing = ended(&clients);
+    whole
+        .get_mut()
+        .write_all(
+            format!(
+                "{}\n",
+                serde_json::to_string(&TurnResult::Delivered { presentation }).unwrap()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    drop(whole);
+    for out in closing {
+        tokio::time::timeout(Duration::from_secs(5), out.closed())
+            .await
+            .unwrap();
+    }
+    settle(&mut custody, &mut clients);
+    assert!(!custody.presenting(&author), "its presentation failed");
+    let g = crate::cli::turn_custody::Gathered::of(&repo, &author, None);
+    assert_eq!(
+        custody.projection(&author, &g).attended[0]
+            .check_in
+            .as_deref(),
+        Some("check-in due"),
+        "a wait's whole delivery credits nothing"
+    );
+
+    let mut delivered = waiting_in(
+        &repo,
+        &author,
+        SESSION,
+        Some(&state),
+        &mut custody,
+        &mut clients,
+    )
+    .await;
+    let note = told(&mut delivered).await;
+    checked_in(note.clone());
+    let closing = ended(&clients);
+    delivered
+        .get_mut()
+        .write_all(printed_whole(&note).as_bytes())
+        .await
+        .unwrap();
+    drop(delivered);
+    for out in closing {
+        tokio::time::timeout(Duration::from_secs(5), out.closed())
+            .await
+            .unwrap();
+    }
+    settle(&mut custody, &mut clients);
+    let g = crate::cli::turn_custody::Gathered::of(&repo, &author, None);
+    assert_eq!(
+        custody.projection(&author, &g).attended[0]
+            .check_in
+            .as_deref(),
+        Some("checked in")
+    );
+
+    let mut next = waiting_in(
+        &repo,
+        &author,
+        SESSION,
+        Some(&state),
+        &mut custody,
+        &mut clients,
+    )
+    .await;
+    assert_eq!(told(&mut next).await, Note::Beat, "spent once delivered");
+    let (out, err, _) = agy_stop(&repo, 0, &mut custody, &mut clients).await;
+    assert_eq!(
+        (out, err),
+        (String::new(), String::new()),
+        "nor is the Stop handed it"
+    );
+}
+
+/// Two items that each fit agy's wake but not together: the wait prints
+/// the first and leaves the second, and reports only what it printed, so
+/// the attendance that quiets received work does not quiet the one the
+/// agent never saw. The next wait is handed it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn work_an_agy_wake_left_out_is_handed_to_the_next_wait() {
+    let limit = clank_core::harness::agy::WAKE_OUTPUT_LIMIT;
+    let (dir, author) = repo_with(Tool::Agy, true);
+    let repo = dunce::canonicalize(dir.path()).unwrap();
+    let (fits, left) = ("x".repeat(limit / 2), "y".repeat(limit / 2));
+    log_timer(&repo, "timer/200", 200, &fits);
+    log_timer(&repo, "timer/300", 300, &left);
+    let state = folded(&repo).await.unwrap();
+    let mut custody = crate::cli::turn_custody::Turns::new(repo.clone());
+    let mut clients = Vec::new();
+    attend_run(&repo, &author, 600_000, &mut custody);
+
+    let printed = a_wait_delivers(&repo, &author, &mut custody, &state).await;
+    assert!(printed.len() <= limit, "{}", printed.len());
+    assert!(printed.contains(&fits) && !printed.contains(&left));
+
+    let mut next = waiting_in(
+        &repo,
+        &author,
+        SESSION,
+        Some(&state),
+        &mut custody,
+        &mut clients,
+    )
+    .await;
+    match told(&mut next).await {
+        Note::Presented { items, .. } => assert_eq!(timer_ids(&items), ["timer/300"]),
+        other => panic!("the work left out is still unreceived: {other:?}"),
+    }
+}
+
+/// Check-ins too many for agy's wake: the wait prints those that fit and
+/// spends only those, and the next wait is handed the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn check_ins_an_agy_wake_left_out_are_handed_to_the_next_wait() {
+    let limit = clank_core::harness::agy::WAKE_OUTPUT_LIMIT;
+    let (dir, author) = repo_with(Tool::Agy, false);
+    let repo = dunce::canonicalize(dir.path()).unwrap();
+    let state = folded(&repo).await.unwrap();
+    let mut custody = crate::cli::turn_custody::Turns::new(repo.clone());
+    let mut clients = Vec::new();
+    let names = ["work-a", "work-b", "work-c"];
+    for name in names {
+        custody
+            .attend(
+                &author,
+                clank_core::turn_policy::AttendRequest::Declare {
+                    session: SessionId::parse(SESSION).unwrap(),
+                    name: name.into(),
+                    desc: Some(format!("{name} {}", "d".repeat(limit / 3))),
+                    expect: 1,
+                },
+                &crate::cli::turn_custody::Gathered::of(&repo, &author, None),
+            )
+            .unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(5));
+
+    let printed = a_wait_delivers(&repo, &author, &mut custody, &state).await;
+    assert!(printed.len() <= limit, "{}", printed.len());
+    let shown: Vec<_> = names
+        .iter()
+        .filter(|name| printed.contains(&format!("{name} d")))
+        .collect();
+    assert_eq!(shown, [&"work-a", &"work-b"], "{printed}");
+
+    let mut next = waiting_in(
+        &repo,
+        &author,
+        SESSION,
+        Some(&state),
+        &mut custody,
+        &mut clients,
+    )
+    .await;
+    match told(&mut next).await {
+        Note::Presented { check_ins, .. } => assert_eq!(
+            check_ins
+                .iter()
+                .map(|l| l.name.as_str())
+                .collect::<Vec<_>>(),
+            ["work-c"]
+        ),
+        other => panic!("the check-in left out is still owed: {other:?}"),
+    }
+}
+
+/// A manual wait in an agy session under auto mode, such as a
+/// `--die-with-owner` one, says so, and is no carrier of the turn policy:
+/// it stands beside the session's automatic wait, neither refused nor
+/// superseding it, and is handed the items owed even while the attendance
+/// keeps that automatic wait parked on them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_agy_wait_is_handed_items_beside_its_automatic_one() {
+    let (dir, author) = repo_with(Tool::Agy, true);
+    let repo = dunce::canonicalize(dir.path()).unwrap();
+    let state = folded(&repo).await.unwrap();
+    let mut custody = crate::cli::turn_custody::Turns::new(repo.clone());
+    let mut clients = Vec::new();
+    a_wait_delivers(&repo, &author, &mut custody, &state).await;
+    attend_run(&repo, &author, 600_000, &mut custody);
+    let mut automatic = waiting_in(
+        &repo,
+        &author,
+        SESSION,
+        Some(&state),
+        &mut custody,
+        &mut clients,
+    )
+    .await;
+    assert_eq!(told(&mut automatic).await, Note::Beat);
+
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    theirs.set_nonblocking(true).unwrap();
+    let theirs = tokio::net::UnixStream::from_std(theirs).unwrap();
+    let ours = std::sync::Mutex::new(Some(ours));
+    let binding =
+        crate::cli::wait::WaitBinding::manual(Tool::Agy, SessionId::parse(SESSION).unwrap());
+    let mut replacing = crate::upgrade::Replacing::never();
+    let manual = tokio::time::timeout(
+        Duration::from_secs(30),
+        crate::cli::wait::monitored(
+            &repo,
+            &author,
+            &binding,
+            &mut replacing,
+            |who| over(ours.lock().unwrap().take(), repo.clone(), who),
+            crate::cli::monitor::outage::scripted::Scripted::default(),
+        ),
+    );
+    let monitor = async {
+        let client = admit(theirs, &repo).await.unwrap().client();
+        let leaving = in_sources(&mut Default::default(), &mut Vec::new(), |sources| {
+            in_turns(&mut custody, |custody| {
+                admit_into(&repo, &mut clients, client, Some(&state), sources, custody)
+            })
+        });
+        for writer in leaving {
+            writer.await.unwrap();
+        }
+    };
+    let (manual, ()) = tokio::join!(manual, monitor);
+    let manual = manual.expect("the manual wait is answered").unwrap();
+    assert_eq!(
+        timer_ids(
+            &manual
+                .items
+                .into_iter()
+                .map(|item| crate::cli::turn_wire::PresentedItem {
+                    identity: String::new(),
+                    item,
+                })
+                .collect::<Vec<_>>()
+        ),
+        ["timer/100"]
+    );
+
+    log_timer(&repo, "timer/200", 200, "new work");
+    let _ = in_sources(&mut Default::default(), &mut Vec::new(), |sources| {
+        in_turns(&mut custody, |custody| {
+            present_to(
+                &repo,
+                &mut clients,
+                &state,
+                None,
+                sources,
+                &mut Reading::afresh(),
+                Some(custody),
+            )
+        })
+    });
+    match told(&mut automatic).await {
+        Note::Presented { items, .. } => assert_eq!(timer_ids(&items), ["timer/200"]),
+        other => panic!("the automatic wait still carries the next wake: {other:?}"),
+    }
+}
+
+/// Work that stays owed is handed to every wake, so a check-in due beside
+/// it must take its room first: once its attendance is past its deadline
+/// nothing quiets that work, and fitted after it the check-in would be
+/// left out of every wake. The wake prints the check-in and leaves the
+/// work it crowds out unacknowledged, so the next wait is handed that work,
+/// and the check-in, spent, is handed to no wait again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_due_check_in_is_not_crowded_out_of_an_agy_wake_by_owed_work() {
+    let limit = clank_core::harness::agy::WAKE_OUTPUT_LIMIT;
+    let (dir, author) = repo_with(Tool::Agy, true);
+    let repo = dunce::canonicalize(dir.path()).unwrap();
+    let work = "x".repeat(limit * 3 / 4);
+    log_timer(&repo, "timer/200", 200, &work);
+    let state = folded(&repo).await.unwrap();
+    let mut custody = crate::cli::turn_custody::Turns::new(repo.clone());
+    let mut clients = Vec::new();
+    let desc = format!("long-work {}", "d".repeat(limit / 3));
+    custody
+        .attend(
+            &author,
+            clank_core::turn_policy::AttendRequest::Declare {
+                session: SessionId::parse(SESSION).unwrap(),
+                name: "long-work".into(),
+                desc: Some(desc.clone()),
+                expect: 1,
+            },
+            &crate::cli::turn_custody::Gathered::of(&repo, &author, None),
+        )
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+
+    let printed = a_wait_delivers(&repo, &author, &mut custody, &state).await;
+    assert!(printed.len() <= limit, "{}", printed.len());
+    assert!(printed.contains(&desc), "the check-in is printed");
+    assert!(!printed.contains(&work), "the work it crowds out is left");
+    let g = crate::cli::turn_custody::Gathered::of(&repo, &author, None);
+    assert_eq!(
+        custody.projection(&author, &g).attended[0]
+            .check_in
+            .as_deref(),
+        Some("checked in")
+    );
+
+    attend_run(&repo, &author, 600_000, &mut custody);
+    let printed = a_wait_delivers(&repo, &author, &mut custody, &state).await;
+    assert!(
+        printed.contains(&work) && !printed.contains(&desc),
+        "the work left out was never received, and the check-in is spent: {printed}"
+    );
+
+    let mut next = waiting_in(
+        &repo,
+        &author,
+        SESSION,
+        Some(&state),
+        &mut custody,
+        &mut clients,
+    )
+    .await;
+    assert_eq!(
+        told(&mut next).await,
+        Note::Beat,
+        "everything owed is received, and no check-in is due again"
     );
 }

@@ -174,6 +174,7 @@ pub(crate) async fn carry(
             holder: holder.clone(),
             has_cli_sources: false,
             turn_end: Some(report.clone()),
+            automatic: false,
         };
         let attempt = tokio::select! {
             // The deadline last: it ends an attempt that is still out,

@@ -158,6 +158,7 @@ async fn a_logged_row_is_presented_once_and_never_after_an_ack() {
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     }];
     let state = crate::repo_state::RepoState::empty(repo.path().to_path_buf());
     let present = |clients: &mut Vec<Client>| {
@@ -200,6 +201,7 @@ async fn a_logged_row_is_presented_once_and_never_after_an_ack() {
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     };
     clients.push(fresh(out));
     present(&mut clients);
@@ -292,6 +294,7 @@ async fn a_source_event_wakes_a_blocked_agent_with_its_block() {
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     }];
     let state = crate::repo_state::RepoState::empty(repo.path().to_path_buf());
     let _ = serve_to(
@@ -359,6 +362,7 @@ async fn an_emission_no_log_holds_is_still_presented() {
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     }];
     let state = crate::repo_state::RepoState::empty(repo.path().to_path_buf());
     let _ = serve_to(
@@ -442,6 +446,7 @@ async fn a_held_transient_rides_the_first_frame_with_the_work_it_found() {
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     }];
     let state = crate::repo_state::RepoState::empty(repo.path().to_path_buf());
     let _ = serve_to(repo.path(), &mut clients, &state, None, &mut sources);
@@ -500,6 +505,7 @@ async fn a_transient_with_no_client_is_held_rather_than_dropped() {
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     }];
     let state = crate::repo_state::RepoState::empty(repo.path().to_path_buf());
     let _ = serve_to(repo.path(), &mut clients, &state, None, &mut sources);
@@ -519,6 +525,7 @@ async fn a_transient_with_no_client_is_held_rather_than_dropped() {
         Note::Recover { .. } => panic!("a wait is never sent a recovery"),
         Note::Superseded => panic!("nothing superseded this wait"),
         Note::Verdict(frame) => panic!("a plain wait is never sent a verdict: {frame:?}"),
+        Note::Presented { .. } => panic!("a plain wait is never handed a presentation"),
         Note::Items { items, .. } => assert!(
             !items.contains(&held),
             "another author's transient must not be delivered here: {items:?}"
@@ -580,6 +587,7 @@ async fn an_admission_carries_what_was_held_for_its_author() {
                 unavailable: false,
                 report: None,
                 farewell: None,
+                answering: Default::default(),
             },
             Some(&state),
             &mut sources,
@@ -639,6 +647,7 @@ async fn a_transient_after_a_wake_waits_for_the_next_admission() {
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     }];
     let mut sources = Sources::hosting(Default::default());
 
@@ -698,6 +707,7 @@ async fn a_transient_after_a_wake_waits_for_the_next_admission() {
                 unavailable: false,
                 report: None,
                 farewell: None,
+                answering: Default::default(),
             },
             Some(&state),
             &mut sources,
@@ -786,6 +796,7 @@ async fn the_monitor_reads_only_an_authors_configured_logs() {
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     }];
     let state = crate::repo_state::RepoState::empty(repo.path().to_path_buf());
     let _ = serve_to(
@@ -883,6 +894,7 @@ async fn two_authors_sources_do_not_cross() {
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     };
     let mut clients = vec![agent("codex", a), agent("claude", b)];
     let state = crate::repo_state::RepoState::empty(repo.path().to_path_buf());
@@ -947,6 +959,7 @@ async fn arrivals_do_not_put_frames_in_established_clients_queues() {
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     }];
 
     // More arrivals than a queue is deep, none of them drained.
@@ -974,6 +987,7 @@ async fn arrivals_do_not_put_frames_in_established_clients_queues() {
                     unavailable: false,
                     report: None,
                     farewell: None,
+                    answering: Default::default(),
                 },
                 Some(&state),
                 &mut Sources::hosting(Default::default()),
@@ -1019,6 +1033,7 @@ async fn a_source_signal_presents_only_to_its_own_author() {
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     };
     let mut clients = vec![
         agent("codex", mine),
@@ -1034,6 +1049,7 @@ async fn a_source_signal_presents_only_to_its_own_author() {
             unavailable: false,
             report: None,
             farewell: None,
+            answering: Default::default(),
         },
     ];
 
@@ -1094,6 +1110,7 @@ async fn an_observer_gets_beats_and_never_items() {
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     }];
     // A repo with work to do: a queued plan is something an AGENT
     // would be handed, so an observer seeing a Beat here is the

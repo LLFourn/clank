@@ -7,6 +7,19 @@ All notable changes to clank are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- An agy or Grok agent attending work (`clank attend`, `clank run`) while
+  owed work it had already been shown no longer loops: its background
+  `clank wait` is handed only work its session has not received, as a
+  parked Claude Stop is, so it stays parked instead of returning at once
+  and being asked for again. The wait also carries a check-in that falls
+  due while the agent idles on it, and reports back to the monitor what of
+  each wake it printed: work or check-ins agy's output limit left out stay
+  owed to the next wait. A manual wait in such a session (`--die-with-owner`,
+  `--peek`, `--for`) is served its items as before. A monitor and its waits
+  must be upgraded together (wire protocol 30).
+
 ### Changed
 
 - The remote token is kept in `~/.clank/remote-token` (mode 0600) on

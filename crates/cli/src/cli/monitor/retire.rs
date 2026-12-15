@@ -266,7 +266,7 @@ pub(super) async fn stand_down(
     // was reported lost anyway. Nothing to present before the first
     // fold: what a client is owed is read against folded state.
     if let Some(state) = folded {
-        clients.present(repo, state, None, sources, &mut Reading::afresh());
+        clients.present(repo, state, None, sources, &mut Reading::afresh(), None);
     }
 
     let (served, leaving) = clients.retire();

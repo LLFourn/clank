@@ -368,6 +368,7 @@ async fn rejected_timer_edits_preserve_drivers_and_their_accepted_delivery_spec(
             unavailable: false,
             report: None,
             farewell: None,
+            answering: Default::default(),
         };
         let mut clients = Vec::new();
         let state = crate::repo_state::RepoState::empty(repo.path().to_owned());
@@ -497,6 +498,7 @@ async fn timer_removed_definition_is_owed_to_two_admissions_and_ack_retires_it()
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     };
     let (one, mut first) = tokio::sync::mpsc::channel(CLIENT_QUEUE);
     let (two, mut second) = tokio::sync::mpsc::channel(CLIENT_QUEUE);
@@ -511,6 +513,7 @@ async fn timer_removed_definition_is_owed_to_two_admissions_and_ack_retires_it()
             None,
             &mut sources,
             &mut Reading::cached(),
+            None,
         )
         .is_empty()
     );
@@ -548,6 +551,7 @@ async fn timer_removed_definition_is_owed_to_two_admissions_and_ack_retires_it()
             None,
             &mut sources,
             &mut Reading::cached(),
+            None,
         )
         .is_empty()
     );

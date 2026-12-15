@@ -399,6 +399,7 @@ async fn start(args: crate::cli::MonitorStartArgs) -> anyhow::Result<()> {
                         author.as_ref(),
                         &mut sources,
                         &mut Reading::cached(),
+                        owner.then_some(&mut custody),
                     );
                 }
                 if owner && let Some(state) = folding.state() {
@@ -445,7 +446,14 @@ async fn start(args: crate::cli::MonitorStartArgs) -> anyhow::Result<()> {
                         // the durable rows and anything held from
                         // before there was a state to present it
                         // against.
-                        clients.present(&repo, &state, None, &mut sources, &mut Reading::cached());
+                        clients.present(
+                            &repo,
+                            &state,
+                            None,
+                            &mut sources,
+                            &mut Reading::cached(),
+                            owner.then_some(&mut custody),
+                        );
                         if owner {
                             refolded(
                                 &repo,
@@ -545,7 +553,14 @@ fn retry_contended(
     sources.retry_contended();
     custody.retry_unwritten();
     if let Some(state) = state {
-        clients.present(repo, state, None, sources, &mut Reading::cached());
+        clients.present(
+            repo,
+            state,
+            None,
+            sources,
+            &mut Reading::cached(),
+            Some(custody),
+        );
     }
     clients.serve_reports(repo, state, None, &mut Reading::cached(), sources, custody);
 }
@@ -566,6 +581,29 @@ fn retire_gone_runs(
         return;
     }
     custody.project(author, &g);
+    serve_parks(repo, state, author, clients, sources, custody);
+}
+
+/// Serve `author`'s parks again, its held reports and its automatic wait,
+/// after its turn state changed with no fold to mark the moment.
+fn serve_parks(
+    repo: &std::path::Path,
+    state: Option<&crate::repo_state::RepoState>,
+    author: &AgentLabel,
+    clients: &mut Clients,
+    sources: &mut Sources,
+    custody: &mut Custody,
+) {
+    if let Some(state) = state {
+        clients.present(
+            repo,
+            state,
+            Some(author),
+            sources,
+            &mut Reading::afresh(),
+            Some(&mut *custody),
+        );
+    }
     clients.serve_reports(
         repo,
         state,
@@ -616,14 +654,7 @@ fn deadline_round(
     });
     for (author, g) in stepped {
         custody.project(&author, &g);
-        clients.serve_reports(
-            repo,
-            state,
-            Some(&author),
-            &mut Reading::afresh(),
-            sources,
-            custody,
-        );
+        serve_parks(repo, state, &author, clients, sources, custody);
     }
 }
 
@@ -651,14 +682,7 @@ fn expire_deliveries(
              it stays owed"
         );
         custody.project(&author, &g);
-        clients.serve_reports(
-            repo,
-            state,
-            Some(&author),
-            &mut Reading::afresh(),
-            sources,
-            custody,
-        );
+        serve_parks(repo, state, &author, clients, sources, custody);
     }
 }
 
@@ -696,14 +720,7 @@ fn heard(
                     Err(why) => eprintln!("monitor: refused a delivery result: {why}"),
                 }
                 custody.project(&author, &g);
-                clients.serve_reports(
-                    repo,
-                    state,
-                    Some(&author),
-                    &mut Reading::afresh(),
-                    sources,
-                    custody,
-                );
+                serve_parks(repo, state, &author, clients, sources, custody);
             }
             (_, Ok(result)) => eprintln!(
                 "monitor: a result for {:?} came from a connection that carried \

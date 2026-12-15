@@ -42,6 +42,7 @@ fn holding(session: &str) -> (Client, tokio::sync::mpsc::Receiver<String>) {
             reader: None,
         })),
         farewell: None,
+        answering: Default::default(),
     };
     (client, queued)
 }

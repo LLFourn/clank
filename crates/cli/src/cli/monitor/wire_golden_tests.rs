@@ -17,8 +17,8 @@ use clank_core::agent_config::{TimerGeneration, TimerRecurrence};
 use clank_core::hook_io::BackgroundTask;
 use clank_core::ids::{AgentLabel, CommitSha, PlanKey, SessionId};
 use clank_core::turn_policy::{
-    ChildReport, ChildSeen, Clearing, PresentationId, ReadTo, ShellProof, TaskSnapshot,
-    TurnEndReport, TurnPlace,
+    CheckInLine, CheckInRef, ChildReport, ChildSeen, Clearing, Portion, PresentationId, ReadTo,
+    ShellProof, TaskSnapshot, TurnEndReport, TurnPlace,
 };
 use clank_core::vocab::{CommitGateState, Tool, WaitingReason};
 use clank_core::wait::{
@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use super::{Control, Hello, Holder, Note, PROTO, Welcome, Who};
 use crate::cli::question_state::{Key, Observation};
 use crate::cli::recovery::{Reply, ReplyAnswer};
-use crate::cli::turn_wire::{Frame, Report, TurnResult, WireVerdict};
+use crate::cli::turn_wire::{Frame, PresentedItem, Report, TurnResult, WaitDelivery, WireVerdict};
 use crate::cli::watch_store::{Producer, WatchStorage};
 
 /// Every `(PROTO, hash)` the wire has been pinned at, oldest first.
@@ -57,6 +57,14 @@ const PINS: &[(u32, &str)] = &[
     (
         28,
         "0cd621a3ab83133b432d827fb5a78348724ef1634142758e8a4ac43055b03928",
+    ),
+    (
+        29,
+        "b35e1e7a8bd60ad29c09d95ed6b1ab464b0b135a653f4e44d9d9292e734e72e1",
+    ),
+    (
+        30,
+        "da03162272e3101f0a1fdf6c8a2ad330668841a17be1c5086dce8a66e2ffe75e",
     ),
 ];
 
@@ -111,6 +119,7 @@ fn whos() -> Vec<Who> {
             holder: Some(holders().remove(0)),
             has_cli_sources: true,
             turn_end: Some(reports().remove(0)),
+            automatic: true,
         },
         Who::Observer,
         Who::RecoveryHelper {
@@ -128,6 +137,7 @@ fn whos() -> Vec<Who> {
                 holder: _,
                 has_cli_sources: _,
                 turn_end: _,
+                automatic: _,
             } => {}
             Who::Observer => {}
             Who::RecoveryHelper {
@@ -257,6 +267,12 @@ fn notes() -> Vec<Note> {
             items: wait_items(),
             source_cwd: Some(PathBuf::from("/w/repo")),
         },
+        Note::Presented {
+            presentation: presentation_ids().remove(0),
+            items: presented_items(),
+            check_ins: check_in_lines(),
+            source_cwd: Some(PathBuf::from("/w/repo")),
+        },
         Note::Recover {
             opened_by: "opener".into(),
             n: u32::MAX,
@@ -275,6 +291,12 @@ fn notes() -> Vec<Note> {
             Note::Superseded => {}
             Note::Items {
                 items: _,
+                source_cwd: _,
+            } => {}
+            Note::Presented {
+                presentation: _,
+                items: _,
+                check_ins: _,
                 source_cwd: _,
             } => {}
             Note::Recover {
@@ -673,6 +695,81 @@ fn child_seens() -> Vec<ChildSeen> {
             ChildSeen::Started => {}
             ChildSeen::Stopped { tasks: _, agent: _ } => {}
         }
+    }
+    samples
+}
+
+fn presented_items() -> Vec<PresentedItem> {
+    let samples = wait_items()
+        .into_iter()
+        .map(|item| PresentedItem {
+            identity: "identity-1".into(),
+            item,
+        })
+        .collect::<Vec<_>>();
+    for s in &samples {
+        let PresentedItem {
+            identity: _,
+            item: _,
+        } = s;
+    }
+    samples
+}
+
+fn check_in_refs() -> Vec<CheckInRef> {
+    let samples = vec![CheckInRef { window: u64::MAX }];
+    for s in &samples {
+        let CheckInRef { window: _ } = s;
+    }
+    samples
+}
+
+fn check_in_lines() -> Vec<CheckInLine> {
+    let samples = vec![CheckInLine {
+        check_in: check_in_refs().remove(0),
+        desc: "long work".into(),
+        name: "work".into(),
+        run: true,
+        elapsed: u64::MAX,
+        expect: u64::MAX,
+    }];
+    for s in &samples {
+        let CheckInLine {
+            check_in: _,
+            desc: _,
+            name: _,
+            run: _,
+            elapsed: _,
+            expect: _,
+        } = s;
+    }
+    samples
+}
+
+fn wait_deliveries() -> Vec<WaitDelivery> {
+    let samples = vec![WaitDelivery {
+        presentation: presentation_ids().remove(0),
+        portion: portions().remove(0),
+    }];
+    for s in &samples {
+        let WaitDelivery {
+            presentation: _,
+            portion: _,
+        } = s;
+    }
+    samples
+}
+
+fn portions() -> Vec<Portion> {
+    let samples = vec![Portion {
+        identities: vec!["identity-1".into()],
+        check_ins: check_in_refs(),
+    }];
+    for s in &samples {
+        let Portion {
+            identities: _,
+            check_ins: _,
+        } = s;
     }
     samples
 }
@@ -1162,6 +1259,7 @@ fn document() -> Vec<(&'static str, Vec<Value>)> {
         ("WireVerdict", samples(wire_verdicts())),
         ("Frame", samples(frames())),
         ("TurnResult", samples(turn_results())),
+        ("WaitDelivery", samples(wait_deliveries())),
         ("question_state::Observation", samples(observations())),
         ("question_state::Key", samples(keys())),
         ("recovery::Reply", samples(replies())),
@@ -1176,6 +1274,10 @@ fn document() -> Vec<(&'static str, Vec<Value>)> {
         ("ChildReport", samples(child_reports())),
         ("ChildSeen", samples(child_seens())),
         ("PresentationId", samples(presentation_ids())),
+        ("PresentedItem", samples(presented_items())),
+        ("CheckInLine", samples(check_in_lines())),
+        ("CheckInRef", samples(check_in_refs())),
+        ("Portion", samples(portions())),
         ("SilentReason", samples(silent_reasons())),
         ("Tool", samples(tools())),
         ("WaitItem", samples(wait_items())),

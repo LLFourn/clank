@@ -3,7 +3,9 @@ use clank_core::ids::AgentLabel;
 use super::super::custody::Custody;
 use super::super::hosted::{Reading, Sources};
 use super::super::wire::Note;
-use super::{Client, Served, Wrote, client_refusal, registered_waiter, send_note};
+use super::{
+    Client, Served, Wrote, automatic_client, client_refusal, registered_waiter, send_note,
+};
 
 /// Whether an error means the author is GONE rather than unreadable.
 ///
@@ -63,12 +65,24 @@ pub(in super::super) fn serve_to(
     only: Option<&AgentLabel>,
     sources: &mut Sources,
 ) -> Vec<tokio::task::JoinHandle<Wrote>> {
-    present_to(repo, clients, state, only, sources, &mut Reading::afresh())
+    present_to(
+        repo,
+        clients,
+        state,
+        only,
+        sources,
+        &mut Reading::afresh(),
+        None,
+    )
 }
 
 /// Present `state` to `clients` — every one, or `only`'s — with what
-/// `sources` hold for them, read as `reading` says. The writers of the
-/// clients it retires.
+/// `sources` hold for them, read as `reading` says. With `custody`, an
+/// automatic wait is handed what its turn policy decides, and kept until
+/// it answers. Without it (a monitor that no longer owns the repo, or its
+/// stand-down) such a wait is served as any wait is, once at most, before
+/// it attaches to the monitor that decides. The writers of the clients it
+/// retires.
 pub(in super::super) fn present_to(
     repo: &std::path::Path,
     clients: &mut Vec<Client>,
@@ -76,6 +90,7 @@ pub(in super::super) fn present_to(
     only: Option<&AgentLabel>,
     sources: &mut Sources,
     reading: &mut Reading,
+    mut custody: Option<&mut Custody>,
 ) -> Vec<tokio::task::JoinHandle<Wrote>> {
     if clients.is_empty() {
         return Vec::new();
@@ -91,6 +106,7 @@ pub(in super::super) fn present_to(
     for mut client in clients.drain(..) {
         // A wait whose socket closed is the loop's to end, not a send's.
         if client.report.is_some()
+            || client.holds_presentation()
             || matches!(client.who, Served::Agent { .. }) && client.out.is_closed()
         {
             keep.push(client);
@@ -110,13 +126,24 @@ pub(in super::super) fn present_to(
             continue;
         }
         let mut unavailable = false;
-        let note = match &client.who {
+        let carrier = match (&client.who, custody.as_deref_mut()) {
+            (Served::Agent { .. }, Some(custody)) => {
+                automatic_client(repo, &client).map(|tool| (tool, custody))
+            }
+            _ => None,
+        };
+        let note = match (&client.who, carrier) {
             // No projection is derived for an observer, which is the
             // point: it asked to know the fold moved, and deriving
             // somebody's work to tell it that would be the duplicated
             // refold this plan exists to delete.
-            Served::Observer | Served::Helper { .. } => Note::Beat,
-            Served::Agent { author, .. } => {
+            (Served::Observer | Served::Helper { .. }, _) => Note::Beat,
+            (Served::Agent { author }, Some((tool, custody))) => {
+                let g = sources.gather(repo, Some(state), author, reading);
+                unavailable = !g.owed_known();
+                parked_wait(&client, author, tool, custody, &g)
+            }
+            (Served::Agent { author }, None) => {
                 let inputs = match crate::cli::wait::derive_wait_inputs(repo, author) {
                     Ok(inputs) => inputs,
                     Err(e) if revoked(&e) => {
@@ -177,22 +204,34 @@ pub(in super::super) fn present_to(
         // those conditions here would be two more branches saying what
         // the construction already says, and neither could be driven.
         client.unavailable = unavailable;
-        let woke = matches!(&note, Note::Items { .. });
+        let presented = matches!(&note, Note::Presented { .. });
+        let woke = presented || matches!(&note, Note::Items { .. });
         let author = match &client.who {
             Served::Agent { author, .. } => Some(author.clone()),
             Served::Observer | Served::Helper { .. } => None,
         };
         let sent = send_note(&client, &note);
+        if sent
+            && woke
+            && let Some(author) = &author
+            && !delivered.contains(author)
+        {
+            delivered.push(author.clone());
+        }
+        // Kept until it answers: its result, or its close without one, is
+        // what settles the presentation.
+        if sent && let Some(answering) = client.answering.as_mut().filter(|_| presented) {
+            answering.owed = true;
+            keep.push(client);
+            continue;
+        }
         if sent && !woke {
             keep.push(client);
             continue;
         }
-        if sent
-            && woke
-            && let Some(author) = author
-            && !delivered.contains(&author)
-        {
-            delivered.push(author);
+        if presented && let (Some(author), Some(custody)) = (&author, custody.as_deref_mut()) {
+            let g = sources.gather(repo, Some(state), author, &mut Reading::afresh());
+            custody.closed(author, client.conn, &g);
         }
         // This client is going, and its LAST frame may still be in its
         // queue. The writer drains it as the sender drops — while the
@@ -206,6 +245,33 @@ pub(in super::super) fn present_to(
     *clients = keep;
     sources.delivered(repo, &delivered);
     leaving
+}
+
+/// What `author`'s automatic wait in a session of `tool` is told: the
+/// presentation its turn policy hands that park, or a beat.
+fn parked_wait(
+    client: &Client,
+    author: &AgentLabel,
+    tool: clank_core::Tool,
+    custody: &mut Custody,
+    g: &crate::cli::turn_custody::Gathered,
+) -> Note {
+    let Some(session) = client
+        .holder
+        .as_ref()
+        .and_then(|h| clank_core::SessionId::parse(&h.session).ok())
+    else {
+        return Note::Beat;
+    };
+    match custody.serve_wait(author, client.conn, tool, &session, g) {
+        Some(handed) => Note::Presented {
+            presentation: handed.presentation,
+            items: handed.items,
+            check_ins: handed.check_ins,
+            source_cwd: std::env::current_dir().ok(),
+        },
+        None => Note::Beat,
+    }
 }
 
 /// Each agent's waits held here are its deliverers, the newest its park;
@@ -241,7 +307,8 @@ pub(in super::super) fn tend(
 
 /// Connection `conn` ended. A deliverer the monitor still held, or one
 /// whose presentation it carried failed with it, answered nothing: if it
-/// was its agent's park, the park is lost. One answered is neither.
+/// was its agent's park, the park is lost. One answered is neither: an
+/// automatic wait's result settles the presentation it was handed.
 pub(in super::super) fn ended(
     conn: u64,
     repo: &std::path::Path,
@@ -258,12 +325,28 @@ pub(in super::super) fn ended(
         Served::Agent { author } => Some(author.clone()),
         _ => None,
     });
+    let answer = gone
+        .iter()
+        .filter_map(|c| c.answering.as_ref().filter(|a| a.owed))
+        .find_map(|a| a.said.get().cloned());
     let mut leaving: Vec<_> = gone.into_iter().filter_map(|c| c.writer).collect();
     let Some(author) = held.or_else(|| custody.carrier(conn)) else {
         return leaving;
     };
     let g = sources.gather(repo, state, &author, &mut Reading::afresh());
-    custody.ended(&author, conn, &g);
+    match answer {
+        Some(line) => {
+            let settled = serde_json::from_str::<crate::cli::turn_wire::WaitDelivery>(&line)
+                .map_err(|e| format!("an unreadable result: {e}"))
+                .and_then(|delivery| custody.printed(&author, conn, delivery, &g));
+            if let Err(why) = settled {
+                eprintln!("monitor: refused `{author}`'s wait's delivery result: {why}");
+            }
+            custody.closed(&author, conn, &g);
+            custody.project(&author, &g);
+        }
+        None => custody.ended(&author, conn, &g),
+    }
     leaving.extend(serve_reports(
         repo,
         clients,

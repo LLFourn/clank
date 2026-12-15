@@ -33,19 +33,27 @@ is no tool-call registration handshake.
    outside any Grok or agy session is manual. The legacy `--automatic` flag is
    accepted and ignored.
 5. Before selecting even immediately pending work, the automatic wait connects
-   to the shared monitor using the existing author and tool/session fields. The
-   monitor derives current roster role, checks the binding, and refuses a second
-   connected automatic waiter for that same session. No additional identity or
+   to the shared monitor using the existing author and tool/session fields, and
+   says it is the session's automatic wait. The monitor derives current roster
+   role, checks the binding, and refuses a second connected automatic waiter for
+   that same session. A manual wait of the same session stands beside it and is
+   served the items it is owed, never a turn-policy presentation. No additional identity or
    reservation token crosses the protocol.
-6. The monitor routes pending work or parks the connection until work arrives.
+6. The monitor hands the wait what the turn policy hands any parked agent, or
+   parks the connection until there is some: while the agent attends, only
+   work its session has not received, and any attendance check-in due.
    Configured event sources are hosted once by the monitor. Automatic Grok waits
    use these sources; invocation-only `--event` sources require manual operation.
    A real disconnect/liveness failure causes normal monitor reattachment, not
    periodic retries or a local watcher that bypasses admission.
 7. Immediately before output the wait verifies the session still owns the agent
    and automatic mode remains on. It flushes the selected work, then records
-   exact-event first-delivery evidence while the binding still holds. Delivery
-   does not acknowledge an event or satisfy a required reply.
+   exact-event first-delivery evidence while the binding still holds. It then
+   reports on its connection which items and check-ins it printed, which is what
+   makes that work received and spends those check-ins; what a harness's output
+   limit left out, and everything handed to a wait that exits without that
+   report, stays owed. Delivery does not acknowledge an event or satisfy a required
+   reply.
 8. Grok owns the background task and its completion notification. The agent acts
    on the returned work, acknowledges only after handling it, and starts the next
    ordinary background wait when appropriate. Native SessionEnd releases only

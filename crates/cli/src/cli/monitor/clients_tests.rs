@@ -209,6 +209,7 @@ async fn a_writer_that_cannot_drain_gives_up_and_closes() {
         None,
         "codex".to_string(),
         Duration::from_millis(80),
+        Default::default(),
     ));
     out.try_send("one\n".to_string()).unwrap();
 
@@ -241,6 +242,7 @@ async fn a_writer_whose_peer_closed_gives_up() {
         // Long on purpose: only an ERROR can end this, not the
         // budget.
         Duration::from_secs(30),
+        Default::default(),
     ));
     // Enough to be certain of EPIPE rather than a short write.
     for _ in 0..CLIENT_QUEUE {

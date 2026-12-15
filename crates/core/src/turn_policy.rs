@@ -580,6 +580,32 @@ impl Presentation {
     pub fn expires(&self) -> Ms {
         self.handed.saturating_add(DELIVERY_RESULT_WITHIN)
     }
+
+    /// Only `portion` of it, which is all its carrier delivered. Its
+    /// receipts are those of the work kept, as `owed` holds it; and a
+    /// count made of work some of which went unseen counts nothing.
+    fn narrow(&mut self, portion: &Portion, owed: &[OwedItem]) {
+        let before = self.identities.len();
+        self.identities.retain(|i| portion.identities.contains(i));
+        self.check_ins.retain(|c| portion.check_ins.contains(c));
+        let kept: Vec<&String> = owed
+            .iter()
+            .filter(|o| self.identities.contains(&o.identity))
+            .flat_map(|o| &o.receipts)
+            .collect();
+        self.receipts.retain(|r| kept.contains(&r));
+        if self.identities.len() != before {
+            self.repeat = RepeatDecision::Uncounted;
+        }
+    }
+}
+
+/// What of a presentation a carrier that bounds its output delivered: the
+/// work, by identity, and the check-ins it printed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Portion {
+    pub identities: Vec<String>,
+    pub check_ins: Vec<CheckInRef>,
 }
 
 /// Text a verdict carries that is not work.
@@ -792,6 +818,9 @@ pub enum Event {
     /// Only from the connection that carried the in-flight presentation.
     /// The agent starts a turn on it.
     Delivered(PresentationId),
+    /// [`Event::Delivered`] from a carrier that bounds what it prints: only
+    /// `Portion` reached the agent, and the rest stays owed.
+    DeliveredPortion(PresentationId, Portion),
     /// The emit failed, or the hook's connection closed without a result:
     /// the monitor turns a closed connection into this, so every
     /// presentation resolves. Terminal: no later success can exist.
@@ -818,6 +847,10 @@ pub enum Event {
     /// A native handoff Stop: answered by [`handoff_verdict`], and its
     /// listing resolves and ends declarations as a Stop's does.
     NativeTurnEnd(Handoff),
+    /// The session's background `clank wait`, on a harness whose Stop hands
+    /// off, is served: it is handed what a parked Stop would be, or nothing.
+    /// Its result comes on the wait's own connection.
+    Waiting(SessionId),
     /// The facts changed with no event of the agent's own: an owed-work
     /// change still ends the repeat episode.
     Observed,
@@ -1322,7 +1355,7 @@ impl SessionState {
             .filter(|p| facts.now >= p.expires())
             .map(|p| p.id.clone())
         {
-            Some(id) => self.settle(id, Resolution::Failed, facts),
+            Some(id) => self.settle(id, Resolution::Failed, None, facts),
             None => ResultOutcome::InTime,
         }
     }
@@ -1387,8 +1420,15 @@ impl SessionState {
         let out = match event {
             Event::TurnEnd(report) => Output::Verdict(self.turn_end(report, facts)),
             Event::Attend(req) => Output::Attend(self.attend(req, facts)),
-            Event::Delivered(id) => Output::Result(self.settle(id, Resolution::Delivered, facts)),
-            Event::EmitFailed(id) => Output::Result(self.settle(id, Resolution::Failed, facts)),
+            Event::Delivered(id) => {
+                Output::Result(self.settle(id, Resolution::Delivered, None, facts))
+            }
+            Event::DeliveredPortion(id, portion) => {
+                Output::Result(self.settle(id, Resolution::Delivered, Some(portion), facts))
+            }
+            Event::EmitFailed(id) => {
+                Output::Result(self.settle(id, Resolution::Failed, None, facts))
+            }
             Event::ResultOverdue => Output::Result(self.overdue(facts)),
             Event::CheckInDue | Event::Observed => Output::Effects(Vec::new()),
             Event::Parked(report) => Output::Verdict(self.parked(report, facts, Carrier::Held)),
@@ -1397,6 +1437,7 @@ impl SessionState {
             }
             Event::SessionStart(session) => Output::Verdict(self.session_start(session, facts)),
             Event::NativeTurnEnd(handoff) => Output::Verdict(self.native_turn_end(handoff, facts)),
+            Event::Waiting(session) => Output::Verdict(self.waiting(session, facts)),
         };
         // A notice wakes the agent with no result to wait for: it is past
         // its Stop as soon as the hook is told.
@@ -1744,9 +1785,9 @@ impl SessionState {
 
     /// A native Stop: its listing does for declarations what a Stop's
     /// does, a placed one is kept as the session's last Stop, and the
-    /// waiter verdict is [`handoff_verdict`]'s. It is the harness's one
-    /// evidence that a turn has ended, so it, never the background wait,
-    /// carries the check-ins owed, beside any request for that wait.
+    /// waiter verdict is [`handoff_verdict`]'s. It carries the check-ins
+    /// owed beside any request for that wait; one falling due while the
+    /// agent idles on its wait is that wait's to carry ([`Event::Waiting`]).
     ///
     /// On a harness whose wakes read as fresh turns
     /// ([`crate::harness::Adapter::wakes_read_as_fresh`]) an ask is
@@ -1873,6 +1914,19 @@ impl SessionState {
         self.with_feedback(verdict, facts)
     }
 
+    /// A hand-off harness parks in its wait, so the wait is answered as a
+    /// park is: attendance quiets the same work whichever carrier holds the
+    /// agent. Declaration feedback stays with the Stop, which reports it.
+    fn waiting(&mut self, session: SessionId, facts: &Facts<'_>) -> Verdict {
+        if facts.binding != Some(&session) || !self.bound(facts) {
+            return Verdict::Silent(SilentWhy::StaleBinding);
+        }
+        if let Some(gated) = drive_gate(facts) {
+            return gated;
+        }
+        self.deliver_or_park(facts, None, Carrier::Wait)
+    }
+
     fn session_start(&mut self, session: SessionId, facts: &Facts<'_>) -> Verdict {
         if facts.binding != Some(&session) || !self.bound(facts) {
             return Verdict::Silent(SilentWhy::StaleBinding);
@@ -1964,7 +2018,7 @@ impl SessionState {
         facts: &Facts<'_>,
     ) -> Vec<CheckInLine> {
         let at_turn_end = match carrier {
-            Carrier::Stop | Carrier::Held | Carrier::NativeStop => true,
+            Carrier::Stop | Carrier::Held | Carrier::NativeStop | Carrier::Wait => true,
             Carrier::Compacted => {
                 place.is_some_and(|p| self.stopped.as_ref().is_some_and(|s| s.stands_in(p)))
             }
@@ -2103,12 +2157,19 @@ impl SessionState {
     /// and is the only evidence that its work was received. It spends the
     /// check-ins it carried, but only for entries still in the expectation
     /// it was presented for: one renewed meanwhile keeps its new one. The
-    /// agent starts a turn on it.
-    fn settle(&mut self, id: PresentationId, how: Resolution, facts: &Facts<'_>) -> ResultOutcome {
+    /// agent starts a turn on it. With a `portion`, only that much of the
+    /// presentation succeeded.
+    fn settle(
+        &mut self,
+        id: PresentationId,
+        how: Resolution,
+        portion: Option<Portion>,
+        facts: &Facts<'_>,
+    ) -> ResultOutcome {
         if !self.bound(facts) {
             return ResultOutcome::ProtocolViolation(id);
         }
-        let Some(p) = self.outstanding.take_if(|p| p.id == id) else {
+        let Some(mut p) = self.outstanding.take_if(|p| p.id == id) else {
             return if self.resolved == Some((id.clone(), how)) {
                 ResultOutcome::Duplicate
             } else {
@@ -2119,6 +2180,9 @@ impl SessionState {
         let broken = std::mem::take(&mut self.outstanding_episode_broken);
         if how == Resolution::Failed {
             return ResultOutcome::Resolved(Vec::new());
+        }
+        if let Some(portion) = portion {
+            p.narrow(&portion, facts.owed);
         }
         self.stopped = None;
         for entry in &mut self.attendances {
@@ -2315,7 +2379,7 @@ fn still_owed(entry: &Entry, presented: &CheckInRef) -> bool {
 /// What a presentation is made for, by which report carries it. A Stop
 /// as it is reported, and the very report a park holds for it, are the
 /// agent sitting at a turn's end with its hook passing on what it is told,
-/// and so is Grok's native Stop. A compaction is a new report, at that turn's end only while both it and
+/// and so are a native Stop and the wait a hand-off leaves. A compaction is a new report, at that turn's end only while both it and
 /// the Stop read a record and it has not moved ([`Stopped::stands_in`]):
 /// missing or contradicting placement is no evidence. Only those carry a
 /// check-in; a session start's context may never reach the model.
@@ -2326,6 +2390,11 @@ enum Carrier {
     Compacted,
     /// Grok's native Stop, which answers at once and parks nothing.
     NativeStop,
+    /// A hand-off harness's background wait. Nothing reports such an
+    /// agent's turn starting, so a check-in its wait carries may reach it
+    /// mid-turn; left to its Stop alone, one owed an agent idling on that
+    /// wait would never be delivered.
+    Wait,
     SessionStart,
 }
 

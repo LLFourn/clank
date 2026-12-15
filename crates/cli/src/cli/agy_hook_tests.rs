@@ -47,8 +47,8 @@ fn an_unreadable_payload_is_a_diagnostic() {
 /// bound conversation under auto mode, is that conversation's automatic
 /// wait: its session is the one agy exports, and its delivery is recorded
 /// for it. Under auto off it is no wait at all, never a manual one, with
-/// or without the legacy `--automatic`; as a hook's own child it is
-/// manual.
+/// or without the legacy `--automatic`; as a hook's own child, or an
+/// observer (`--for`), it is manual.
 #[test]
 fn a_bare_wait_in_an_agy_conversation_is_its_automatic_wait() {
     use super::super::wait::{Route, route};
@@ -94,6 +94,9 @@ fn a_bare_wait_in_an_agy_conversation_is_its_automatic_wait() {
     args.die_with_owner = true;
     assert!(matches!(route(&args, &env).unwrap(), Route::Manual));
     args.die_with_owner = false;
+    args.r#for = Some(crate::cli::WaitFor::Commit);
+    assert!(matches!(route(&args, &env).unwrap(), Route::Manual));
+    args.r#for = None;
     crate::agent_store::set_auto_mode(&repo, &label, clank_core::AutoMode::Off).unwrap();
     for legacy in [false, true] {
         args.automatic = legacy;

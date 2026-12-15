@@ -51,6 +51,7 @@ async fn a_retirement_writes_the_last_frame_before_it_goes() {
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     }];
 
     let state = crate::repo_state::RepoState::empty(repo.path().to_path_buf());
@@ -121,6 +122,7 @@ async fn a_task_that_ended_badly_is_never_counted_as_delivered() {
             unavailable: false,
             report: None,
             farewell: None,
+            answering: Default::default(),
         }
     };
 
@@ -181,6 +183,7 @@ async fn a_finished_writer_behind_a_stalled_one_is_still_counted() {
             unavailable: false,
             report: None,
             farewell: None,
+            answering: Default::default(),
         }
     };
 
@@ -357,6 +360,7 @@ async fn an_admission_arriving_during_the_cutoff_is_claimed_and_flushed() {
             unavailable: false,
             report: None,
             farewell: None,
+            answering: Default::default(),
         }))
         .unwrap();
     // And a second successor, which is answered on its own
@@ -469,6 +473,7 @@ async fn an_emission_accepted_before_the_cutoff_still_reaches_its_client() {
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     }]);
 
     sources.host(hosted);
@@ -597,6 +602,7 @@ async fn a_client_admitted_during_the_cutoff_still_gets_its_transient() {
             unavailable: false,
             report: None,
             farewell: None,
+            answering: Default::default(),
         }))
         .unwrap();
 

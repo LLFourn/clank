@@ -529,6 +529,7 @@ fn every_frame_round_trips() {
             }),
             has_cli_sources: true,
             turn_end: None,
+            automatic: false,
         },
     };
     let back: Hello = serde_json::from_str(&serde_json::to_string(&hello).unwrap()).unwrap();

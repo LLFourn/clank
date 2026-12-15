@@ -1789,6 +1789,121 @@ fn a_session_start_presents_only_unreceived_work_while_attending() {
     assert_eq!(identities, ["event:b"]);
 }
 
+fn waiting() -> Event {
+    Event::Waiting(session())
+}
+
+/// A hand-off harness parks in its background wait, so the wait is
+/// answered as a parked Stop is: while attending, received work leaves it
+/// parked and only unreceived work is handed to it.
+#[test]
+fn a_wait_is_handed_only_unreceived_work_while_attending() {
+    let s = session();
+    let a = owed("gate:a", "read:a");
+    let mut st = received_then(&s, &a, run("test run", 7001));
+    assert_eq!(
+        verdict(st.step(waiting(), &facts(T0 + MINUTE, &s, &a))),
+        Verdict::Park
+    );
+    let ab = [a[0].clone(), owed("event:b", "read:b")[0].clone()];
+    let (_, identities) = presented(verdict(st.step(waiting(), &facts(T0 + MINUTE, &s, &ab))));
+    assert_eq!(identities, ["event:b"]);
+}
+
+/// What a wait was handed is received only once its delivery is reported:
+/// a failed one leaves its work and check-in owed to the next carrier, and
+/// a delivered one spends the check-in, so it reaches the agent once.
+#[test]
+fn a_wait_spends_its_check_in_only_when_delivered() {
+    let s = session();
+    let mut st = SessionState::new(s.clone());
+    st.step(run("test run", 7001), &facts(T0, &s, &[]));
+    let due = T0 + 11 * MINUTE;
+    let (failed, names) = checked_in(verdict(st.step(waiting(), &facts(due, &s, &[]))));
+    assert_eq!(names, ["test run"]);
+    settled(st.step(Event::EmitFailed(failed), &facts(due, &s, &[])));
+    let (delivered, _) = checked_in(verdict(st.step(waiting(), &facts(due, &s, &[]))));
+    committed(st.step(Event::Delivered(delivered), &facts(due, &s, &[])));
+    assert_eq!(
+        verdict(st.step(waiting(), &facts(due + 1, &s, &[]))),
+        Verdict::Park
+    );
+}
+
+/// A wait that prints only part of what it was handed receives only that
+/// part: the work it left out is handed to the next wait, though the
+/// attendance quiets what it did print.
+#[test]
+fn a_wait_receives_only_the_work_it_printed() {
+    let s = session();
+    let ab = [
+        owed("event:a", "read:a")[0].clone(),
+        owed("event:b", "read:b")[0].clone(),
+    ];
+    let mut st = SessionState::new(s.clone());
+    st.step(declare("reviewers"), &facts(T0, &s, &ab));
+    let (p, identities) = presented(verdict(st.step(waiting(), &facts(T0 + 1, &s, &ab))));
+    assert_eq!(identities, ["event:a", "event:b"]);
+    let printed = Portion {
+        identities: vec!["event:a".into()],
+        check_ins: Vec::new(),
+    };
+    committed(st.step(Event::DeliveredPortion(p, printed), &facts(T0 + 1, &s, &ab)));
+    let (_, identities) = presented(verdict(st.step(waiting(), &facts(T0 + 2, &s, &ab))));
+    assert_eq!(identities, ["event:b"]);
+}
+
+/// Each check-in a wait was handed is spent only if it printed it: the
+/// rest stay owed to the next carrier.
+#[test]
+fn a_wait_spends_only_the_check_ins_it_printed() {
+    let s = session();
+    let mut st = SessionState::new(s.clone());
+    st.step(run("first run", 7001), &facts(T0, &s, &[]));
+    st.step(run("second run", 7002), &facts(T0, &s, &[]));
+    let due = T0 + 11 * MINUTE;
+    let v = verdict(st.step(waiting(), &facts(due, &s, &[])));
+    let first = check_in_of(&v).unwrap()[0].check_in.clone();
+    let (p, names) = checked_in(v);
+    assert_eq!(names, ["first run", "second run"]);
+    let printed = Portion {
+        identities: Vec::new(),
+        check_ins: vec![first],
+    };
+    committed(st.step(Event::DeliveredPortion(p, printed), &facts(due, &s, &[])));
+    let (_, names) = checked_in(verdict(st.step(waiting(), &facts(due + 1, &s, &[]))));
+    assert_eq!(names, ["second run"]);
+}
+
+/// Ending the attendance releases what it quieted to the wait, as it does
+/// to a parked Stop.
+#[test]
+fn a_cleared_attendance_hands_its_wait_the_received_work() {
+    let s = session();
+    let a = owed("gate:a", "read:a");
+    let mut st = received_then(&s, &a, declare("reviewers"));
+    assert_eq!(
+        verdict(st.step(waiting(), &facts(T0 + 1, &s, &a))),
+        Verdict::Park
+    );
+    st.step(clear_all(), &facts(T0 + 1, &s, &a));
+    let (_, identities) = presented(verdict(st.step(waiting(), &facts(T0 + 2, &s, &a))));
+    assert_eq!(identities, ["gate:a"]);
+}
+
+/// A wait of a session that no longer holds the label is handed nothing.
+#[test]
+fn a_stale_wait_is_handed_nothing() {
+    let other = other_session();
+    let a = owed("gate:a", "read:a");
+    let mut st = SessionState::new(other.clone());
+    assert_eq!(
+        verdict(st.step(waiting(), &facts(T0, &other, &a))),
+        Verdict::Silent(SilentWhy::StaleBinding)
+    );
+    assert!(st.outstanding.is_none());
+}
+
 #[test]
 fn quieted_work_is_neither_presented_nor_counted() {
     let s = session();
