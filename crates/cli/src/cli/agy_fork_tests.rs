@@ -366,34 +366,21 @@ fn a_missing_source_is_refused_and_any_other_failure_after_sending_is_unknown() 
 /// `initialize` with `init` and `session/fork` with `fork`, or with
 /// `fork` empty never answers it, leaving a grandchild in its group.
 fn standing_in(init: &str, fork: &str) -> (tempfile::TempDir, Backend) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let program = root.join("agy");
     std::fs::write(root.join("init.json"), init).unwrap();
     std::fs::write(root.join("fork.json"), fork).unwrap();
-    std::fs::write(
-        &program,
-        "#!/bin/sh\n\
-         d=$(dirname \"$0\")\n\
-         printf '%s\\n' \"$@\" > \"$d/args\"\n\
-         pwd -P > \"$d/cwd\"\n\
-         env > \"$d/env\"\n\
-         IFS= read -r line; printf '%s\\n' \"$line\" >> \"$d/requests\"; cat \"$d/init.json\"\n\
-         IFS= read -r line; printf '%s\\n' \"$line\" >> \"$d/requests\"\n\
-         if [ -s \"$d/fork.json\" ]; then cat \"$d/fork.json\"; exit 0; fi\n\
-         sleep 600 &\n\
-         echo $! > \"$d/grandchild\"\n\
-         wait\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Committed, not written here: on Linux exec'ing a script a sibling
+    // test's fork still holds open for writing fails with ETXTBSY.
+    let program =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy/acp_stand_in.sh");
     let work = root.join("work");
     std::fs::create_dir(&work).unwrap();
     let backend = Backend {
         program: program.to_string_lossy().into_owned(),
         env: BTreeMap::from([
             ("PROFILE_MARK".to_string(), "p".to_string()),
+            ("AGY_STAND_IN".to_string(), root.to_string_lossy().into_owned()),
             (
                 crate::agent_env::ENV_CLANK_AGENT.to_string(),
                 "foreign".to_string(),
