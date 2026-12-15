@@ -125,6 +125,7 @@ impl Handing {
             out,
             writer: None,
             farewell: None,
+            answering: Default::default(),
             shown: Default::default(),
             conn,
             admitted: Default::default(),

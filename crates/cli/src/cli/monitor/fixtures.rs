@@ -77,6 +77,7 @@ pub(super) fn agent(author: &str) -> Who {
         holder: None,
         has_cli_sources: false,
         turn_end: None,
+        automatic: false,
     }
 }
 
@@ -144,6 +145,7 @@ pub(super) fn registry(
             unavailable: false,
             report: None,
             farewell: None,
+            answering: Default::default(),
         });
         peers.push(theirs);
     }
@@ -266,4 +268,26 @@ pub(super) fn unavailable_in(
         })
         .0
     })
+}
+
+/// The line an automatic wait answers `note`, a presentation it was
+/// handed, with when it printed all of it.
+pub(super) fn printed_whole(note: &Note) -> String {
+    let Note::Presented {
+        presentation,
+        items,
+        check_ins,
+        ..
+    } = note
+    else {
+        panic!("not a presentation: {note:?}")
+    };
+    let delivery = crate::cli::turn_wire::WaitDelivery {
+        presentation: presentation.clone(),
+        portion: clank_core::turn_policy::Portion {
+            identities: items.iter().map(|p| p.identity.clone()).collect(),
+            check_ins: check_ins.iter().map(|l| l.check_in.clone()).collect(),
+        },
+    };
+    format!("{}\n", serde_json::to_string(&delivery).unwrap())
 }

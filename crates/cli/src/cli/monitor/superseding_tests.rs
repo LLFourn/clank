@@ -55,6 +55,7 @@ fn parked(
             unavailable: false,
             report: None,
             farewell: Some(farewell),
+            answering: Default::default(),
         },
         queued,
         last,
@@ -158,6 +159,7 @@ async fn the_farewell_survives_a_full_queue() {
         Some(last),
         "claude".into(),
         Duration::from_secs(2),
+        Default::default(),
     ));
     let client = Client {
         who: agent(),
@@ -170,6 +172,7 @@ async fn the_farewell_survives_a_full_queue() {
         unavailable: false,
         report: None,
         farewell: Some(farewell),
+        answering: Default::default(),
     };
     let writer = supersede(client).unwrap();
     let mut lines = tokio::io::BufReader::new(theirs).lines();

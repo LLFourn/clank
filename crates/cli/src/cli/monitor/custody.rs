@@ -364,6 +364,30 @@ impl Custody {
         self.turns.result(author, conn, result, g)
     }
 
+    /// Settle the answer `author`'s automatic wait on `conn` gave.
+    pub(super) fn printed(
+        &mut self,
+        author: &AgentLabel,
+        conn: u64,
+        delivery: crate::cli::turn_wire::WaitDelivery,
+        g: &crate::cli::turn_custody::Gathered,
+    ) -> Result<(), String> {
+        self.turns.printed(author, conn, delivery, g)
+    }
+
+    /// What `author`'s automatic wait on `conn`, of `tool` session
+    /// `session`, is handed by its turn policy, if anything.
+    pub(super) fn serve_wait(
+        &mut self,
+        author: &AgentLabel,
+        conn: u64,
+        tool: clank_core::Tool,
+        session: &clank_core::SessionId,
+        g: &crate::cli::turn_custody::Gathered,
+    ) -> Option<crate::cli::turn_custody::Handed> {
+        self.turns.serve_wait(author, conn, tool, session, g)
+    }
+
     /// The installation may have moved, which a decision a stale build
     /// could not store waits on.
     pub(super) fn installed(

@@ -17,6 +17,7 @@ fn a_client_attaches_and_the_monitor_hears_who_it_is() {
             holder: holder.clone(),
             has_cli_sources: true,
             turn_end: None,
+            automatic: false,
         },
     );
     assert!(matches!(got, Attached::Shared(_)), "{got:?}");
@@ -29,6 +30,7 @@ fn a_client_attaches_and_the_monitor_hears_who_it_is() {
             holder,
             has_cli_sources: true,
             turn_end: None,
+            automatic: false,
         },
         "the whole identity travelled, pair and sources alike"
     );

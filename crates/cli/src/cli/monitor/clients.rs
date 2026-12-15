@@ -72,6 +72,20 @@ pub(super) struct Client {
     /// Its last serve met a log another process held, so what it was told
     /// lacks that log: the contention retry serves it again.
     pub(super) unavailable: bool,
+    /// Set for its hand-off session's automatic wait, as its hello said:
+    /// the one carrier its turn policy hands presentations. Any other wait
+    /// is served the items it is owed.
+    pub(super) answering: Option<Answering>,
+}
+
+/// An automatic wait's side of a presentation it was handed.
+#[derive(Debug, Default)]
+pub(super) struct Answering {
+    /// It holds a presentation, so it is handed nothing more and is no
+    /// longer a wait.
+    pub(super) owed: bool,
+    /// The one line its peer said, which its writer reads: the result.
+    pub(super) said: std::sync::Arc<std::sync::OnceLock<String>>,
 }
 
 /// When a connection was admitted, and the build its client said it runs.
@@ -154,9 +168,9 @@ pub(super) fn admit_into(
     *clients = live;
     let duplicate = automatic_client(repo, &client)
         .filter(|_| {
-            clients
-                .iter()
-                .any(|old| old.holder == client.holder && old.who == client.who)
+            clients.iter().any(|old| {
+                old.answering.is_some() && old.holder == client.holder && old.who == client.who
+            })
         })
         .map(|tool| {
             format!(
@@ -216,6 +230,7 @@ pub(super) fn admit_into(
             None,
             sources,
             &mut Reading::afresh(),
+            Some(custody),
         ));
         clients.append(&mut arriving);
         return leaving;
@@ -224,11 +239,14 @@ pub(super) fn admit_into(
     leaving
 }
 
-/// The harness of `client`'s automatic wait, when it is one: an agent's
-/// wait holding a session of a harness whose Stop hands off, under auto
-/// mode.
-fn automatic_client(repo: &std::path::Path, client: &Client) -> Option<clank_core::Tool> {
-    let Served::Agent { author } = &client.who else {
+/// The harness of `client`'s automatic wait, when it is one: a wait that
+/// said it is its session's automatic one, holding a session of a harness
+/// whose Stop hands off, under auto mode.
+pub(super) fn automatic_client(
+    repo: &std::path::Path,
+    client: &Client,
+) -> Option<clank_core::Tool> {
+    let (Served::Agent { author }, Some(_)) = (&client.who, &client.answering) else {
         return None;
     };
     let tool = client
@@ -277,6 +295,7 @@ pub(super) fn served_for(repo: &std::path::Path, who: Who) -> Result<Served, Wel
                 holder: None,
                 has_cli_sources: false,
                 turn_end: None,
+                automatic: false,
             },
         )? {
             Served::Agent { author } => Ok(Served::Helper { author }),
@@ -408,14 +427,17 @@ pub(super) async fn admit(
         Greeting::Obsolete(_) => unreachable!("returned above"),
         Greeting::Client(hello) => served_for(repo, hello.who.clone()).map(|who| {
             let hello = *hello;
-            let (holder, report) = match hello.who {
+            let (holder, report, automatic) = match hello.who {
                 Who::Agent {
-                    holder, turn_end, ..
-                } => (holder, turn_end),
-                Who::RecoveryHelper { holder, .. } => (Some(holder), None),
-                Who::Observer | Who::Control { .. } => (None, None),
+                    holder,
+                    turn_end,
+                    automatic,
+                    ..
+                } => (holder, turn_end, automatic),
+                Who::RecoveryHelper { holder, .. } => (Some(holder), None, false),
+                Who::Observer | Who::Control { .. } => (None, None, false),
             };
-            (who, holder, report, hello.build)
+            (who, holder, report, automatic, hello.build)
         }),
     };
 
@@ -427,12 +449,13 @@ pub(super) async fn admit(
         .write_all(format!("{}\n", serde_json::to_string(&welcome)?).as_bytes())
         .await?;
 
-    let (who, holder, report, build) = admitted.map_err(|d| anyhow::anyhow!("{d:?}"))?;
+    let (who, holder, report, automatic, build) = admitted.map_err(|d| anyhow::anyhow!("{d:?}"))?;
     if let Served::Agent { author, .. } = &who {
         tracing::debug!(%author, "monitor agent wait admitted");
     }
     let (out, queued) = tokio::sync::mpsc::channel(CLIENT_QUEUE);
     let (farewell, last) = tokio::sync::oneshot::channel();
+    let answering = automatic.then(Answering::default);
     let (writer, report) = match report {
         // A report is answered on this connection and its result read
         // back from it, so the read side outlives the writer: the result
@@ -464,6 +487,10 @@ pub(super) async fn admit(
                 Some(last),
                 who.name(),
                 WRITE_BUDGET,
+                answering
+                    .as_ref()
+                    .map(|a| a.said.clone())
+                    .unwrap_or_default(),
             )),
             None,
         ),
@@ -481,6 +508,7 @@ pub(super) async fn admit(
         },
         report,
         farewell: Some(farewell),
+        answering,
         unavailable: false,
     }))
 }
@@ -558,23 +586,37 @@ pub(super) async fn write_to(
     queued: tokio::sync::mpsc::Receiver<String>,
     author: String,
 ) -> Wrote {
-    write_to_within(socket, queued, None, author, WRITE_BUDGET).await
+    write_to_within(
+        socket,
+        queued,
+        None,
+        author,
+        WRITE_BUDGET,
+        Default::default(),
+    )
+    .await
 }
 
 /// [`write_to`] with the budget supplied, so giving up is testable
-/// without waiting the production two seconds.
+/// without waiting the production two seconds. Whatever the peer says ends
+/// it; a whole first line is kept in `said`.
 async fn write_to_within(
     socket: tokio::net::UnixStream,
     queued: tokio::sync::mpsc::Receiver<String>,
     farewell: Option<tokio::sync::oneshot::Receiver<String>>,
     author: String,
     budget: Duration,
+    said: std::sync::Arc<std::sync::OnceLock<String>>,
 ) -> Wrote {
-    use tokio::io::AsyncReadExt;
-    let (mut read, write) = socket.into_split();
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+    const MAX_LINE: u64 = 64 * 1024;
+    let (read, write) = socket.into_split();
     let unexpected = async move {
-        let mut byte = [0u8; 1];
-        let _ = read.read(&mut byte).await;
+        let mut line = String::new();
+        let mut read = tokio::io::BufReader::new(read).take(MAX_LINE);
+        if read.read_line(&mut line).await.is_ok() && line.ends_with('\n') {
+            let _ = said.set(line.trim_end().to_string());
+        }
     };
     let wrote = write_queued(write, queued, farewell, author, budget, unexpected).await;
     CLIENT_GONE.notify_one();
@@ -626,7 +668,9 @@ async fn write_queued(
 /// the wait exits.
 pub(super) fn registered_waiter(c: &Client) -> Option<(&AgentLabel, &str)> {
     match (&c.who, &c.holder, &c.report) {
-        (Served::Agent { author }, Some(holder), None) if !c.out.is_closed() => {
+        (Served::Agent { author }, Some(holder), None)
+            if !c.out.is_closed() && !c.holds_presentation() =>
+        {
             Some((author, holder.session.as_str()))
         }
         _ => None,
@@ -654,7 +698,10 @@ pub(super) fn waiter(c: &Client) -> Option<(AgentLabel, crate::cli::recovery::Wa
         return None;
     };
     let holder = c.holder.as_ref()?;
-    if c.out.is_closed() || c.report.as_ref().is_some_and(|r| !r.report.parks()) {
+    if c.out.is_closed()
+        || c.holds_presentation()
+        || c.report.as_ref().is_some_and(|r| !r.report.parks())
+    {
         return None;
     }
     Some((
@@ -740,13 +787,16 @@ pub(super) fn report_deadline(clients: &[Client]) -> Option<u64> {
 /// given up — both are retirement. A frame that will not serialise is
 /// this process's fault rather than the client's, so it costs nothing.
 /// Whether `old` is the same agent session's wait as `new`: both an
-/// agent's, for one author, with one and the same holder.
+/// agent's, for one author, with one and the same holder, and both its
+/// automatic wait or neither. A manual wait beside the automatic one is
+/// another wait, not its replacement.
 fn same_wait(old: &Client, new: &Client) -> bool {
     matches!(
         (&old.who, &new.who),
         (Served::Agent { author: a }, Served::Agent { author: b }) if a == b
     ) && old.holder.is_some()
         && old.holder == new.holder
+        && old.answering.is_some() == new.answering.is_some()
 }
 
 /// Retire `client` because a newer wait of its session was admitted: its
@@ -761,6 +811,11 @@ fn supersede(client: Client) -> Option<tokio::task::JoinHandle<Wrote>> {
 }
 
 impl Client {
+    /// Whether it holds a presentation it has not answered.
+    pub(super) fn holds_presentation(&self) -> bool {
+        self.answering.as_ref().is_some_and(|a| a.owed)
+    }
+
     /// Drop this client's queue, which ends its writer once it has
     /// written what is queued: that writer, to observe as it ends.
     pub(super) fn hang_up(self) -> Option<tokio::task::JoinHandle<Wrote>> {
@@ -1011,6 +1066,9 @@ impl Clients {
         }
     }
 
+    /// Present to every client, or `only`'s. An automatic wait is answered
+    /// by `custody`'s turn policy when the monitor holds it, so only an
+    /// owner presents to one as its park.
     pub(super) fn present(
         &mut self,
         repo: &std::path::Path,
@@ -1018,8 +1076,9 @@ impl Clients {
         only: Option<&AgentLabel>,
         sources: &mut Sources,
         reading: &mut Reading,
+        custody: Option<&mut Custody>,
     ) {
-        let leaving = present_to(repo, &mut self.list, state, only, sources, reading);
+        let leaving = present_to(repo, &mut self.list, state, only, sources, reading, custody);
         self.leaving.extend(leaving);
     }
 
@@ -1097,6 +1156,7 @@ impl Clients {
                         unavailable: false,
                         report: None,
                         farewell: None,
+                        answering: Default::default(),
                     };
                     send_note(
                         &client,

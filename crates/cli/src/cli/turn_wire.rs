@@ -3,7 +3,7 @@
 //! the one delivery result the child forwards on the same connection.
 
 use clank_core::turn_policy::{
-    ChildReport, Ms, PresentationId, TaskSnapshot, TurnEndReport, TurnPlace,
+    ChildReport, Ms, Portion, PresentationId, TaskSnapshot, TurnEndReport, TurnPlace,
 };
 use clank_core::{HookOutcome, SessionId, SilentReason, Tool};
 
@@ -234,7 +234,25 @@ impl Frame {
     }
 }
 
-/// How emitting a presentation went, from the connection that carried it.
+/// A work item a presentation carries, with the identity its delivery
+/// result names it by.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PresentedItem {
+    pub(crate) identity: String,
+    pub(crate) item: clank_core::wait::WaitItem,
+}
+
+/// An automatic wait's one answer to the presentation it was handed: what
+/// of it it printed. A wait has no whole delivery to report: its harness
+/// may cut its output, so only what it printed reached the agent.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct WaitDelivery {
+    pub(crate) presentation: PresentationId,
+    pub(crate) portion: Portion,
+}
+
+/// How emitting a presentation went, from the hook connection that carried
+/// it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub(crate) enum TurnResult {

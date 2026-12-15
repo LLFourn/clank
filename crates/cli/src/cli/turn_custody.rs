@@ -43,7 +43,8 @@ pub(crate) struct Gathered {
     blocked: bool,
     /// `None` before the monitor has folded the repo, or while one of the
     /// agent's logs is held by another process: what is owed is not known.
-    owed: Option<Vec<(OwedItem, WaitItem)>>,
+    /// Each item as the policy, a wake's text and a wait's frame take it.
+    owed: Option<Vec<(OwedItem, WaitItem, clank_core::wait::WaitItem)>>,
     /// The monitor holds a live registration of this agent's session's
     /// background `clank wait`. Never true without a monitor.
     waiter: bool,
@@ -172,7 +173,7 @@ impl Gathered {
 
     fn owed_now(&self, custody: Option<&SessionState>) -> Vec<OwedItem> {
         match &self.owed {
-            Some(owed) => owed.iter().map(|(o, _)| o.clone()).collect(),
+            Some(owed) => owed.iter().map(|(o, _, _)| o.clone()).collect(),
             // Unknown is not "nothing": standing in the counted items
             // keeps an unfolded step from ending the repeat episode.
             None => custody
@@ -205,10 +206,12 @@ pub(crate) fn role_failure(author: &AgentLabel, e: &anyhow::Error) -> String {
 fn owed_items(
     items: &[clank_core::wait::WaitItem],
     source_cwd: Option<&Path>,
-) -> Vec<(OwedItem, WaitItem)> {
-    super::wake_render::mirror(items, source_cwd)
-        .into_iter()
-        .map(|item| {
+) -> Vec<(OwedItem, WaitItem, clank_core::wait::WaitItem)> {
+    items
+        .iter()
+        .filter_map(|original| {
+            let item =
+                super::wake_render::mirror(std::slice::from_ref(original), source_cwd).pop()?;
             let mut receipts: Vec<String> =
                 super::wake_render::selected_presentations(std::iter::once(&item))
                     .iter()
@@ -218,13 +221,14 @@ fn owed_items(
                 super::wake_render::receipt_candidates(std::iter::once(&item))
                     .map(|c| c.selector.to_string()),
             );
-            (
+            Some((
                 OwedItem {
                     identity: item.identity(),
                     receipts,
                 },
                 item,
-            )
+                original.clone(),
+            ))
         })
         .collect()
 }
@@ -300,6 +304,7 @@ fn facts<'a>(
 /// A presentation in flight, and what its `Delivered` commits.
 pub(crate) struct Carried {
     conn: u64,
+    via: Via,
     id: PresentationId,
     tool: Tool,
     session: SessionId,
@@ -308,6 +313,23 @@ pub(crate) struct Carried {
     /// Taken before the presentation left, so its result is recorded and
     /// its receipts written even if a newer clank is installed meanwhile.
     settling: crate::upgrade::Permit,
+}
+
+/// What carried a presentation, and so which result may settle it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Via {
+    /// A hook's report, answered with a [`TurnResult`].
+    Hook,
+    /// An automatic wait, answered with a
+    /// [`WaitDelivery`](super::turn_wire::WaitDelivery).
+    Wait,
+}
+
+/// A presentation handed to an automatic wait.
+pub(crate) struct Handed {
+    pub(crate) presentation: PresentationId,
+    pub(crate) items: Vec<super::turn_wire::PresentedItem>,
+    pub(crate) check_ins: Vec<clank_core::turn_policy::CheckInLine>,
 }
 
 /// What a `Delivered` commits: carried out by the monitor off its loop.
@@ -799,8 +821,8 @@ impl Turns {
                     .owed
                     .iter()
                     .flatten()
-                    .filter(|(owed, _)| identities.contains(&owed.identity))
-                    .map(|(_, item)| item)
+                    .filter(|(owed, _, _)| identities.contains(&owed.identity))
+                    .map(|(_, item, _)| item)
                     .collect();
                 let role = g.role.clone().unwrap_or(Role::Reviewer);
                 let mut text = if items.is_empty() {
@@ -843,6 +865,7 @@ impl Turns {
                 if let Some(custody) = self.agents.get_mut(author) {
                     custody.carried = Some(Carried {
                         conn,
+                        via: Via::Hook,
                         id: presentation.clone(),
                         tool,
                         session: report.session().clone(),
@@ -855,6 +878,73 @@ impl Turns {
             }
             other => frame_of(other, tool),
         }
+    }
+
+    /// What `tool` session `session`'s automatic wait on connection `conn`
+    /// is handed, if anything: the turn policy's answer to that park, held
+    /// as carried by `conn` until its result. `None` while what is owed is
+    /// not known.
+    pub(crate) fn serve_wait(
+        &mut self,
+        author: &AgentLabel,
+        conn: u64,
+        tool: Tool,
+        session: &SessionId,
+        g: &Gathered,
+    ) -> Option<Handed> {
+        let owed = g.owed.as_ref()?;
+        let permit = self.authority.permit().ok()?;
+        let Some(Output::Verdict(Verdict::Deliver {
+            presentation,
+            identities,
+            notices,
+            ..
+        })) = self.step_under(
+            author,
+            g,
+            Some(tool),
+            Event::Waiting(session.clone()),
+            &permit,
+        )
+        else {
+            return None;
+        };
+        let items = owed
+            .iter()
+            .filter(|(owed, _, _)| identities.contains(&owed.identity))
+            .map(|(owed, _, item)| super::turn_wire::PresentedItem {
+                identity: owed.identity.clone(),
+                item: item.clone(),
+            })
+            .collect();
+        // A wait's verdict carries no notice but its check-in: declaration
+        // feedback stays with the Stop.
+        let check_ins = notices
+            .into_iter()
+            .flat_map(|n| match n {
+                clank_core::turn_policy::Notice::CheckIn(lines) => lines,
+                _ => Vec::new(),
+            })
+            .collect();
+        if let Some(custody) = self.agents.get_mut(author) {
+            // The wait records its own delivery before it answers, so its
+            // result commits nothing more here.
+            custody.carried = Some(Carried {
+                conn,
+                via: Via::Wait,
+                id: presentation.clone(),
+                tool,
+                session: session.clone(),
+                delivered: Default::default(),
+                prepared: Default::default(),
+                settling: permit,
+            });
+        }
+        Some(Handed {
+            presentation,
+            items,
+            check_ins,
+        })
     }
 
     /// The terminal verdict a parked report gets at its hook's deadline.
@@ -891,22 +981,54 @@ impl Turns {
         result: TurnResult,
         g: &Gathered,
     ) -> Result<Option<Commit>, String> {
-        let carries = self
-            .agents
-            .get(author)
-            .and_then(|c| c.carried.as_ref())
-            .is_some_and(|c| c.conn == conn && &c.id == result.presentation());
-        if !carries {
-            return Err(format!(
-                "a result for {:?} came from a connection that did not carry it",
-                result.presentation()
-            ));
-        }
+        self.carried_by(author, conn, Via::Hook, result.presentation())?;
         let event = match &result {
             TurnResult::Delivered { presentation } => Event::Delivered(presentation.clone()),
             TurnResult::EmitFailed { presentation, .. } => Event::EmitFailed(presentation.clone()),
         };
         self.settle(author, g, event)
+    }
+
+    /// An automatic wait's answer from connection `conn`: only the wait
+    /// that carried the presentation can answer for it, and only with what
+    /// it printed.
+    pub(crate) fn printed(
+        &mut self,
+        author: &AgentLabel,
+        conn: u64,
+        delivery: super::turn_wire::WaitDelivery,
+        g: &Gathered,
+    ) -> Result<(), String> {
+        self.carried_by(author, conn, Via::Wait, &delivery.presentation)?;
+        self.settle(
+            author,
+            g,
+            Event::DeliveredPortion(delivery.presentation, delivery.portion),
+        )
+        .map(drop)
+    }
+
+    /// Whether `author`'s presentation `id` is in flight on connection
+    /// `conn`, carried `via` it: a result from anything else commits nothing.
+    fn carried_by(
+        &self,
+        author: &AgentLabel,
+        conn: u64,
+        via: Via,
+        id: &PresentationId,
+    ) -> Result<(), String> {
+        let carries = self
+            .agents
+            .get(author)
+            .and_then(|c| c.carried.as_ref())
+            .is_some_and(|c| c.conn == conn && c.via == via && &c.id == id);
+        match carries {
+            true => Ok(()),
+            false => Err(format!(
+                "a result for {id:?} came from a connection that did not carry it as a \
+                 {via:?} carrier"
+            )),
+        }
     }
 
     /// Connection `conn` closed. A presentation it carried and never

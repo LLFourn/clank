@@ -30,6 +30,16 @@ async fn connecting(
     author: &AgentLabel,
     session: &SessionId,
 ) -> (Client, tokio::io::BufReader<tokio::net::UnixStream>) {
+    connecting_as(repo, author, session, true).await
+}
+
+/// A wait of Grok session `session`, its session's automatic one or not.
+async fn connecting_as(
+    repo: &std::path::Path,
+    author: &AgentLabel,
+    session: &SessionId,
+    automatic: bool,
+) -> (Client, tokio::io::BufReader<tokio::net::UnixStream>) {
     let (server, mut peer) = tokio::net::UnixStream::pair().unwrap();
     let hello = Hello {
         proto: PROTO,
@@ -43,6 +53,7 @@ async fn connecting(
             }),
             has_cli_sources: false,
             turn_end: None,
+            automatic,
         },
     };
     peer.write_all(format!("{}\n", serde_json::to_string(&hello).unwrap()).as_bytes())
@@ -132,9 +143,9 @@ async fn native_session_rebinding_rejects_old_wait_and_allows_new_wait() {
     drop((old_peer, new_peer, clients));
 }
 
-/// Attendance never quiets Grok: its handoff still asks for the one
-/// background wait, and an event logged while that wait is held is
-/// delivered on it.
+/// Attendance quiets only work Grok has received: its handoff still asks
+/// for the one background wait, and an event logged while that wait is
+/// held is new, and is handed to it.
 #[tokio::test]
 async fn an_attending_groks_background_wait_delivers_a_new_event() {
     use crate::cli::github::log::{EventLog, Transport as Wal};
@@ -229,7 +240,17 @@ async fn an_attending_groks_background_wait_delivers_a_new_event() {
         )
         .unwrap();
     let state = folded(repo.path()).await.unwrap();
-    serve(repo.path(), &mut clients, &state);
+    let _ = in_turns(&mut turns, |custody| {
+        present_to(
+            repo.path(),
+            &mut clients,
+            &state,
+            None,
+            &mut Sources::hosting(Default::default()),
+            &mut Reading::afresh(),
+            Some(custody),
+        )
+    });
     let items = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let mut line = String::new();
@@ -237,7 +258,7 @@ async fn an_attending_groks_background_wait_delivers_a_new_event() {
                 peer.read_line(&mut line).await.unwrap() > 0,
                 "the wait closed"
             );
-            if let Note::Items { items, .. } = serde_json::from_str::<Note>(&line).unwrap() {
+            if let Note::Presented { items, .. } = serde_json::from_str::<Note>(&line).unwrap() {
                 return items;
             }
         }
@@ -245,8 +266,8 @@ async fn an_attending_groks_background_wait_delivers_a_new_event() {
     .await
     .expect("the wait is woken");
     assert!(
-        items.iter().any(|item| matches!(
-            item,
+        items.iter().any(|presented| matches!(
+            &presented.item,
             WaitItem::TimerEvent { content, .. } if content == "grok scheduled work"
         )),
         "{items:?}"
@@ -363,6 +384,7 @@ async fn reporting(
                 place: None,
                 capped: false,
             }),
+            automatic: false,
         },
     };
     peer.write_all(format!("{}\n", serde_json::to_string(&hello).unwrap()).as_bytes())
@@ -465,13 +487,13 @@ async fn the_registered_waiter_alone_decides_whether_grok_arms_one() {
     );
 }
 
-/// A due check-in reaches Grok at its native Stop, never through its idle
-/// background wait: the wait is served nothing, the Stop's report is handed
-/// the check-in as a presentation its own connection carries, and only
-/// that connection's delivered result spends it.
+/// A due check-in reaches Grok once, through whichever carrier is handed
+/// it first: its parked background wait is, so the Stop that comes while
+/// that presentation is out asks for a new wait and carries no check-in,
+/// and only the wait's delivered result spends it.
 #[tokio::test]
-async fn groks_check_in_rides_its_stop_and_never_its_background_wait() {
-    use crate::cli::turn_wire::{TurnResult, WireVerdict};
+async fn groks_check_in_reaches_it_once_through_its_parked_wait() {
+    use crate::cli::turn_wire::WireVerdict;
     let (repo, author, session) = fixture();
     let mut turns = crate::cli::turn_custody::Turns::new(repo.path().to_path_buf());
     let then = crate::cli::turn_custody::now_ms() - 120_000;
@@ -489,21 +511,38 @@ async fn groks_check_in_rides_its_stop_and_never_its_background_wait() {
         .unwrap();
     let mut clients = vec![];
     let (wait, mut wait_peer) = connecting(repo.path(), &author, &session).await;
+    let exited = wait.out.clone();
     assert!(joining(repo.path(), &mut clients, wait).is_empty());
     let state = folded(repo.path()).await.unwrap();
-    serve(repo.path(), &mut clients, &state);
+    let _ = in_turns(&mut turns, |custody| {
+        present_to(
+            repo.path(),
+            &mut clients,
+            &state,
+            None,
+            &mut Sources::hosting(Default::default()),
+            &mut Reading::afresh(),
+            Some(custody),
+        )
+    });
     let mut line = String::new();
     wait_peer.read_line(&mut line).await.unwrap();
+    let presented = serde_json::from_str::<Note>(&line).unwrap();
+    let Note::Presented {
+        items, check_ins, ..
+    } = presented.clone()
+    else {
+        panic!("the parked wait is handed the check-in: {line}")
+    };
+    assert!(items.is_empty(), "{items:?}");
+    let notices = crate::cli::wake_render::check_in_text(&check_ins);
     assert!(
-        !matches!(
-            serde_json::from_str::<Note>(&line).unwrap(),
-            Note::Items { .. }
-        ),
-        "the idle wait carries nothing: {line}"
+        notices.starts_with("Check-in: declared work \"sleeper\"")
+            && notices.contains("clank attend sleeper --expect 2m"),
+        "{notices}"
     );
 
     let (report, mut peer) = reporting(repo.path(), &author, &session).await;
-    let conn = report.conn;
     clients.push(report);
     for writer in in_turns(&mut turns, |custody| {
         serve_reports(
@@ -525,31 +564,201 @@ async fn groks_check_in_rides_its_stop_and_never_its_background_wait() {
             break frame;
         }
     };
-    let presentation = frame.presentation().expect("a presentation").clone();
-    assert!(matches!(frame.verdict, WireVerdict::Deliver { .. }));
+    assert_eq!(frame.verdict, WireVerdict::Notify);
     let text = frame.rendered.unwrap_or_default();
     assert!(
-        text.starts_with("Check-in: declared work \"sleeper\"")
-            && text.contains("clank attend sleeper --expect 2m"),
-        "{text}"
+        text.contains(clank_core::harness::grok::ARM_WAIT) && !text.contains("Check-in"),
+        "a wait handed a wake is no longer waiting, and the check-in is out: {text}"
     );
-    assert!(
-        !text.contains(clank_core::harness::grok::ARM_WAIT),
-        "its wait is registered: {text}"
-    );
-    assert_eq!(turns.carrier(conn), Some(&author));
+
     let g = crate::cli::turn_custody::Gathered::of(repo.path(), &author, None);
     let row = |turns: &mut crate::cli::turn_custody::Turns| {
         turns.projection(&author, &g).attended[0].check_in.clone()
     };
     assert_eq!(row(&mut turns).as_deref(), Some("check-in due"));
-    assert!(
-        turns
-            .result(&author, conn, TurnResult::Delivered { presentation }, &g)
-            .unwrap()
-            .is_some()
-    );
+    wait_peer
+        .get_mut()
+        .write_all(printed_whole(&presented).as_bytes())
+        .await
+        .unwrap();
+    drop(wait_peer);
+    tokio::time::timeout(Duration::from_secs(5), exited.closed())
+        .await
+        .unwrap();
+    let _ = in_turns(&mut turns, |custody| {
+        tend(
+            repo.path(),
+            &mut clients,
+            Some(&state),
+            &mut Sources::hosting(Default::default()),
+            custody,
+        )
+    });
     assert_eq!(row(&mut turns).as_deref(), Some("checked in"));
+}
+
+/// A Grok agent attending a `clank run` while it is owed work it already
+/// received keeps its background wait parked: handed nothing, the wait
+/// stays registered and the Stop is silent. New work is handed to it alone.
+#[tokio::test]
+async fn an_attending_grok_agent_s_wait_stays_parked_on_received_work() {
+    use crate::cli::turn_wire::WireVerdict;
+    let (repo, author) = crate::cli::turn_child::tests::repo_with(Tool::Grok, true);
+    let session = SessionId::parse(crate::cli::turn_child::tests::SESSION).unwrap();
+    let state = folded(repo.path()).await.unwrap();
+    let mut turns = crate::cli::turn_custody::Turns::new(repo.path().to_path_buf());
+    let mut clients = vec![];
+    let admitted =
+        |turns: &mut crate::cli::turn_custody::Turns, clients: &mut Vec<Client>, wait: Client| {
+            let _ = in_turns(turns, |custody| {
+                admit_into(
+                    repo.path(),
+                    clients,
+                    wait,
+                    Some(&state),
+                    &mut Sources::hosting(Default::default()),
+                    custody,
+                )
+            });
+        };
+    let told = |line: &str| serde_json::from_str::<Note>(line).unwrap();
+
+    let (wait, mut peer) = connecting(repo.path(), &author, &session).await;
+    let exited = wait.out.clone();
+    admitted(&mut turns, &mut clients, wait);
+    let mut line = String::new();
+    peer.read_line(&mut line).await.unwrap();
+    let presented = told(&line);
+    assert!(
+        matches!(presented, Note::Presented { .. }),
+        "owed work wakes the wait: {line}"
+    );
+    peer.get_mut()
+        .write_all(printed_whole(&presented).as_bytes())
+        .await
+        .unwrap();
+    drop(peer);
+    tokio::time::timeout(Duration::from_secs(5), exited.closed())
+        .await
+        .unwrap();
+    let _ = in_turns(&mut turns, |custody| {
+        tend(
+            repo.path(),
+            &mut clients,
+            Some(&state),
+            &mut Sources::hosting(Default::default()),
+            custody,
+        )
+    });
+    let pid = std::process::id() as i32;
+    turns
+        .attend(
+            &author,
+            clank_core::turn_policy::AttendRequest::Run {
+                session: session.clone(),
+                proof: crate::cli::turn_custody::shell_proof(
+                    pid,
+                    &crate::proc_identity::token_for(pid).expect("our own token"),
+                ),
+                desc: "defect-codex".into(),
+                expect: 600_000,
+            },
+            &crate::cli::turn_custody::Gathered::of(repo.path(), &author, None),
+        )
+        .unwrap();
+
+    let (wait, mut peer) = connecting(repo.path(), &author, &session).await;
+    admitted(&mut turns, &mut clients, wait);
+    let mut line = String::new();
+    peer.read_line(&mut line).await.unwrap();
+    assert_eq!(told(&line), Note::Beat, "received work is quiet");
+
+    let (report, mut stop) = reporting(repo.path(), &author, &session).await;
+    clients.push(report);
+    for writer in in_turns(&mut turns, |custody| {
+        serve_reports(
+            repo.path(),
+            &mut clients,
+            None,
+            None,
+            &mut Reading::afresh(),
+            &mut Sources::hosting(Default::default()),
+            custody,
+        )
+    }) {
+        writer.await.unwrap();
+    }
+    let verdict = loop {
+        let mut line = String::new();
+        assert!(stop.read_line(&mut line).await.unwrap() > 0, "no verdict");
+        if let Note::Verdict(frame) = told(&line) {
+            break frame.verdict;
+        }
+    };
+    assert_eq!(
+        verdict,
+        WireVerdict::Silent {
+            why: clank_core::SilentReason::WaitArmed
+        },
+        "the parked wait carries the next wake"
+    );
+
+    {
+        use crate::cli::github::log::{EventLog, Transport as Wal};
+        let timer = clank_core::agent_config::TimerSource {
+            interrupt: false,
+            interrupt_message: None,
+            name: "check".into(),
+            repeat_every: None,
+            due_at: "1970-01-01T00:01:40Z".into(),
+            content: Some("scheduled work".into()),
+        };
+        EventLog::open(
+            &crate::agent_store::agents_root(repo.path()).join("claude/events"),
+            &timer.source_key(None),
+        )
+        .unwrap()
+        .append_inbox(
+            Wal::Timer,
+            Some("timer/200"),
+            None,
+            Some(200),
+            &WaitItem::TimerEvent {
+                presentation: None,
+                name: "check".into(),
+                recurrence: None,
+                id: "timer/200".into(),
+                due_at: 200,
+                content: "new work".into(),
+                selector: None,
+            },
+        )
+        .unwrap();
+    }
+    let _ = in_turns(&mut turns, |custody| {
+        present_to(
+            repo.path(),
+            &mut clients,
+            &state,
+            None,
+            &mut Sources::hosting(Default::default()),
+            &mut Reading::afresh(),
+            Some(custody),
+        )
+    });
+    let mut line = String::new();
+    peer.read_line(&mut line).await.unwrap();
+    let Note::Presented { items, .. } = told(&line) else {
+        panic!("new work wakes the wait: {line}")
+    };
+    let ids: Vec<_> = items
+        .iter()
+        .filter_map(|presented| match &presented.item {
+            WaitItem::TimerEvent { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, ["timer/200"], "{items:?}");
 }
 
 /// Starts each of Grok's hook children on a thread of this process, as
@@ -662,7 +871,7 @@ async fn a_grok_stop_the_monitor_answers_late_still_arms_its_wait() {
     let ours = std::sync::Mutex::new(Some(ours));
     let binding =
         crate::cli::wait::WaitBinding::automatic(Tool::Grok, SessionId::parse(SESSION).unwrap());
-    let (items, _) = tokio::time::timeout(
+    let crate::cli::wait::Woken { items, .. } = tokio::time::timeout(
         Duration::from_secs(30),
         crate::cli::wait::monitored(
             repo.path(),
@@ -761,4 +970,111 @@ async fn a_grok_stop_answered_in_time_is_told_what_the_monitor_said() {
         )
     );
     drop(answering.await.unwrap());
+}
+
+/// A manual wait in a Grok session under auto mode, such as a
+/// `--die-with-owner` one, says so, and is no carrier of the turn policy:
+/// the session's automatic wait joins beside it, neither refused nor
+/// superseding it, and work owed reaches the manual wait as items and the
+/// automatic one as its turn policy's presentation.
+#[tokio::test]
+async fn a_manual_grok_wait_is_handed_items_beside_its_automatic_one() {
+    use crate::cli::github::log::{EventLog, Transport as Wal};
+    let (repo, author, session) = fixture();
+    let timer = clank_core::agent_config::TimerSource {
+        interrupt: false,
+        interrupt_message: None,
+        name: "check".into(),
+        repeat_every: None,
+        due_at: "1970-01-01T00:01:40Z".into(),
+        content: Some("grok scheduled work".into()),
+    };
+    crate::agent_store::update_agent_config(repo.path(), &author, |config| {
+        config.wait_events = vec![clank_core::agent_config::WaitEventSource::Timer(
+            timer.clone(),
+        )];
+    })
+    .unwrap();
+    let state = folded(repo.path()).await.unwrap();
+    let mut turns = crate::cli::turn_custody::Turns::new(repo.path().to_path_buf());
+    let mut clients = vec![];
+    let told = |line: &str| serde_json::from_str::<Note>(line).unwrap();
+    let timers = |items: Vec<WaitItem>| -> Vec<String> {
+        items
+            .into_iter()
+            .filter_map(|item| match item {
+                WaitItem::TimerEvent { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let mut peers = Vec::new();
+    for automatic in [false, true] {
+        let (wait, mut peer) = connecting_as(repo.path(), &author, &session, automatic).await;
+        let _ = in_turns(&mut turns, |custody| {
+            admit_into(
+                repo.path(),
+                &mut clients,
+                wait,
+                Some(&state),
+                &mut Sources::hosting(Default::default()),
+                custody,
+            )
+        });
+        let mut line = String::new();
+        peer.read_line(&mut line).await.unwrap();
+        assert_eq!(told(&line), Note::Beat, "automatic: {automatic}");
+        peers.push(peer);
+    }
+
+    let events = crate::agent_store::agents_root(repo.path()).join("grok/events");
+    std::fs::create_dir_all(&events).unwrap();
+    EventLog::open(&events, &timer.source_key(None))
+        .unwrap()
+        .append_inbox(
+            Wal::Timer,
+            Some("timer/100"),
+            None,
+            Some(100),
+            &WaitItem::TimerEvent {
+                presentation: None,
+                name: "check".into(),
+                recurrence: None,
+                id: "timer/100".into(),
+                due_at: 100,
+                content: "grok scheduled work".into(),
+                selector: None,
+            },
+        )
+        .unwrap();
+    let _ = in_turns(&mut turns, |custody| {
+        present_to(
+            repo.path(),
+            &mut clients,
+            &state,
+            None,
+            &mut Sources::hosting(Default::default()),
+            &mut Reading::afresh(),
+            Some(custody),
+        )
+    });
+    let [manual, automatic] = &mut peers[..] else {
+        unreachable!()
+    };
+    let mut line = String::new();
+    manual.read_line(&mut line).await.unwrap();
+    let Note::Items { items, .. } = told(&line) else {
+        panic!("a manual wait is handed items: {line}")
+    };
+    assert_eq!(timers(items), ["timer/100"]);
+    let mut line = String::new();
+    automatic.read_line(&mut line).await.unwrap();
+    let Note::Presented { items, .. } = told(&line) else {
+        panic!("the automatic wait is handed a presentation: {line}")
+    };
+    assert_eq!(
+        timers(items.into_iter().map(|p| p.item).collect()),
+        ["timer/100"]
+    );
 }

@@ -66,6 +66,9 @@ fn an_armed_wait_under_auto_off_is_quiet_not_manual() {
     explicit.peek = false;
     explicit.die_with_owner = true;
     assert!(matches!(route(&explicit, &env).unwrap(), Route::Manual));
+    explicit.die_with_owner = false;
+    explicit.r#for = Some(crate::cli::WaitFor::Commit);
+    assert!(matches!(route(&explicit, &env).unwrap(), Route::Manual));
 }
 
 #[test]

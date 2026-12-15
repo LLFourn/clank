@@ -1002,9 +1002,12 @@ stands past that, the work already shown wakes the agent again through
 its wait, and it is checked in on once. The check-in is a notice its
 parked hook returns, never text typed into its pane: if the agent is
 parked it comes at once, and otherwise (mid-turn, or with no waiter) it
-waits for the next park. Grok gets it at its next turn end, not while
-it idles on its background wait, because nothing reports a Grok turn
-starting. Every entry due before one delivery shares that
+waits for the next park. A Grok or agy agent parks in its background
+wait, which is handed the check-in, and the same work, by the same rule
+as a parked hook: while it attends, only work it has not received wakes
+it. Nothing reports such an agent's turn starting, so a check-in that
+falls due after it armed its wait may reach it mid-turn; without a wait
+it rides the next turn end. Every entry due before one delivery shares that
 one check-in, which beside owed work rides the same wake. It is spent
 only when that wake is delivered; a failed or lost one leaves it owed,
 and the row says `check-in due` until then. Nothing is cancelled and

@@ -53,7 +53,17 @@ use crate::cli::watch_store::Producer;
 // wait never registered with the `wait_never_registered` silent reason; a
 // 27 monitor would read agy's handoff as Grok's and a 27 hook cannot
 // decode the reason.
-pub(crate) const PROTO: u32 = 28;
+// 29 hands a hand-off session's automatic wait a presentation, which the
+// wait answers with its delivery result on the same connection; a 28 wait
+// cannot decode it, and a 28 monitor hands that wait work its session's
+// attendance quiets.
+// 30 says in an agent's hello whether its wait is its session's automatic
+// one, which alone is handed presentations: a 29 monitor hands one to a
+// manual wait in a hand-off session, which cannot answer it. A
+// presentation's items carry their identities and its check-ins come as
+// lines, and its wait answers with the portion it printed, so a wake cut to
+// its harness's limit spends only what reached the agent.
+pub(crate) const PROTO: u32 = 30;
 
 /// What a monitor can do, not just what its frames look like.
 ///
@@ -145,6 +155,11 @@ pub(crate) enum Who {
         /// frame is the delivery result. `None` for a plain wait.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_end: Option<crate::cli::turn_wire::Report>,
+        /// This wait is its hand-off session's automatic one, as the wait
+        /// routed itself: the only kind handed presentations, which it
+        /// answers. A manual wait in the same session is handed items.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        automatic: bool,
     },
     /// A read-only fold subscription. Any number, no identity, and
     /// never any items.
@@ -254,6 +269,19 @@ pub(crate) enum Note {
     /// blocks until it has something, as a park does today.
     Items {
         items: Vec<WaitItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_cwd: Option<std::path::PathBuf>,
+    },
+    /// A presentation to a hand-off session's automatic wait: its `items`
+    /// and `check_ins` are printed together, and the wait then answers with
+    /// one [`WaitDelivery`](crate::cli::turn_wire::WaitDelivery) for
+    /// `presentation` on this connection, naming what of it it printed. A
+    /// wait that closes without one failed to deliver it.
+    Presented {
+        presentation: clank_core::turn_policy::PresentationId,
+        items: Vec<crate::cli::turn_wire::PresentedItem>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        check_ins: Vec<clank_core::turn_policy::CheckInLine>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_cwd: Option<std::path::PathBuf>,
     },

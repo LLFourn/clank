@@ -92,6 +92,7 @@ fn client(who: Served, session: &str) -> (Client, tokio::sync::mpsc::Receiver<St
             unavailable: false,
             report: None,
             farewell: None,
+            answering: Default::default(),
         },
         queued,
     )

@@ -59,6 +59,12 @@ impl WaitBinding {
     pub(crate) fn automatic(tool: clank_core::Tool, session: clank_core::SessionId) -> Self {
         WaitBinding(Some((tool, session)), WaitPolicy::Automatic { home: None })
     }
+
+    /// The binding an explicit wait, such as `--die-with-owner`, takes in
+    /// `session` of `tool`.
+    pub(crate) fn manual(tool: clank_core::Tool, session: clank_core::SessionId) -> Self {
+        WaitBinding(Some((tool, session)), WaitPolicy::Manual)
+    }
 }
 
 impl WaitBinding {
@@ -71,6 +77,11 @@ impl WaitBinding {
                 tool: *tool,
                 session: session.as_str().to_string(),
             })
+    }
+
+    /// Whether this is its session's automatic wait, as [`route`] chose.
+    pub(crate) fn is_automatic(&self) -> bool {
+        matches!(self.1, WaitPolicy::Automatic { .. })
     }
 
     pub(crate) fn capture(args: &WaitArgs) -> anyhow::Result<Self> {
@@ -259,7 +270,7 @@ async fn run_automatic(
         args.events.is_empty(),
         "an automatic wait uses monitor-hosted sources; configure wait_events, or run a wait with invocation-only --event sources outside the session"
     );
-    let (items, cwd) = monitored(
+    let woken = monitored(
         repo,
         author,
         binding,
@@ -268,39 +279,33 @@ async fn run_automatic(
         crate::cli::monitor::outage::Kernel::new(repo, crate::upgrade::process()),
     )
     .await?;
-    deliver_wake(
-        repo,
-        author,
-        binding,
-        &items,
-        args.json,
-        cwd.as_deref(),
-        &mut std::io::stdout(),
-    )
+    woken.deliver(repo, author, binding, args.json, &mut std::io::stdout())
 }
 
-/// An automatic wait's delivery boundary: the wake is printed, and only
-/// once the output landed, while this session still holds the label, is
-/// what it carried recorded as delivered. Where the harness cuts a long
-/// wake, it prints within that limit: the items that fit whole, and for an
-/// item too long to print at all, the command that reads it whole and
-/// records its delivery. Only what was printed whole is recorded: the rest
-/// stays owed.
+/// An automatic wait's delivery boundary: the wake, `check_ins` after its
+/// items, is printed, and only once the output landed, while this session
+/// still holds the label, is what it carried recorded as delivered. Where
+/// the harness cuts a long wake, it prints within that limit: the items
+/// and check-ins that fit whole, and for an item too long to print at all,
+/// the command that reads it whole and records its delivery. Only what was
+/// printed whole is recorded: the rest stays owed. What it printed.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn deliver_wake(
     repo: &Path,
     author: &AgentLabel,
     binding: &WaitBinding,
     items: &[WaitItem],
+    check_ins: &[clank_core::turn_policy::CheckInLine],
     json: bool,
     cwd: Option<&Path>,
     out: &mut impl std::io::Write,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Shown> {
     binding.ensure_current(repo, author)?;
     let limit = binding
         .0
         .as_ref()
         .and_then(|(tool, _)| clank_core::harness::of(*tool).wake_output_limit());
-    let wake = Bounded::of(items, json, cwd, limit);
+    let wake = Bounded::of(items, check_ins, json, cwd, limit);
     wake.write(json, cwd, out)?;
     let mirrored = super::wake_render::mirror(&wake.whole, cwd);
     if let Some((tool, session)) = &binding.0 {
@@ -314,14 +319,24 @@ pub(crate) fn deliver_wake(
             &crate::upgrade::process().settling(),
         );
     }
-    Ok(())
+    Ok(wake.shown)
+}
+
+/// What a wake printed of what it was offered: its items, by position,
+/// whole or named by the command that reads them whole, and its check-ins.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Shown {
+    pub(crate) items: Vec<usize>,
+    pub(crate) check_ins: Vec<clank_core::turn_policy::CheckInRef>,
 }
 
 /// A wake as it fits its harness's limit: the items printed whole, in
-/// order, and those no wake could print whole.
+/// order, those no wake could print whole, and the check-ins after them.
 struct Bounded {
     whole: Vec<WaitItem>,
     oversized: Vec<Oversized>,
+    check_ins: Vec<clank_core::turn_policy::CheckInLine>,
+    shown: Shown,
 }
 
 /// An item too long for any wake, as the wake names it instead.
@@ -339,22 +354,25 @@ struct Oversized {
 /// How long the start of an oversized item's line its hint keeps.
 const HINT_HEAD: usize = 160;
 
+/// The whole characters of `text` that fit in `bytes`.
+fn head(text: &str, bytes: usize) -> String {
+    text[..text
+        .char_indices()
+        .map(|(at, c)| at + c.len_utf8())
+        .take_while(|end| *end <= bytes)
+        .last()
+        .unwrap_or(0)]
+        .to_string()
+}
+
 impl Oversized {
     fn of(item: &WaitItem) -> Self {
         let line = render_human(item);
-        let first = line.lines().next().unwrap_or_default();
-        let head = first[..first
-            .char_indices()
-            .map(|(at, c)| at + c.len_utf8())
-            .take_while(|end| *end <= HINT_HEAD)
-            .last()
-            .unwrap_or(0)]
-            .to_string();
         Oversized {
             kind: item.kind().as_str(),
             bytes: line.len(),
             read: full_read(item),
-            head,
+            head: head(line.lines().next().unwrap_or_default(), HINT_HEAD),
         }
     }
 
@@ -388,35 +406,82 @@ fn full_read(item: &WaitItem) -> String {
 }
 
 impl Bounded {
-    /// `items` within `limit` bytes of output: all of them with no limit.
-    /// An item that fits beside those before it is printed; one too long
-    /// even alone is named by the command that reads it whole; any other
-    /// is left for the next wake.
-    fn of(items: &[WaitItem], json: bool, cwd: Option<&Path>, limit: Option<usize>) -> Self {
-        let mut wake = Bounded {
+    fn empty() -> Self {
+        Bounded {
             whole: Vec::new(),
             oversized: Vec::new(),
-        };
+            check_ins: Vec::new(),
+            shown: Shown::default(),
+        }
+    }
+
+    /// `check_ins`, then `items`, within `limit` bytes of output: all of
+    /// them with no limit. Check-ins take their room first: work that stays
+    /// owed is handed to every wake, so fitted first it could crowd a due
+    /// check-in out of each one, while a printed check-in is spent and
+    /// leaves its room to work on the next wake. A check-in or item that fits
+    /// beside those before it is printed; a check-in too long alone is
+    /// printed with its description cut, and an item too long even alone is
+    /// named by the command that reads it whole; any other is left for the
+    /// next wake.
+    fn of(
+        items: &[WaitItem],
+        check_ins: &[clank_core::turn_policy::CheckInLine],
+        json: bool,
+        cwd: Option<&Path>,
+        limit: Option<usize>,
+    ) -> Self {
+        let mut wake = Bounded::empty();
         let Some(limit) = limit else {
             wake.whole = items.to_vec();
+            wake.check_ins = check_ins.to_vec();
+            wake.shown = Shown {
+                items: (0..items.len()).collect(),
+                check_ins: check_ins.iter().map(|l| l.check_in.clone()).collect(),
+            };
             return wake;
         };
         let fits = |wake: &Bounded| wake.printed(json, cwd) <= limit;
-        for item in items {
+        for line in check_ins {
+            let alone = |line: &clank_core::turn_policy::CheckInLine| Bounded {
+                check_ins: vec![line.clone()],
+                ..Bounded::empty()
+            };
+            // Left out, a check-in too long for any wake would be handed
+            // to every wait after this one and fit none of them.
+            let line = match fits(&alone(line)) {
+                true => line.clone(),
+                false => clank_core::turn_policy::CheckInLine {
+                    desc: head(&line.desc, HINT_HEAD),
+                    ..line.clone()
+                },
+            };
+            wake.check_ins.push(line);
+            if fits(&wake) {
+                let line = wake.check_ins.last().expect("just pushed");
+                wake.shown.check_ins.push(line.check_in.clone());
+            } else {
+                wake.check_ins.pop();
+            }
+        }
+        for (at, item) in items.iter().enumerate() {
             wake.whole.push(item.clone());
             if fits(&wake) {
+                wake.shown.items.push(at);
                 continue;
             }
             wake.whole.pop();
             let alone = Bounded {
                 whole: vec![item.clone()],
-                oversized: Vec::new(),
+                ..Bounded::empty()
             };
             if fits(&alone) {
                 continue;
             }
             wake.oversized.push(Oversized::of(item));
-            if !fits(&wake) {
+            if fits(&wake) {
+                wake.shown.items.push(at);
+            } else {
                 wake.oversized.pop();
             }
         }
@@ -436,10 +501,12 @@ impl Bounded {
         out: &mut impl std::io::Write,
     ) -> std::io::Result<()> {
         if json {
+            let notices = self.notices();
             let envelope = WaitEnvelope {
                 items: self.whole.iter().map(render_json).collect(),
                 source_cwd: cwd,
                 oversized: &self.oversized,
+                notices: &notices,
             };
             serde_json::to_writer(&mut *out, &envelope).map_err(std::io::Error::other)?;
             writeln!(out)?;
@@ -449,7 +516,14 @@ impl Bounded {
         for oversized in &self.oversized {
             writeln!(out, "{}", oversized.hint())?;
         }
+        if !self.check_ins.is_empty() {
+            writeln!(out, "{}", self.notices())?;
+        }
         out.flush()
+    }
+
+    fn notices(&self) -> String {
+        super::wake_render::check_in_text(&self.check_ins)
     }
 }
 
@@ -593,7 +667,7 @@ async fn items_with_context(
     binding.ensure_current(&repo, &author)?;
 
     let Some(own) = OwnFold::of(args.peek, &sources) else {
-        let (items, cwd) = monitored(
+        let Woken { items, cwd, .. } = monitored(
             &repo,
             &author,
             &binding,
@@ -1151,7 +1225,7 @@ pub(crate) async fn monitored<F>(
     >,
     attach: impl Fn(crate::cli::monitor::Who) -> F,
     ears: impl crate::cli::monitor::outage::Ears,
-) -> anyhow::Result<(Vec<WaitItem>, Option<PathBuf>)>
+) -> anyhow::Result<Woken>
 where
     F: std::future::Future<Output = crate::cli::monitor::Attempt>,
 {
@@ -1167,6 +1241,7 @@ where
             holder: binding.holder(),
             has_cli_sources: false,
             turn_end: None,
+            automatic: binding.is_automatic(),
         };
         let unserved = match attach(who).await.served(repo) {
             Ok(conn) => {
@@ -1186,7 +1261,7 @@ where
                     }
                 };
                 match ended {
-                    Shared::Woke(items, cwd) => return Ok((items, cwd)),
+                    Shared::Woke(woken) => return Ok(woken),
                     Shared::Lost(why) if absence.left() => {
                         tracing::debug!(%why, "the monitor serving this wait went");
                         continue;
@@ -1265,7 +1340,7 @@ fn replaced_as_started()
 #[derive(Debug)]
 enum Shared {
     /// Work, decided at the monitor's fold.
-    Woke(Vec<WaitItem>, Option<PathBuf>),
+    Woke(Woken),
     /// The connection ended with nothing delivered. The string says why,
     /// for the log.
     Lost(String),
@@ -1320,7 +1395,37 @@ async fn shared_wait_within(
                 // waiting".
                 match note {
                     crate::cli::monitor::Note::Items { items, source_cwd } if !items.is_empty() => {
-                        return Ok(Shared::Woke(items, source_cwd));
+                        return Ok(Shared::Woke(Woken {
+                            items,
+                            cwd: source_cwd,
+                            check_ins: Vec::new(),
+                            answer: None,
+                        }));
+                    }
+                    crate::cli::monitor::Note::Presented { .. } if !binding.is_automatic() => {
+                        anyhow::bail!(
+                            "the monitor handed this manual wait a presentation, which only an \
+                             automatic wait answers"
+                        )
+                    }
+                    crate::cli::monitor::Note::Presented {
+                        presentation,
+                        items,
+                        check_ins,
+                        source_cwd,
+                    } => {
+                        let (identities, items) =
+                            items.into_iter().map(|p| (p.identity, p.item)).unzip();
+                        return Ok(Shared::Woke(Woken {
+                            items,
+                            cwd: source_cwd,
+                            check_ins,
+                            answer: Some(Answer {
+                                presentation,
+                                identities,
+                                notes,
+                            }),
+                        }));
                     }
                     crate::cli::monitor::Note::Refused { why } => {
                         anyhow::bail!("monitor refused wait: {why}")
@@ -1345,6 +1450,73 @@ async fn shared_wait_within(
         "the monitor for {} stopped answering ({why})",
         repo.display()
     )))
+}
+
+/// What a monitored wait was woken with.
+#[derive(Debug)]
+pub(crate) struct Woken {
+    pub(crate) items: Vec<WaitItem>,
+    pub(crate) cwd: Option<PathBuf>,
+    pub(crate) check_ins: Vec<clank_core::turn_policy::CheckInLine>,
+    answer: Option<Answer>,
+}
+
+/// The presentation a wake carries, and the connection it is answered on.
+#[derive(Debug)]
+struct Answer {
+    presentation: clank_core::turn_policy::PresentationId,
+    /// Each item's, by its position in the wake.
+    identities: Vec<String>,
+    notes: Notes,
+}
+
+impl Woken {
+    /// Print the wake as [`deliver_wake`] does, and tell the monitor that
+    /// handed it exactly what was printed. A wake that fails before then
+    /// was not delivered, and its presentation fails as its connection
+    /// closes.
+    pub(crate) fn deliver(
+        self,
+        repo: &Path,
+        author: &AgentLabel,
+        binding: &WaitBinding,
+        json: bool,
+        out: &mut impl std::io::Write,
+    ) -> anyhow::Result<()> {
+        let shown = deliver_wake(
+            repo,
+            author,
+            binding,
+            &self.items,
+            &self.check_ins,
+            json,
+            self.cwd.as_deref(),
+            out,
+        )?;
+        let Some(Answer {
+            presentation,
+            identities,
+            notes,
+        }) = self.answer
+        else {
+            return Ok(());
+        };
+        let portion = clank_core::turn_policy::Portion {
+            identities: shown
+                .items
+                .iter()
+                .map(|&at| identities[at].clone())
+                .collect(),
+            check_ins: shown.check_ins,
+        };
+        if let Err(e) = notes.answer(&crate::cli::turn_wire::WaitDelivery {
+            presentation,
+            portion,
+        }) {
+            tracing::debug!(%e, "the wake's delivery could not be reported; it stays owed");
+        }
+        Ok(())
+    }
 }
 
 /// The monitor's notes, bridged onto the async loop.
@@ -1373,6 +1545,7 @@ pub(crate) fn bridge_notes(mut conn: crate::cli::monitor::Conn) -> std::io::Resu
     Ok(Notes { rx, socket })
 }
 
+#[derive(Debug)]
 pub(crate) struct Notes {
     rx: tokio::sync::mpsc::UnboundedReceiver<Result<crate::cli::monitor::Note, String>>,
     socket: std::os::unix::net::UnixStream,
@@ -1381,6 +1554,13 @@ pub(crate) struct Notes {
 impl Notes {
     pub(crate) async fn recv(&mut self) -> Option<Result<crate::cli::monitor::Note, String>> {
         self.rx.recv().await
+    }
+
+    /// Say `result` to the monitor, as this connection's one line.
+    fn answer(&self, result: &crate::cli::turn_wire::WaitDelivery) -> std::io::Result<()> {
+        use std::io::Write;
+        let line = serde_json::to_string(result).map_err(std::io::Error::other)?;
+        (&self.socket).write_all(format!("{line}\n").as_bytes())
     }
 }
 
@@ -3108,6 +3288,9 @@ struct WaitEnvelope<'a> {
     /// it whole and records its delivery.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     oversized: &'a [Oversized],
+    /// What the wake carries that is not work, such as a check-in.
+    #[serde(skip_serializing_if = "str::is_empty")]
+    notices: &'a str,
 }
 
 /// A control result, not an empty successful wait. The hook must
@@ -3137,6 +3320,7 @@ pub(crate) fn emit_checked(
             items: items.iter().map(render_json).collect(),
             source_cwd,
             oversized: &[],
+            notices: "",
         };
         serde_json::to_writer(&mut *writer, &envelope).map_err(std::io::Error::other)?;
         writeln!(writer)?;
@@ -3754,11 +3938,43 @@ mod shared_tests {
         .await
         .expect("the items arrive");
 
-        let Shared::Woke(got, _) = got else {
+        let Shared::Woke(Woken { items: got, .. }) = got else {
             panic!("items are a wake, got {got:?}")
         };
         assert!(
             matches!(got.as_slice(), [WaitItem::PromoteFromQueue { .. }]),
+            "{got:?}"
+        );
+    }
+
+    /// Only an automatic wait answers a presentation: a manual one handed
+    /// one fails rather than print what it cannot acknowledge.
+    #[tokio::test]
+    async fn a_manual_wait_refuses_a_presentation() {
+        let repo = tempfile::tempdir().unwrap();
+        let conn = monitor_saying(vec![Note::Presented {
+            presentation: clank_core::turn_policy::PresentationId {
+                session: clank_core::SessionId::parse("session-1").unwrap(),
+                seq: 1,
+            },
+            items: vec![crate::cli::turn_wire::PresentedItem {
+                identity: "promote".into(),
+                item: promote(),
+            }],
+            check_ins: Vec::new(),
+            source_cwd: None,
+        }]);
+        let got = shared_wait_within(
+            conn,
+            repo.path(),
+            &AgentLabel::parse("claude").unwrap(),
+            &WaitBinding(None, WaitPolicy::Manual),
+            &mut crate::cli::monitor::outage::Absence::new(Ears::default()),
+        )
+        .await;
+        assert!(
+            got.as_ref()
+                .is_err_and(|e| e.to_string().contains("manual wait")),
             "{got:?}"
         );
     }
@@ -3780,7 +3996,7 @@ mod shared_tests {
         )
         .await
         .unwrap();
-        let Shared::Woke(_, cwd) = got else {
+        let Shared::Woke(Woken { cwd, .. }) = got else {
             panic!("expected shared work")
         };
         assert_eq!(cwd, Some(host_cwd));
@@ -3811,7 +4027,7 @@ mod shared_tests {
         )
         .await
         .unwrap();
-        let Shared::Woke(got, _) = got else {
+        let Shared::Woke(Woken { items: got, .. }) = got else {
             panic!("the frame that carried items is the wake, got {got:?}")
         };
         assert_eq!(got.len(), 1, "the empty frame was not a wake: {got:?}");
@@ -3843,7 +4059,7 @@ mod shared_tests {
         use crate::cli::monitor::Attempt;
         let (repo, author, binding) = unbound();
         let attempts = std::sync::atomic::AtomicUsize::new(0);
-        let (items, _) = monitored(
+        let Woken { items, .. } = monitored(
             repo.path(),
             &author,
             &binding,
@@ -3910,7 +4126,7 @@ mod shared_tests {
             waiting,
             fire_after(&ears, Duration::from_secs(1), Source::Lease)
         );
-        let (items, _) = served.expect("the installed build's monitor delivers");
+        let Woken { items, .. } = served.expect("the installed build's monitor delivers");
         assert_eq!(
             attempts.into_inner(),
             3,
@@ -3952,7 +4168,7 @@ mod shared_tests {
             ears.clone(),
         );
         let (served, ()) = tokio::join!(waiting, fire_after(&ears, seventy, Source::Lease));
-        let (items, _) = served.expect("a retirement is not an outage");
+        let Woken { items, .. } = served.expect("a retirement is not an outage");
         assert_eq!(began.elapsed(), seventy);
         assert!(matches!(
             items.as_slice(),
@@ -4019,7 +4235,8 @@ mod shared_tests {
             fire_after(&ears.1, seventy, Source::Published),
         );
         for served in [claude, codex] {
-            let (items, _) = served.expect("a contender spent its outage budget on a retirement");
+            let Woken { items, .. } =
+                served.expect("a contender spent its outage budget on a retirement");
             assert!(matches!(
                 items.as_slice(),
                 [WaitItem::PromoteFromQueue { .. }]
@@ -4221,7 +4438,7 @@ mod shared_tests {
         );
         assert!(told(), "and the notice stands");
         assert!(ears.fire(Source::Config));
-        let (items, _) = waiting.await.expect("its source moved");
+        let Woken { items, .. } = waiting.await.expect("its source moved");
         assert_eq!(items.len(), 1);
         assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 3);
         assert!(!told(), "a monitor that serves it ends the outage");
@@ -4535,7 +4752,7 @@ mod shared_tests {
             std::io::Error::other("no exec in a test")
         })
         .hearing_through(deaf);
-        let (items, _) = monitored(
+        let Woken { items, .. } = monitored(
             repo.path(),
             &author,
             &binding,
@@ -4779,6 +4996,7 @@ mod shared_tests {
                 holder: binding.holder(),
                 has_cli_sources: false,
                 turn_end: None,
+                automatic: binding.is_automatic(),
             },
             |_| Err(std::io::Error::other("a test must not start a monitor")),
         )
@@ -8542,7 +8760,17 @@ mod tests {
         let items = block_items(dir.path(), &author);
         assert!(matches!(items.as_slice(), [WaitItem::Unblocked { .. }]));
         let mut out = Vec::new();
-        deliver_wake(dir.path(), &author, &binding, &items, true, None, &mut out).unwrap();
+        deliver_wake(
+            dir.path(),
+            &author,
+            &binding,
+            &items,
+            &[],
+            true,
+            None,
+            &mut out,
+        )
+        .unwrap();
         assert!(
             String::from_utf8(out)
                 .unwrap()
@@ -8562,6 +8790,7 @@ mod tests {
                 &author,
                 &binding,
                 &items,
+                &[],
                 true,
                 None,
                 &mut Broken
@@ -8579,7 +8808,17 @@ mod tests {
         let (dir, author, binding) = grok_repo();
         let items = block_items(dir.path(), &author);
         let mut out = Rebinds(dir.path(), Vec::new());
-        deliver_wake(dir.path(), &author, &binding, &items, true, None, &mut out).unwrap();
+        deliver_wake(
+            dir.path(),
+            &author,
+            &binding,
+            &items,
+            &[],
+            true,
+            None,
+            &mut out,
+        )
+        .unwrap();
         assert!(!out.1.is_empty(), "the wake printed");
         assert!(completed(dir.path()));
         assert!(block_items(dir.path(), &author).is_empty());
@@ -8610,6 +8849,7 @@ mod tests {
             &author,
             &binding,
             &first,
+            &[],
             false,
             None,
             &mut Vec::new(),
@@ -8638,7 +8878,17 @@ mod tests {
         let answer = block_items(dir.path(), &author);
         let items = [vec![long.clone()], answer.clone()].concat();
         let mut out = Vec::new();
-        deliver_wake(dir.path(), &author, &binding, &items, false, None, &mut out).unwrap();
+        deliver_wake(
+            dir.path(),
+            &author,
+            &binding,
+            &items,
+            &[],
+            false,
+            None,
+            &mut out,
+        )
+        .unwrap();
         let printed = String::from_utf8(out).unwrap();
         assert!(printed.len() <= limit, "{}", printed.len());
         assert!(printed.contains(&"x".repeat(100)));
@@ -8652,6 +8902,7 @@ mod tests {
             &author,
             &binding,
             &answer,
+            &[],
             false,
             None,
             &mut out,
@@ -8684,7 +8935,17 @@ mod tests {
                 });
             }
             let mut out = Vec::new();
-            deliver_wake(dir.path(), &author, &binding, &items, false, None, &mut out).unwrap();
+            deliver_wake(
+                dir.path(),
+                &author,
+                &binding,
+                &items,
+                &[],
+                false,
+                None,
+                &mut out,
+            )
+            .unwrap();
             let printed = String::from_utf8(out).expect("whole characters only");
             assert!(printed.len() <= limit, "{}", printed.len());
             assert!(
@@ -8696,6 +8957,32 @@ mod tests {
             assert!(printed.contains("idle     and after"), "{printed}");
             assert!(!answered(dir.path(), "long"), "the long answer stays owed");
         }
+    }
+
+    /// A check-in too long for any wake is printed with its description
+    /// cut, and its renewal whole: left out, it would be handed to every
+    /// wait after and fit none.
+    #[test]
+    fn a_check_in_too_long_for_any_wake_is_printed_cut() {
+        let limit = clank_core::harness::agy::WAKE_OUTPUT_LIMIT;
+        let line = clank_core::turn_policy::CheckInLine {
+            check_in: clank_core::turn_policy::CheckInRef { window: 7 },
+            desc: "d".repeat(limit * 2),
+            name: "long-work".into(),
+            run: false,
+            elapsed: 120_000,
+            expect: 60_000,
+        };
+        let wake = Bounded::of(&[], std::slice::from_ref(&line), false, None, Some(limit));
+        assert_eq!(wake.shown.check_ins, std::slice::from_ref(&line.check_in));
+        let mut out = Vec::new();
+        wake.write(false, None, &mut out).unwrap();
+        let printed = String::from_utf8(out).unwrap();
+        assert!(printed.len() <= limit, "{}", printed.len());
+        assert!(
+            printed.contains("clank attend long-work --expect"),
+            "{printed}"
+        );
     }
 
     /// The session's own environment, as `clank block read` runs in it.
@@ -8725,7 +9012,17 @@ mod tests {
         let (dir, author, binding) = agy_answered(&answer);
         let owed = block_items(dir.path(), &author);
         let mut out = Vec::new();
-        deliver_wake(dir.path(), &author, &binding, &owed, false, None, &mut out).unwrap();
+        deliver_wake(
+            dir.path(),
+            &author,
+            &binding,
+            &owed,
+            &[],
+            false,
+            None,
+            &mut out,
+        )
+        .unwrap();
         let hint = String::from_utf8(out).unwrap();
         let read = hint
             .split('`')
@@ -8827,7 +9124,17 @@ mod tests {
         let (dir, author, binding) = agy_answered(&"q".repeat(limit * 2));
         let owed = block_items(dir.path(), &author);
         let mut out = Vec::new();
-        deliver_wake(dir.path(), &author, &binding, &owed, true, None, &mut out).unwrap();
+        deliver_wake(
+            dir.path(),
+            &author,
+            &binding,
+            &owed,
+            &[],
+            true,
+            None,
+            &mut out,
+        )
+        .unwrap();
         assert!(out.len() <= limit, "{}", out.len());
         let wake: serde_json::Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(wake["items"], serde_json::json!([]));
@@ -8857,6 +9164,7 @@ mod tests {
             &author,
             &binding,
             &[event],
+            &[],
             false,
             None,
             &mut out,
@@ -8883,7 +9191,17 @@ mod tests {
             },
         ];
         let mut out = Vec::new();
-        deliver_wake(dir.path(), &author, &binding, &items, false, None, &mut out).unwrap();
+        deliver_wake(
+            dir.path(),
+            &author,
+            &binding,
+            &items,
+            &[],
+            false,
+            None,
+            &mut out,
+        )
+        .unwrap();
         let printed = String::from_utf8(out).unwrap();
         assert!(printed.contains(&"z".repeat(20_000)));
     }
@@ -9322,6 +9640,7 @@ mod tests {
             items: vec![render_json(&item)],
             source_cwd: None,
             oversized: &[],
+            notices: "",
         };
         let got = serde_json::to_value(&envelope).unwrap();
         assert_eq!(

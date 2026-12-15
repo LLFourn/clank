@@ -145,6 +145,7 @@ async fn a_presentation_its_carrier_never_received_fails_at_once() {
         out,
         writer: None,
         farewell: None,
+        answering: Default::default(),
         shown: Default::default(),
         conn: 7,
         admitted: Default::default(),
@@ -1175,6 +1176,7 @@ async fn a_killed_carrier_fails_its_presentation_and_commits_nothing() {
             }),
             has_cli_sources: false,
             turn_end: Some(stop_report()),
+            automatic: false,
         },
     };
     {
@@ -1233,6 +1235,7 @@ async fn a_result_on_a_foreign_connection_is_never_credited() {
             }),
             has_cli_sources: false,
             turn_end: Some(report),
+            automatic: false,
         },
     };
     let connect = |report: Report| {
@@ -1618,6 +1621,7 @@ async fn a_parked_wait_is_presented_its_quieted_work_at_the_attendance_deadline(
         out,
         writer: None,
         farewell: None,
+        answering: Default::default(),
         shown: Default::default(),
         conn: 2,
         admitted: Default::default(),
@@ -1720,6 +1724,7 @@ async fn a_run_ending_presents_its_parked_agent_the_work_it_held_quiet() {
         out,
         writer: None,
         farewell: None,
+        answering: Default::default(),
         shown: Default::default(),
         conn: 2,
         admitted: Default::default(),
@@ -1842,6 +1847,7 @@ async fn a_codex_run_ending_wakes_its_parked_agent() {
         out,
         writer: None,
         farewell: None,
+        answering: Default::default(),
         shown: Default::default(),
         conn: 1,
         admitted: Default::default(),
@@ -2892,6 +2898,7 @@ fn served_then_retired(
                         out,
                         writer: Some(tokio::spawn(write_to(ours, queued, author.to_string()))),
                         farewell: None,
+                        answering: Default::default(),
                         shown: Default::default(),
                         conn: conn as u64 + 1,
                         admitted: Default::default(),
@@ -3095,6 +3102,7 @@ fn served_retried_then_retired(
                         out,
                         writer: Some(tokio::spawn(write_to(ours, queued, author.to_string()))),
                         farewell: None,
+                        answering: Default::default(),
                         shown: Default::default(),
                         conn: conn as u64 + 1,
                         admitted: Default::default(),
@@ -3513,6 +3521,7 @@ fn a_wait_served_while_its_log_is_held_is_left_for_the_retry() {
         unavailable: false,
         report: None,
         farewell: None,
+        answering: Default::default(),
     }];
     let (events, key) = claude_log(repo.path());
     let held = crate::cli::github::log::tests::hold(&[(&events, &key)]);
@@ -3525,6 +3534,7 @@ fn a_wait_served_while_its_log_is_held_is_left_for_the_retry() {
             None,
             &mut Sources::hosting(Default::default()),
             &mut Reading::afresh(),
+            None,
         );
         clients
     });
@@ -3546,6 +3556,7 @@ fn a_wait_served_while_its_log_is_held_is_left_for_the_retry() {
         None,
         &mut Sources::hosting(Default::default()),
         &mut Reading::afresh(),
+        None,
     );
     let mut frames = String::new();
     while let Ok(frame) = queued.try_recv() {
