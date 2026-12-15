@@ -35,7 +35,10 @@ pub const SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     ("Review", &["feedback", "block"]),
-    ("The team", &["agent", "team", "open", "close", "fork"]),
+    (
+        "The team",
+        &["agent", "team", "open", "close", "fork", "spawn"],
+    ),
     ("Talking", &["send", "nudge", "user-command", "events"]),
     ("Remote", &["remote"]),
     ("Settings", &["config", "export"]),
@@ -165,6 +168,13 @@ Examples:
   clank close --repo .clank/worktrees/spike --rm
   # stop and delete a throwaway repo clank did not make
   clank close --repo ~/scratch/team --rm --yes";
+
+const SPAWN_EXAMPLES: &str = "\
+Examples:
+  # a clean-room codex team seeded with one prompt, replying to you
+  clank spawn ../team-codex --tool codex --seed PROMPT.md --brief kickoff.md
+  # the master from your library, woken at its first commit instead
+  clank spawn ~/sprints/a --agent reviewer-grok --brief kickoff.md --until commit";
 
 const CONFIG_EXAMPLES: &str = "\
 Examples:
@@ -351,6 +361,17 @@ pub enum Command {
     /// Creates the worktree with the whole team's sessions forked
     /// into it (opens a tab when inside zellij).
     Fork(crate::cli::ForkArgs),
+    /// Start a clean-room team in a new repo
+    ///
+    /// Creates the repository with a committed `.clank/` and your seed
+    /// files, rosters a master from your library or `--tool`, queues it
+    /// your brief with a reply route back to you, attends it, and then
+    /// opens it (inside zellij). Nothing else of yours carries over: not
+    /// your session, transcript, roster or plans. Run the same command
+    /// again to finish a spawn that stopped part way; the brief is never
+    /// queued twice.
+    #[command(after_long_help = SPAWN_EXAMPLES)]
+    Spawn(crate::cli::SpawnArgs),
 
     // ── plan surgery ──
     /// Set a plan's commits aside and restore them later
@@ -515,6 +536,7 @@ pub async fn dispatch_with(
         Command::Diff(args) => crate::cli::diff::run(args).await,
         Command::Stash(args) => crate::cli::stash::run(args).await,
         Command::Fork(args) => crate::cli::fork::run(args).await,
+        Command::Spawn(args) => crate::cli::spawn::run(args).await,
         Command::Log(args) => crate::cli::log::run(args).await,
         Command::Html(args) => crate::cli::html::run(args).await,
         Command::Open(args) => crate::cli::open_zellij::run(args).await,

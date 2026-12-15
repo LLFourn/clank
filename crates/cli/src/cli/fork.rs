@@ -430,7 +430,7 @@ pub(crate) fn discard_fork_locked(
 /// untestable under the no-binary-spawning rule, so the decision
 /// is). Inside zellij the tab opens by default; `--no-open` opts
 /// out; outside zellij there is never an auto-spawn.
-fn should_open(inside_zellij: bool, no_open: bool) -> bool {
+pub(crate) fn should_open(inside_zellij: bool, no_open: bool) -> bool {
     inside_zellij && !no_open
 }
 

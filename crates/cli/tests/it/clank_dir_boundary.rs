@@ -58,6 +58,13 @@ const DECLARED: &[&str] = &[
     // branch and pinned base. Written once, read long after — the
     // repo's own history, not a running process's.
     "fork.json",
+    // What `clank spawn` made a team's repository from and how far it got:
+    // read by a rerun to resume it and by `clank close --rm`, long after.
+    "spawn.json",
+    // Held by `clank spawn` while it reads and advances that record, so two
+    // spawns of one directory take turns. Left behind, never removed while
+    // held: replacing a locked inode would admit a second holder.
+    "spawn.lock",
     // Uploads the web bridge's messages refer to. They outlive every
     // process that touches them.
     "attachments",

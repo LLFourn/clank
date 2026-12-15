@@ -1706,6 +1706,67 @@ impl Repo {
     }
 }
 
+/// Every object a person could still reach in `repo` by name: what HEAD and
+/// each ref name, by full name, and every object an entry of their reflogs
+/// names, as `<name>@{log}`. A symbolic ref other than HEAD names its
+/// target's name, not an object. Nothing unreadable is left out: it is an
+/// error.
+pub fn named_objects(repo: &Path) -> Result<Vec<(String, String)>, GitIoError> {
+    let r = open(repo)?.0;
+    let mut out = Vec::new();
+    let mut logged = |name: &str, log: Option<gix::refs::file::log::iter::Forward<'_>>| {
+        for line in log.into_iter().flatten() {
+            let line = line.map_err(|e| gix_err(format!("reading {name}'s reflog"), e))?;
+            for id in [line.previous_oid(), line.new_oid()] {
+                if !id.is_null() {
+                    out.push((format!("{name}@{{log}}"), id.to_string()));
+                }
+            }
+        }
+        Ok::<_, GitIoError>(())
+    };
+    let mut head = r.head().map_err(|e| gix_err("reading HEAD", e))?;
+    let mut head_log = head.log_iter();
+    logged(
+        "HEAD",
+        head_log
+            .all()
+            .map_err(|e| gix_err("opening HEAD's reflog", e))?,
+    )?;
+    let head_id = head
+        .try_peel_to_id()
+        .map_err(|e| gix_err("peeling HEAD", e))?;
+    let mut refs = Vec::new();
+    let platform = r.references().map_err(|e| gix_err("listing refs", e))?;
+    for reference in platform.all().map_err(|e| gix_err("listing refs", e))? {
+        let reference = reference.map_err(|e| gix_err("reading a ref", e))?;
+        let name = reference.name().as_bstr().to_string();
+        let target = match reference.target().try_id() {
+            Some(id) => id.to_string(),
+            None => format!(
+                "ref: {}",
+                reference
+                    .target()
+                    .try_name()
+                    .map(|n| n.as_bstr().to_string())
+                    .unwrap_or_default()
+            ),
+        };
+        let mut log = reference.log_iter();
+        logged(
+            &name,
+            log.all()
+                .map_err(|e| gix_err(format!("opening {name}'s reflog"), e))?,
+        )?;
+        refs.push((name, target));
+    }
+    if let Some(id) = head_id {
+        out.push(("HEAD".into(), id.to_string()));
+    }
+    out.extend(refs);
+    Ok(out)
+}
+
 /// [`Repo::commit_subject`] opening its own handle.
 pub fn commit_subject_at(repo: &Path, sha: &CommitSha) -> Result<String, GitIoError> {
     open(repo)?.commit_subject(sha)
@@ -2668,6 +2729,44 @@ pub fn commits_unreachable_from_refs(repo: &Path, tip: &str) -> Result<usize, Gi
         })
 }
 
+/// The name and email a commit records for whoever makes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ident {
+    pub name: String,
+    pub email: String,
+}
+
+/// Who git would record committing in `dir`, which need not be inside a
+/// repository, or git's own refusal when it would refuse. Why not gix:
+/// gix reads only configured identity, while `git commit` also derives one
+/// from the account and host where none is configured, and refuses where
+/// that fails; `git var` answers exactly as `git commit` would.
+pub fn committer_ident(dir: &Path) -> anyhow::Result<Ident> {
+    let out = git_read(dir, &["var", "GIT_COMMITTER_IDENT"])
+        .map_err(|e| anyhow::anyhow!("asking git who commits: {e}"))?;
+    anyhow::ensure!(
+        out.status.success(),
+        "git has no identity to commit with: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    parse_ident(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {
+        anyhow::anyhow!(
+            "git named an identity clank cannot read: {}",
+            String::from_utf8_lossy(&out.stdout).trim()
+        )
+    })
+}
+
+/// `Name <email> <seconds> <zone>`, as `git var` prints an identity.
+fn parse_ident(line: &str) -> Option<Ident> {
+    let (name, rest) = line.trim().split_once(" <")?;
+    let (email, _when) = rest.split_once('>')?;
+    Some(Ident {
+        name: name.trim().to_string(),
+        email: email.to_string(),
+    })
+}
+
 /// `git check-ignore -v <rel>`: `Some(rule)` (the first `-v` line — the
 /// matching gitignore source) if git ignores `rel`, else `None`. The
 /// path needn't exist; git matches patterns. `None` on spawn failure.
@@ -2951,6 +3050,25 @@ pub fn commit_meta(repo: &Path, sha: &CommitSha) -> (String, String, String) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_identity_is_read_as_git_var_prints_it() {
+        assert_eq!(
+            super::parse_ident("Ada Lovelace <ada@example.com> 1797367344 +1100\n"),
+            Some(super::Ident {
+                name: "Ada Lovelace".into(),
+                email: "ada@example.com".into(),
+            })
+        );
+        assert_eq!(
+            super::parse_ident("Ada <> 1797367344 +1100"),
+            Some(super::Ident {
+                name: "Ada".into(),
+                email: String::new(),
+            })
+        );
+        assert_eq!(super::parse_ident("no identity"), None);
+    }
 
     /// Counts cannot say what happened; status must come from `--raw`.
     /// Measured: a lines-only edit, a deletion and a file emptied in

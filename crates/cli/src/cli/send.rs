@@ -33,7 +33,7 @@ pub async fn run(args: SendArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn reply_route(
+pub(crate) fn reply_route(
     env: &dyn Ambient,
     label: Option<&str>,
     explicit: Option<&Path>,

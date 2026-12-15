@@ -695,6 +695,7 @@ Run `clank <cmd> --help` for details; the skills carry the depth.
 | `agent` | Roster: `add` / `clone` / `make-master` / `remove` / `list` / `set-review` / `swap` / `config` / `start`; `bind <label> --session <id>` binds a named session to an agent (see *Closing and reattaching a team*) |
 | `team` | Your saved teams (`save` / `list` / `show` / `remove`) and your agent library (`agent add` / `agent remove` / `agent list`), shared across repos |
 | `fork` | `create` a linked worktree with the whole team's sessions forked into it (`--fresh` starts them new instead, orientation prompt intact; it seeds a fork being created, and reopening one never re-seeds); `list` / `remove`; `recover <agent> --child <id>` / `--forget` settles an OpenCode fork whose reply was lost |
+| `spawn` | Start a clean-room team in a new repository: committed seeds, a master, its brief with your reply route, your attendance, then its tab (see *Spawning a clean-room team*) |
 | `open` | The team workspace in zellij: a tab inside a session, a session of its own outside one |
 | `close` | Stop a repo's TUI, agents and monitor; `--rm` then deletes it (see *Closing and reattaching a team*) |
 | `remote` | This repo's remote, through the `clank tui` that owns it: `status` / `on` / `off` / `link` (prints a one-time login link; whoever reads it can log in) |
@@ -1078,6 +1079,57 @@ timers polling `clank status --repo`.
   every attendance it had, children included; a parent monitor that was
   down looks at each child when it starts, against the mark.
 
+### Spawning a clean-room team
+
+`clank spawn <dir> (--agent <name> | --tool <tool>) [--model M] [--effort E]
+[--seed FILE]... --brief FILE` starts a team in a repository of its own, in
+one command:
+
+```sh
+clank spawn ../team-codex --tool codex --effort high \
+  --seed PROMPT.md --brief kickoff.md
+```
+
+- It creates `<dir>` (absent, or an empty directory outside every git
+  repository), sets clank up there as `clank init` does, and commits
+  `.clank/.gitignore` and the seeds, each at the root under its own name,
+  so the team starts on a clean tree whose one commit is its baseline. The
+  commit is made as the identity git would use there; where git has none,
+  the spawn is refused before anything is written.
+- It rosters one master: `--agent <name>` copies it from your library
+  (`clank team agent add`), launch and initial prompt included, since they
+  are how that agent is configured; `--tool` defines it here, with the
+  tool's own arguments after `--`. `--model`/`--effort` pin it as on `clank
+  agent add`; `--label` names it (the library name, or the tool's, by
+  default).
+- It queues the brief in the master's inbox. Run by an agent, the brief
+  requires a reply to that agent in the invoking repository, as `clank send
+  --reply-to` routes one; `--reply-to <agent> [--reply-repo <path>]` names
+  another. A person running it gets no reply route unless they name one.
+- It attends the team for the agent running it, as `clank attend --child
+  <dir> --until reply --expect 1h` does (`--until` and `--expect` change
+  them), marked once the brief is queued and before the team can run, so
+  only what the team does counts. `--until reply` is refused when the
+  replies go to someone else. A person, or an agent with no session, gets
+  no attendance, and is told so.
+- Last, inside zellij, it opens the team's tab, as `clank open --repo
+  <dir>` does; `--no-open` leaves it shut. Outside zellij it prints that
+  command instead.
+
+Nothing else of yours carries over: not your session binding or
+transcript (the master starts a session of its own), not your roster,
+plans, queue or config. Everything that can be refused is checked before
+`<dir>` is touched: a taken destination, a seed that is not a file, two
+seeds with one name or one named `.git` or `.clank`, the master's settings,
+git's identity, and your identity and reply route.
+
+A spawn that stops part way says what it had made, and the same command
+run again finishes it. Its record, `.clank/spawn.json`, holds a digest of
+the request and the handle the brief is queued under, chosen before it is
+queued: a rerun skips each step already done and never queues the brief
+twice. A different request for the same directory is refused. The record is
+also what lets `clank close --rm` delete a spawned team without `--yes`.
+
 ### Closing and reattaching a team
 
 `clank close --repo <dir>` stops what clank runs for a repository, and
@@ -1121,7 +1173,13 @@ worktrees) is removed as `clank fork remove` removes it: a worktree through
 git, which keeps its branch, refusing uncommitted work; a clone refusing
 commits its source cannot reach. Being found as a fork is not that record: a
 worktree made by hand on a branch, or one forked before the record existed,
-needs `--yes`, like any other repository. `--yes` also overrides those
+needs `--yes`, like any other repository. A repository `clank spawn` made
+(its `.clank/spawn.json`) is deleted without `--yes` only while its team
+has added nothing there: its only refs are HEAD and the branch it was
+seeded on, both still at the seed commit, no reflog entry names anything
+else, and the tree is clean. A branch, tag, stash or reset-away commit of
+the team's withholds that, since work there exists nowhere else; it is
+checked again just before deleting. `--yes` also overrides those
 refusals; a linked worktree is still removed through git. `--rm` refuses, before
 anything is closed, a symlink, `/`, your home directory or one holding it,
 a directory the command runs inside, anything that is not the root of a
@@ -1323,6 +1381,15 @@ auto-mode drives it:
   that asks before every command, a `permissions.allow` rule
   `command(clank wait)` in agy's `settings.json` lets the wait start without
   asking you.
+
+  Starting child teams by hand from an agy master hit the same walls:
+  `clank agent add --repo <child>` (its roster write folds the repository,
+  which reads `~/.clank/config.json`, and writes outside the workspace),
+  `clank attend` (the monitor's socket) and `clank open` (zellij's socket)
+  each failed in the sandbox and had to be retried outside it. `clank spawn`
+  does all of it in one command, so ask agy to run that one command with
+  `BypassSandbox: true`; nothing in it can work inside the sandbox, and
+  clank never retries outside it on its own.
 
 ### An agent's launch
 

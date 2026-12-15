@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>clank spawn | The clank book</title>
+<meta name="description" content="Start a clean-room team in a new repo">
+<script>try{var t=new URLSearchParams(location.search).get("theme");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="../book.css">
+</head>
+<body>
+<a class="skip" href="#text">Skip to the text</a>
+<header class="bar">
+  <a class="brand" href="../index.html">clank</a>
+  <a class="bar-link" href="#chapters">Commands</a>
+</header>
+<main id="text">
+  <article class="page">
+<p class="chapter-no"><a href="index.html">Command reference</a></p>
+<h1>clank spawn</h1>
+<p class="lede">Start a clean-room team in a new repo</p>
+<p>Creates the repository with a committed <code>.clank/</code> and your seed files, rosters a master from your library or <code>--tool</code>, queues it your brief with a reply route back to you, attends it, and then opens it (inside zellij). Nothing else of yours carries over: not your session, transcript, roster or plans. Run the same command again to finish a spawn that stopped part way; the brief is never queued twice.</p>
+<h2 id="usage">Usage</h2>
+<p class="usage"><samp>clank spawn [OPTIONS] --brief &lt;FILE&gt; &lt;--agent &lt;NAME&gt;|--tool &lt;TOOL&gt;&gt; &lt;DIR&gt; [-- &lt;TOOL ARGS&gt;...]</samp></p>
+<h2 id="arguments">Arguments</h2>
+<dl class="terms">
+  <dt id="arg-dir"><code>&lt;DIR&gt;</code></dt>
+  <dd>
+<p>The new team&#39;s repository: a directory that does not exist yet, or an empty one, outside every git repository. Run the same command again to finish a spawn that stopped part way</p>
+  </dd>
+  <dt id="arg-tool_args"><code>[TOOL ARGS]...</code></dt>
+  <dd>
+<p>With <code>--tool</code>, the master tool&#39;s own arguments, as <code>clank agent add</code> takes them after <code>--</code></p>
+  </dd>
+</dl>
+<h2 id="options">Options</h2>
+<dl class="terms">
+  <dt id="option-agent"><code>--agent &lt;NAME&gt;</code></dt>
+  <dd>
+<p>The master, copied by name from your agent library (<code>clank team agent add</code>): its tool, launch and initial prompt come with it</p>
+  </dd>
+  <dt id="option-tool"><code>--tool &lt;TOOL&gt;</code></dt>
+  <dd>
+<p>The master&#39;s tool, to define the master here instead</p>
+<p>Possible values:</p>
+<ul>
+<li><code>claude</code></li>
+<li><code>codex</code></li>
+<li><code>grok</code></li>
+<li><code>opencode</code>: One word, like the binary (clap would kebab-case the variant)</li>
+<li><code>agy</code></li>
+</ul>
+  </dd>
+  <dt id="option-label"><code>--label &lt;LABEL&gt;</code></dt>
+  <dd>
+<p>The master&#39;s label in the new repository. Defaults to the library name, or the tool&#39;s</p>
+  </dd>
+  <dt id="option-model"><code>--model &lt;MODEL&gt;</code></dt>
+  <dd>
+<p>Pin the model the master&#39;s tool starts on, as <code>clank agent add</code> pins one</p>
+  </dd>
+  <dt id="option-effort"><code>--effort &lt;EFFORT&gt;</code></dt>
+  <dd>
+<p>Pin the master&#39;s reasoning effort, as <code>clank agent add</code> pins one</p>
+  </dd>
+  <dt id="option-seeds"><code>--seed &lt;FILE&gt;</code></dt>
+  <dd>
+<p>A file committed at the new repository&#39;s root under its own name; repeatable. Nothing else of yours goes in</p>
+<p>May be repeated.</p>
+  </dd>
+  <dt id="option-brief"><code>--brief &lt;FILE&gt;</code></dt>
+  <dd>
+<p>The master&#39;s first message, from this file (<code>-</code> reads stdin)</p>
+<p>Required.</p>
+  </dd>
+  <dt id="option-reply_to"><code>--reply-to &lt;AGENT&gt;</code></dt>
+  <dd>
+<p>The agent the brief asks to reply, in the invoking repo. Defaults to you when an agent runs this; a person gets no reply route without it</p>
+  </dd>
+  <dt id="option-reply_repo"><code>--reply-repo &lt;PATH&gt;</code></dt>
+  <dd>
+<p>The repo <code>--reply-to</code> names an agent of. Defaults to the invoking one</p>
+  </dd>
+  <dt id="option-until"><code>--until &lt;EVENT&gt;</code></dt>
+  <dd>
+<p>What ends your attendance on the new team, as <code>--until</code> does on <code>clank attend</code>: <code>reply</code> (its agents message you), <code>commit</code> or <code>finished</code></p>
+<p>Default: <code>reply</code>.</p>
+<p>Possible values:</p>
+<ul>
+<li><code>commit</code></li>
+<li><code>reply</code></li>
+<li><code>finished</code></li>
+</ul>
+  </dd>
+  <dt id="option-expect"><code>--expect &lt;DURATION&gt;</code></dt>
+  <dd>
+<p>How long you expect the team to take before that, as <code>--expect</code> does on <code>clank attend</code>: past it you are checked in on once</p>
+<p>Default: <code>1h</code>.</p>
+  </dd>
+  <dt id="option-no_open"><code>--no-open</code></dt>
+  <dd>
+<p>Inside zellij, leave the team unopened; outside zellij it never opens on its own</p>
+  </dd>
+  <dt id="option-help"><code>-h, --help</code></dt>
+  <dd>
+<p>Print help (see a summary with &#39;-h&#39;)</p>
+  </dd>
+</dl>
+<h2 id="examples">Examples</h2>
+<pre><code># a clean-room codex team seeded with one prompt, replying to you
+clank spawn ../team-codex --tool codex --seed PROMPT.md --brief kickoff.md
+# the master from your library, woken at its first commit instead
+clank spawn ~/sprints/a --agent reviewer-grok --brief kickoff.md --until commit</code></pre>
+  </article>
+</main>
+<nav class="rail" id="chapters" aria-label="Commands">
+  <div class="rail-inner">
+    <a class="brand" href="../index.html">clank</a>
+    <span class="brand-sub">Command reference</span>
+    <ol class="chapters commands">
+        <li><a href="index.html">All commands</a></li>
+        <li><a href="clank-agent.html">clank agent</a></li>
+        <li><a href="clank-as.html">clank as</a></li>
+        <li><a href="clank-attend.html">clank attend</a></li>
+        <li><a href="clank-auto.html">clank auto</a></li>
+        <li><a href="clank-block.html">clank block</a></li>
+        <li><a href="clank-close.html">clank close</a></li>
+        <li><a href="clank-config.html">clank config</a></li>
+        <li><a href="clank-diff.html">clank diff</a></li>
+        <li><a href="clank-doctor.html">clank doctor</a></li>
+        <li><a href="clank-events.html">clank events</a></li>
+        <li><a href="clank-export.html">clank export</a></li>
+        <li><a href="clank-feedback.html">clank feedback</a></li>
+        <li><a href="clank-finish.html">clank finish</a></li>
+        <li><a href="clank-fork.html">clank fork</a></li>
+        <li><a href="clank-html.html">clank html</a></li>
+        <li><a href="clank-init.html">clank init</a></li>
+        <li><a href="clank-log.html">clank log</a></li>
+        <li><a href="clank-nudge.html">clank nudge</a></li>
+        <li><a href="clank-open.html">clank open</a></li>
+        <li><a href="clank-pick.html">clank pick</a></li>
+        <li><a href="clank-purge.html">clank purge</a></li>
+        <li><a href="clank-queue.html">clank queue</a></li>
+        <li><a href="clank-remote.html">clank remote</a></li>
+        <li><a href="clank-rereview.html">clank rereview</a></li>
+        <li><a href="clank-run.html">clank run</a></li>
+        <li><a href="clank-send.html">clank send</a></li>
+        <li><a href="clank-setup.html">clank setup</a></li>
+        <li><a href="clank-spawn.html" aria-current="page">clank spawn</a></li>
+        <li><a href="clank-stash.html">clank stash</a></li>
+        <li><a href="clank-status.html">clank status</a></li>
+        <li><a href="clank-team.html">clank team</a></li>
+        <li><a href="clank-tui.html">clank tui</a></li>
+        <li><a href="clank-unfinish.html">clank unfinish</a></li>
+        <li><a href="clank-user-command.html">clank user-command</a></li>
+        <li><a href="clank-wait.html">clank wait</a></li>
+    </ol>
+    <p class="rail-foot"><a href="../index.html">Back to the book</a></p>
+  </div>
+</nav>
+</body>
+</html>
