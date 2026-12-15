@@ -372,15 +372,17 @@ fn standing_in(init: &str, fork: &str) -> (tempfile::TempDir, Backend) {
     std::fs::write(root.join("fork.json"), fork).unwrap();
     // Committed, not written here: on Linux exec'ing a script a sibling
     // test's fork still holds open for writing fails with ETXTBSY.
-    let program =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy/acp_stand_in.sh");
+    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy/acp_stand_in.sh");
     let work = root.join("work");
     std::fs::create_dir(&work).unwrap();
     let backend = Backend {
         program: program.to_string_lossy().into_owned(),
         env: BTreeMap::from([
             ("PROFILE_MARK".to_string(), "p".to_string()),
-            ("AGY_STAND_IN".to_string(), root.to_string_lossy().into_owned()),
+            (
+                "AGY_STAND_IN".to_string(),
+                root.to_string_lossy().into_owned(),
+            ),
             (
                 crate::agent_env::ENV_CLANK_AGENT.to_string(),
                 "foreign".to_string(),
