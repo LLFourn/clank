@@ -646,22 +646,30 @@ async fn start_with(
     // (codex-trust-at-launch). Best-effort: a failure degrades to the
     // prompt, never a failed launch. Sits AFTER the `--print` return —
     // previews must not write.
-    let codex_root = codex_launch_root(&composed, &crate::agent_env::Process);
-    pre_launch_codex_trust(launch_tool, &repo, codex_root.as_deref());
-
-    if launch_tool == Tool::Claude {
-        // The selected repo is both the actual cwd and the trust scope. Resolve
-        // the composed environment (the bound/fork tool can override the roster).
+    if matches!(launch_tool, Tool::Claude | Tool::Codex) {
+        // The selected repo is the launch's working directory, whatever this
+        // process's is: its store is resolved there from the composed
+        // environment (the bound/fork tool can override the roster) and
+        // pinned, so the child, setup, trust and every probe of the store
+        // name the same one.
         let launch = LaunchConfig {
             command: Some(composed.program.clone()),
             args: composed.args.clone(),
             env: composed.env_overrides.clone(),
             ..LaunchConfig::default()
         };
-        let profile =
-            super::setup::ClaudeProfile::of(&repo, Some(&launch), &crate::agent_env::Process)?;
-        profile.pin(&mut composed.env_overrides);
-        super::claude_trust::prepare(profile.config_home(), &repo).await?;
+        let store = super::setup::LaunchStore::of(
+            &repo,
+            launch_tool,
+            Some(&launch),
+            &crate::agent_env::Process,
+        )?;
+        store.pin(&mut composed.env_overrides);
+        if launch_tool == Tool::Claude {
+            super::claude_trust::prepare(store.config_home(), &repo).await?;
+        } else {
+            pre_launch_codex_trust(&repo, store.store());
+        }
     }
 
     // Failed setup or trust preparation must leave the one-shot fork retryable.
@@ -821,42 +829,11 @@ fn push_agy_trust(tool: Tool, args: &mut Vec<String>, workspace: &Path) {
     }
 }
 
-/// Resolve the same effective environment and working directory as exec_composed.
-fn codex_launch_root(c: &ComposedLaunch, env: &dyn crate::agent_env::Ambient) -> Option<PathBuf> {
-    let cwd = env.cwd()?;
-    let effective = |key: &str| {
-        c.env_overrides
-            .get(key)
-            .map(std::ffi::OsString::from)
-            .or_else(|| env.var_os(key))
-    };
-    let home = effective("HOME")
-        .map(PathBuf::from)
-        .or_else(|| env.home())?;
-    let home = if home.is_absolute() {
-        home
-    } else {
-        cwd.join(home)
-    };
-    Some(super::setup::resolve_provider_root(
-        &home,
-        Tool::Codex,
-        &cwd,
-        effective,
-    ))
-}
-
-/// The pre-exec trust step: codex launches record the MAIN repo root
+/// The pre-exec trust step of a codex launch: it records the MAIN repo root
 /// (codex's prompt applies trust to the repository root, so it covers
 /// every worktree under it) as trusted. Claude has its own JSON trust step;
 /// other providers do not write Codex configuration.
-fn pre_launch_codex_trust(tool: Tool, repo: &Path, codex_root: Option<&Path>) {
-    if tool != Tool::Codex {
-        return;
-    }
-    let Some(codex_root) = codex_root else {
-        return;
-    };
+fn pre_launch_codex_trust(repo: &Path, codex_root: &Path) {
     let root = match crate::cli::fork::main_repo_root(repo) {
         Ok(r) => r,
         Err(e) => {
@@ -6746,48 +6723,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_launch_under_stale_claude_roster_still_records_trust() {
-        // codex ff3ca44: the trust step keys on the tool the composed
-        // launch ACTUALLY runs (fork spec / bound session), never the
-        // roster description — a codex fork spec under a stale claude
-        // roster entry must still record Codex trust, and a Claude launch
-        // must leave Codex configuration alone.
-        let home = tempfile::tempdir().unwrap();
-        let repo = tempfile::tempdir().unwrap();
-        assert!(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(repo.path())
-                .args(["init", "--quiet"])
-                .status()
-                .unwrap()
-                .success()
-        );
-        // The spec's tool is what flows to the trust step (captured in
-        // the same match arm that picks the composer).
-        let spec = crate::cli::fork::ForkSpec {
-            fork_request: None,
-            grok: None,
-            tool: Tool::Codex,
-            from_session: None,
-            prompt: "orient".into(),
-        };
-        pre_launch_codex_trust(spec.tool, repo.path(), Some(&home.path().join(".codex")));
-        let cfg = home.path().join(".codex/config.toml");
-        let body = std::fs::read_to_string(&cfg).unwrap();
-        assert!(body.contains("trust_level = \"trusted\""), "{body}");
-
-        // The Codex helper writes nothing for a Claude launch.
-        let home2 = tempfile::tempdir().unwrap();
-        pre_launch_codex_trust(
-            Tool::Claude,
-            repo.path(),
-            Some(&home2.path().join(".codex")),
-        );
-        assert!(!home2.path().join(".codex/config.toml").exists());
-    }
-
-    #[test]
     fn codex_trust_appends_preserves_and_never_overrides() {
         // codex-trust-at-launch: the ensure step mirrors codex's own
         // Yes-answer write, appends without touching existing content,
@@ -6827,38 +6762,6 @@ mod tests {
             "existing file preserved verbatim"
         );
         assert!(body.contains("[projects.\"/repos/alpha\"]\ntrust_level = \"trusted\""));
-    }
-
-    #[test]
-    fn codex_trust_root_matches_launch_overrides_and_working_directory() {
-        let env = crate::agent_env::Stated::saying(&[("CODEX_HOME", "inherited")])
-            .at(Path::new("/calling-home"), Path::new("/launch-cwd"));
-        let mut launch = ComposedLaunch {
-            program: "codex".into(),
-            args: vec![],
-            env_overrides: Default::default(),
-        };
-        assert_eq!(
-            codex_launch_root(&launch, &env).unwrap(),
-            Path::new("/launch-cwd/inherited")
-        );
-        launch
-            .env_overrides
-            .insert("HOME".into(), "/selected-home".into());
-        launch
-            .env_overrides
-            .insert("CODEX_HOME".into(), "selected-profile".into());
-        assert_eq!(
-            codex_launch_root(&launch, &env).unwrap(),
-            Path::new("/launch-cwd/selected-profile")
-        );
-        launch.env_overrides.remove("CODEX_HOME");
-        let env = crate::agent_env::Stated::default()
-            .at(Path::new("/calling-home"), Path::new("/launch-cwd"));
-        assert_eq!(
-            codex_launch_root(&launch, &env).unwrap(),
-            Path::new("/selected-home/.codex")
-        );
     }
 
     #[test]
@@ -7232,6 +7135,100 @@ mod tests {
         );
     }
 
+    /// The launch's re-probe finds a session whose rollout codex has
+    /// compressed, and forks it; with no rollout at all it starts fresh.
+    #[test]
+    fn a_compressed_codex_rollout_survives_the_fork_launch_reprobe() {
+        let sid = "019fd9e3-9263-74c1-866e-177b1ddf4a66";
+        let desc = AgentDescription {
+            tool: Tool::Codex,
+            launch: None,
+            initial_prompt: None,
+        };
+        let spec = crate::cli::fork::ForkSpec {
+            fork_request: None,
+            grok: None,
+            tool: Tool::Codex,
+            from_session: Some(sid.into()),
+            prompt: "orient".into(),
+        };
+        let home = tempfile::tempdir().unwrap();
+        let launch = || {
+            compose_fork_launch(
+                &lbl("tester"),
+                &spec,
+                &desc,
+                std::path::Path::new("/repo/.clank/worktrees/x"),
+                &crate::agent_env::StoreCaller::Home(Some(home.path())),
+            )
+        };
+        assert!(!launch().args.iter().any(|a| a == sid), "absent: fresh");
+        let day = home.path().join(".codex/sessions/2026/08/07");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-08-07T11-43-17-{sid}.jsonl.zst")),
+            b"",
+        )
+        .unwrap();
+        let c = launch();
+        assert_eq!(
+            &c.args[..5],
+            ["--no-daemon", "fork", "-C", "/repo/.clank/worktrees/x", sid]
+        );
+    }
+
+    /// A codex fork is re-probed in its profile's CODEX_HOME, absolute or
+    /// under the worktree: forked from a session there, started fresh
+    /// from one only under HOME/.codex.
+    #[test]
+    fn a_codex_fork_is_reprobed_in_its_profiles_codex_home() {
+        let sid = "019fd9e3-9263-74c1-866e-177b1ddf4a66";
+        for relative in [false, true] {
+            let home = home_with_session(Tool::Codex, sid);
+            let worktree = tempfile::tempdir().unwrap();
+            let absolute = home.path().join("codex-profile");
+            let (value, store) = match relative {
+                true => ("rel".to_string(), worktree.path().join("rel")),
+                false => (absolute.to_string_lossy().into_owned(), absolute.clone()),
+            };
+            let desc = AgentDescription {
+                tool: Tool::Codex,
+                launch: Some(LaunchConfig {
+                    env: [("CODEX_HOME".to_string(), value)].into(),
+                    ..Default::default()
+                }),
+                initial_prompt: None,
+            };
+            let spec = crate::cli::fork::ForkSpec {
+                fork_request: None,
+                grok: None,
+                tool: Tool::Codex,
+                from_session: Some(sid.into()),
+                prompt: "orient".into(),
+            };
+            let forks = || {
+                compose_fork_launch(
+                    &lbl("tester"),
+                    &spec,
+                    &desc,
+                    worktree.path(),
+                    &crate::agent_env::StoreCaller::Home(Some(home.path())),
+                )
+                .args
+                .iter()
+                .any(|a| a == sid)
+            };
+            assert!(
+                !forks(),
+                "only under HOME/.codex: fresh (relative: {relative})"
+            );
+            let day = store.join("sessions/2026/08/07");
+            std::fs::create_dir_all(&day).unwrap();
+            std::fs::write(day.join(format!("rollout-{sid}.jsonl")), "{}\n").unwrap();
+            assert!(forks(), "under CODEX_HOME: forked (relative: {relative})");
+        }
+    }
+
     #[test]
     fn fork_launch_composes_per_tool_with_orientation_prompt() {
         // clank-fork-worktree-sessions: the seeded fork spec turns
@@ -7365,6 +7362,94 @@ mod tests {
     }
 
     const GONE: &str = "ses_def0ffe86ffeKnEmiwiP1mYVmL";
+
+    /// A codex start from outside the selected repo, whose profile names a
+    /// relative HOME and CODEX_HOME: the pending fork's source, in the
+    /// store under the repo, is forked, and the launch carries that store,
+    /// the one every probe of the agent's sessions looks in, absolute.
+    #[tokio::test]
+    async fn a_codex_start_pins_the_store_its_probe_reads_whatever_the_callers_cwd() {
+        let sid = "019fd9e3-9263-74c1-866e-177b1ddf4a66";
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().canonicalize().unwrap();
+        assert_ne!(
+            std::env::current_dir().unwrap(),
+            repo,
+            "the caller is elsewhere"
+        );
+        crate::git_plumbing::init_repo(&repo).unwrap();
+        seed_repo_config(
+            &repo,
+            r#"{ "agents": {
+                "claude": { "tool": "claude", "role": "master" },
+                "browser2": { "tool": "codex", "role": "standby",
+                              "launch": { "env": { "HOME": "home", "CODEX_HOME": "rel" } } }
+            } }"#,
+        );
+        let label = AgentLabel::parse("browser2").unwrap();
+        crate::cli::fork::save_fork_spec(
+            &repo,
+            &label,
+            &crate::cli::fork::ForkSpec {
+                fork_request: None,
+                tool: Tool::Codex,
+                from_session: Some(sid.into()),
+                prompt: "forked".into(),
+                grok: None,
+            },
+        )
+        .unwrap();
+        let day = repo.join("rel/sessions/2026/08/07");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-08-07T11-43-17-{sid}.jsonl")),
+            "{}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(repo.join("home")).unwrap();
+
+        start_with(
+            AgentStartArgs {
+                name: "browser2".into(),
+                repo: Some(repo.clone()),
+                print: false,
+            },
+            Purpose::Start,
+            nobody_runs_it,
+            &NoApiCalls,
+            &NoApiCalls,
+            record_launch,
+        )
+        .await
+        .unwrap();
+        let [launch] = launched().try_into().unwrap();
+        assert!(
+            launch.args.iter().any(|a| a == sid),
+            "the fork is kept: {launch:?}"
+        );
+        let roster = crate::agent_store::try_resolve_via_team(&repo)
+            .unwrap()
+            .unwrap();
+        let desc = find_in_set(&roster, &label).unwrap();
+        let probed = crate::session_probe::store_root(
+            &Tool::Codex,
+            desc.launch.as_ref(),
+            &repo,
+            &crate::agent_env::Process,
+        );
+        assert_eq!(probed, Some(repo.join("rel")));
+        let carried = |key: &str| launch.env_overrides.get(key).map(PathBuf::from);
+        assert_eq!(carried("CODEX_HOME"), probed, "{launch:?}");
+        assert_eq!(carried("HOME"), Some(repo.join("home")), "{launch:?}");
+        assert!(
+            repo.join("rel/hooks.json").exists(),
+            "setup is repaired in that store"
+        );
+        assert!(
+            repo.join("rel/config.toml").exists(),
+            "trust is recorded in that store"
+        );
+    }
 
     /// A git repo whose `browser2` is a standalone OpenCode agent bound to
     /// `GONE`, with its home and config in the tempdir: a real start there

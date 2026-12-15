@@ -130,7 +130,7 @@ impl ClaudeQuery {
 
     /// As the agent `clank agent start` launches in `repo` under `launch`
     /// reads its store: that launch's program and environment, run in
-    /// `repo`, with the [`crate::cli::setup::ClaudeProfile`] its start pins.
+    /// `repo`, with the [`crate::cli::setup::LaunchStore`] its start pins.
     /// Refused when no HOME can be established.
     ///
     /// For a launch-side look that must not refuse, [`Self::for_launch`].
@@ -144,7 +144,7 @@ impl ClaudeQuery {
             env: env.clone(),
             ..launch.cloned().unwrap_or_default()
         };
-        crate::cli::setup::ClaudeProfile::of(repo, Some(&composed), caller)
+        crate::cli::setup::LaunchStore::of(repo, Tool::Claude, Some(&composed), caller)
             .map_err(|e| format!("which Claude store it reads is unknown: {e:#}"))?
             .pin(&mut env);
         Ok(Self {

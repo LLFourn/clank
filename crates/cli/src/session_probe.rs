@@ -27,8 +27,8 @@ pub(crate) fn store_home(
 }
 
 /// Where `tool`, launched in `repo` under `launch`, keeps the sessions
-/// [`session_jsonl_exists`] looks for: Claude's store as its launch pins
-/// it ([`crate::cli::setup::ClaudeProfile`]), every other tool's HOME
+/// [`session_jsonl_exists`] looks for: Claude's and Codex's store as their
+/// start pins it ([`crate::cli::setup::LaunchStore`]), every other tool's HOME
 /// ([`store_home`]). `None` when it cannot be told.
 pub(crate) fn store_root(
     tool: &Tool,
@@ -37,9 +37,11 @@ pub(crate) fn store_root(
     caller: &dyn crate::agent_env::Ambient,
 ) -> Option<PathBuf> {
     match tool {
-        Tool::Claude => crate::cli::setup::ClaudeProfile::of(repo, launch, caller)
-            .ok()
-            .map(|profile| profile.store()),
+        Tool::Claude | Tool::Codex => {
+            crate::cli::setup::LaunchStore::of(repo, *tool, launch, caller)
+                .ok()
+                .map(|store| store.store().to_path_buf())
+        }
         _ => store_home(launch, repo, caller.home().as_deref()),
     }
 }
@@ -106,33 +108,70 @@ fn claude_session_jsonl_exists(store: &Path, session_id: &str) -> bool {
     false
 }
 
-fn codex_session_jsonl_exists(home: &Path, session_id: &str) -> bool {
-    let root = home.join(".codex").join("sessions");
-    walk_for_session(&root, session_id, 4)
+fn codex_session_jsonl_exists(store: &Path, session_id: &str) -> bool {
+    !codex_rollouts(&store.join("sessions"), session_id).is_empty()
 }
 
-fn walk_for_session(dir: &Path, session_id: &str, depth: usize) -> bool {
-    if depth == 0 {
-        return false;
-    }
+/// Every rollout of `session_id` under codex's `sessions` dir, by the
+/// path it is read from, with when it was last written. Codex 0.177
+/// compresses an idle `rollout-<stamp>-<id>.jsonl` in place to
+/// `.jsonl.zst` and writes the `.jsonl` back when the session is resumed
+/// or forked (docs/harness-support.toml, `resume_compressed_rollout`),
+/// so a compressed rollout is the session's, named by its `.jsonl` path.
+pub(crate) fn codex_rollouts(
+    sessions: &Path,
+    session_id: &str,
+) -> Vec<(PathBuf, std::time::SystemTime)> {
+    let mut found = Vec::new();
+    walk_rollouts(sessions, session_id, &mut found);
+    found
+}
+
+fn walk_rollouts(dir: &Path, session_id: &str, out: &mut Vec<(PathBuf, std::time::SystemTime)>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
+        return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            if walk_for_session(&path, session_id, depth - 1) {
-                return true;
-            }
-        } else if let Some(name) = path.file_name().and_then(|s| s.to_str())
-            && name.starts_with("rollout-")
-            && name.ends_with(".jsonl")
-            && name.contains(session_id)
-        {
-            return true;
+            walk_rollouts(&path, session_id, out);
+            continue;
+        }
+        let Some(plain) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| codex_rollout_name(n, session_id))
+        else {
+            continue;
+        };
+        if let Ok(modified) = entry.metadata().and_then(|m| m.modified()) {
+            out.push((path.with_file_name(plain), modified));
         }
     }
-    false
+}
+
+const COMPRESSED: &str = ".zst";
+
+/// `name` as the plain `.jsonl` name of a rollout of `session_id`.
+fn codex_rollout_name<'a>(name: &'a str, session_id: &str) -> Option<&'a str> {
+    let plain = name.strip_suffix(COMPRESSED).unwrap_or(name);
+    let stem = plain.strip_suffix(".jsonl")?;
+    let stamp = stem.strip_prefix("rollout-")?;
+    stamp
+        .strip_suffix(session_id)
+        .is_some_and(|s| s.is_empty() || s.ends_with('-'))
+        .then_some(plain)
+}
+
+/// The compressed file `rollout` (a `.jsonl` path) is kept in while
+/// codex holds it only compressed.
+pub(crate) fn codex_compressed(rollout: &Path) -> Option<PathBuf> {
+    if rollout.exists() {
+        return None;
+    }
+    let mut name = rollout.file_name()?.to_os_string();
+    name.push(COMPRESSED);
+    Some(rollout.with_file_name(name)).filter(|z| z.is_file())
 }
 
 /// What the bound session's own record last said of the model it ran on.
@@ -164,7 +203,7 @@ const RECORD_SEARCH: u64 = 8 << 20;
 
 /// [`RecordedModel`] of `session`, launched in `repo` under `launch`: its
 /// record is looked for in the store that launch selects, as
-/// [`crate::cli::setup::provider_launch_paths`] resolves it, and only a
+/// [`crate::cli::setup::provider_paths_in`] resolves it in `repo`, and only a
 /// line of this session counts.
 pub(crate) fn recorded_model(
     session: &clank_core::agent_config::Session,
@@ -209,16 +248,14 @@ fn model_record_path(
     repo: &Path,
     caller: &dyn crate::agent_env::Ambient,
 ) -> Result<PathBuf, String> {
-    let (home, _, roots) =
-        crate::cli::setup::provider_launch_paths(repo, session.tool, launch, caller)
-            .map_err(|e| format!("{e:#}"))?;
-    let store = roots.first().ok_or("the tool's store is unknown")?;
+    let (home, store) = crate::cli::setup::provider_paths_in(repo, session.tool, launch, caller)
+        .map_err(|e| format!("{e:#}"))?;
     let path = crate::cli::web::transcript::transcript_in(
         session.tool,
         session.id.as_str(),
         session.transcript.as_deref().map(Path::new),
         repo,
-        store,
+        &store,
         &home,
     )
     .ok_or_else(|| {
@@ -228,6 +265,16 @@ fn model_record_path(
             store.display()
         )
     })?;
+    if session.tool == Tool::Codex
+        && let Some(compressed) = codex_compressed(&path)
+    {
+        return Err(format!(
+            "codex has compressed session {}'s rollout to {}, which clank does not read; \
+             resuming the session restores it",
+            session.id,
+            compressed.display()
+        ));
+    }
     Ok(match session.tool {
         Tool::Grok => path.with_file_name("events.jsonl"),
         _ => path,
@@ -302,6 +349,51 @@ mod tests {
             session_jsonl_exists(&Tool::Agy, id, Some(home.path())),
             Some(true)
         );
+    }
+
+    /// A codex session is in its store whether its rollout is plain or
+    /// compressed, and is found by its own id only: a rollout of another
+    /// id, or another file beside it, is not it.
+    #[test]
+    fn a_codex_rollout_is_present_plain_or_compressed() {
+        let sid = "019fd9e3-9263-74c1-866e-177b1ddf4a66";
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join(".codex/sessions/2026/08/07");
+        std::fs::create_dir_all(&day).unwrap();
+        let store = home.path().join(".codex");
+        let probe = || session_jsonl_exists(&Tool::Codex, sid, Some(&store));
+        for other in [
+            format!("rollout-2026-08-07T11-43-17-{sid}.jsonl.gz"),
+            format!("rollout-2026-08-07T11-43-17-{sid}.jsonl.zst.tmp"),
+            format!("rollout-2026-08-07T11-43-17-{sid}x.jsonl.zst"),
+            format!("rollout-2026-08-07T11-43-17-x{sid}.jsonl.zst"),
+            format!("notes-{sid}.jsonl.zst"),
+        ] {
+            std::fs::write(day.join(other), b"").unwrap();
+        }
+        assert_eq!(probe(), Some(false));
+        let plain = day.join(format!("rollout-2026-08-07T11-43-17-{sid}.jsonl"));
+        let compressed = day.join(format!("rollout-2026-08-07T11-43-17-{sid}.jsonl.zst"));
+        std::fs::write(&compressed, b"").unwrap();
+        assert_eq!(probe(), Some(true));
+        let sessions = home.path().join(".codex/sessions");
+        assert_eq!(
+            codex_rollouts(&sessions, sid)
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect::<Vec<_>>(),
+            std::slice::from_ref(&plain),
+            "named by the path codex restores it to"
+        );
+        assert_eq!(codex_compressed(&plain), Some(compressed.clone()));
+        std::fs::copy(&compressed, &plain).unwrap();
+        assert_eq!(
+            codex_compressed(&plain),
+            None,
+            "the plain rollout is read while it exists"
+        );
+        std::fs::remove_file(&compressed).unwrap();
+        assert_eq!(probe(), Some(true));
     }
 
     mod recorded {
@@ -383,6 +475,114 @@ mod tests {
                 matches!(elsewhere, RecordedModel::Unknown { .. }),
                 "without the profile the rollout is not in HOME/.codex: {elsewhere:?}"
             );
+        }
+
+        /// A codex launch's CODEX_HOME is where its session is both looked
+        /// for and read: the profile's, absolute or under the repo, else
+        /// the caller's, with an empty one unset; else HOME/.codex.
+        #[test]
+        fn codex_presence_and_record_look_in_the_launchs_codex_home() {
+            let scratch = tempfile::tempdir().unwrap();
+            let home = scratch.path().join("home");
+            let repo = scratch.path().join("repo");
+            let absolute = scratch.path().join("profile");
+            let launch = |value: &str| LaunchConfig {
+                env: [("CODEX_HOME".into(), value.into())].into(),
+                ..Default::default()
+            };
+            let cases = [
+                (
+                    Some(launch(&absolute.to_string_lossy())),
+                    vec![],
+                    absolute.clone(),
+                ),
+                (Some(launch("rel")), vec![], repo.join("rel")),
+                (
+                    None,
+                    vec![("CODEX_HOME", "/inherited")],
+                    PathBuf::from("/inherited"),
+                ),
+                (
+                    Some(launch("")),
+                    vec![("CODEX_HOME", "/inherited")],
+                    home.join(".codex"),
+                ),
+                (None, vec![], home.join(".codex")),
+            ];
+            for (launch, caller, store) in &cases {
+                assert_eq!(
+                    store_root(&Tool::Codex, launch.as_ref(), &repo, &env(&home, caller)).as_ref(),
+                    Some(store),
+                    "{launch:?} {caller:?}"
+                );
+            }
+            for (launch, _, store) in &cases[..2] {
+                let caller = env(&home, &[]);
+                let rollout = format!("sessions/2026/12/15/rollout-x-{SID}.jsonl");
+                let lines = [turn_context("2026-12-15T12:42:06Z", "gpt-6-astra")];
+                let present = || {
+                    let store = store_root(&Tool::Codex, launch.as_ref(), &repo, &caller);
+                    session_jsonl_exists(&Tool::Codex, SID, store.as_deref())
+                };
+                let model = || {
+                    recorded_model(
+                        &session(Tool::Codex, SID, "2026-12-15T00:00:00Z"),
+                        launch.as_ref(),
+                        &repo,
+                        &caller,
+                    )
+                };
+                write(&home.join(".codex").join(&rollout), &lines);
+                assert_eq!(present(), Some(false), "{store:?}");
+                assert!(
+                    matches!(model(), RecordedModel::Unknown { .. }),
+                    "{store:?}"
+                );
+                write(&store.join(&rollout), &lines);
+                assert_eq!(present(), Some(true), "{store:?}");
+                assert!(
+                    matches!(model(), RecordedModel::Recorded { .. }),
+                    "{store:?}: {:?}",
+                    model()
+                );
+                std::fs::remove_dir_all(store).unwrap();
+                std::fs::remove_dir_all(home.join(".codex")).unwrap();
+            }
+        }
+
+        /// A compressed rollout's model is unknown for that reason, never
+        /// read as JSONL and never said to be absent: found by its id, or
+        /// at the `.jsonl` path the binding recorded before codex
+        /// compressed it. The compressed bytes here would read as a turn.
+        #[test]
+        fn a_compressed_rollouts_model_is_unknown_because_compressed() {
+            let home = tempfile::tempdir().unwrap();
+            let plain = home
+                .path()
+                .join(format!(".codex/sessions/2026/07/02/rollout-x-{SID}.jsonl"));
+            let compressed = plain.with_file_name(format!("rollout-x-{SID}.jsonl.zst"));
+            write(
+                &compressed,
+                &[turn_context("2026-07-02T00:00:00Z", "gpt-6-astra")],
+            );
+            let mut bound = session(Tool::Codex, SID, "2026-12-16T00:00:00Z");
+            for recorded in [None, Some(plain.to_string_lossy().into_owned())] {
+                bound.transcript = recorded;
+                let got = recorded_model(&bound, None, home.path(), &env(home.path(), &[]));
+                let RecordedModel::Unknown { why } = &got else {
+                    panic!("{got:?}")
+                };
+                assert!(
+                    why.contains("compressed") && why.contains(&*compressed.to_string_lossy()),
+                    "{why}"
+                );
+            }
+            std::fs::remove_file(&compressed).unwrap();
+            let got = recorded_model(&bound, None, home.path(), &env(home.path(), &[]));
+            let RecordedModel::Unknown { why } = &got else {
+                panic!("{got:?}")
+            };
+            assert!(why.starts_with("no record"), "absent is absent: {why}");
         }
 
         /// A start since the last recorded turn (one that may pass another
