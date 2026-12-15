@@ -801,7 +801,6 @@ fn only_a_recorded_birth_still_at_its_pid_is_proven() {
 fn only_a_clank_tui_command_line_is_a_tui() {
     let argv = |s: &str| -> Vec<std::ffi::OsString> { s.split(' ').map(Into::into).collect() };
     assert!(is_tui_argv(&argv("/usr/local/bin/clank tui --repo /r")));
-    assert!(is_tui_argv(&argv("clank status --repo /r --tui")));
     assert!(!is_tui_argv(&argv("clank status --repo /r")));
     assert!(!is_tui_argv(&argv("vim tui")));
     assert!(!is_tui_argv(&argv("clank monitor start --repo /r")));

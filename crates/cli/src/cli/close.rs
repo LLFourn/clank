@@ -968,13 +968,11 @@ fn prove_tui(pid: i32, recorded: Option<ProcToken>) -> Result<Proven, String> {
     }
 }
 
-/// `clank tui …`, or the older `clank status … --tui`.
+/// `clank tui …`. A TUI from before the command's rename is not shown to
+/// be one, so it is left as a doubt rather than stopped.
 fn is_tui_argv(argv: &[std::ffi::OsString]) -> bool {
     let program = argv.first().map(Path::new).and_then(Path::file_name);
-    program.is_some_and(|p| p == "clank")
-        && argv.get(1).is_some_and(|sub| {
-            sub == "tui" || (sub == "status" && argv.iter().any(|a| a == "--tui"))
-        })
+    program.is_some_and(|p| p == "clank") && argv.get(1).is_some_and(|sub| sub == "tui")
 }
 
 /// The monitor at `pid`, proven a `clank monitor start` of `repo` run by
