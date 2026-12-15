@@ -597,6 +597,66 @@ async fn groks_check_in_reaches_it_once_through_its_parked_wait() {
     assert_eq!(row(&mut turns).as_deref(), Some("checked in"));
 }
 
+/// The reported stall: a Grok agent idle on its automatic wait when its
+/// attendance's deadline passes. Grok has no Stop while it idles and no
+/// resume that cancels nothing, so the wait is the only carrier: the
+/// loop's deadline round must hand it the check-in, with nothing else
+/// happening. Before the automatic wait was served by turn policy it was
+/// handed only owed items, and the check-in stayed due until a person sent
+/// the agent something.
+#[tokio::test]
+async fn a_deadline_passing_while_grok_idles_on_its_wait_hands_it_the_check_in() {
+    let (repo, author, session) = fixture();
+    let mut turns = crate::cli::turn_custody::Turns::new(repo.path().to_path_buf());
+    let then = crate::cli::turn_custody::now_ms() - 120_000;
+    turns
+        .attend(
+            &author,
+            clank_core::turn_policy::AttendRequest::Declare {
+                session: session.clone(),
+                name: "sleeper".into(),
+                desc: None,
+                expect: 60_000,
+            },
+            &crate::cli::turn_custody::Gathered::of(repo.path(), &author, None).at(then),
+        )
+        .unwrap();
+    let mut clients = vec![];
+    let (wait, mut wait_peer) = connecting(repo.path(), &author, &session).await;
+    assert!(joining(repo.path(), &mut clients, wait).is_empty());
+    let state = folded(repo.path()).await.unwrap();
+    let due = turns.next_deadline().expect("armed while the agent waits");
+    let _ = in_clients(&mut clients, |clients| {
+        in_turns(&mut turns, |custody| {
+            deadline_round(
+                repo.path(),
+                Some(&state),
+                clients,
+                &mut Sources::hosting(Default::default()),
+                custody,
+                due,
+            )
+        })
+    });
+    let check_ins = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let mut line = String::new();
+            assert!(
+                wait_peer.read_line(&mut line).await.unwrap() > 0,
+                "the wait closed"
+            );
+            if let Note::Presented { check_ins, .. } = serde_json::from_str::<Note>(&line).unwrap()
+            {
+                return check_ins;
+            }
+        }
+    })
+    .await
+    .expect("the deadline round hands the idle wait its check-in");
+    assert_eq!(check_ins.len(), 1, "{check_ins:?}");
+    assert_eq!(check_ins[0].name, "sleeper");
+}
+
 /// A Grok agent attending a `clank run` while it is owed work it already
 /// received keeps its background wait parked: handed nothing, the wait
 /// stays registered and the Stop is silent. New work is handed to it alone.

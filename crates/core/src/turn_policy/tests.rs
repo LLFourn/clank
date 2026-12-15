@@ -1,5 +1,6 @@
 use super::*;
 
+mod foreign;
 mod subagents;
 
 const MINUTE: Ms = 60_000;

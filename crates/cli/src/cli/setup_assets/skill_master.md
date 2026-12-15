@@ -107,6 +107,12 @@ must amend BEFORE anything else proceeds. Three ways to break it:
   home (`--env CODEX_HOME=…`), not on the launch line.
 - `clank send (--to <agent> | --master) [--repo <path>] -m "…"` —
   message an agent, here or in another repo (see Messages).
+- `clank attend --child <dir> [--until commit|reply|finished] --expect 2h`
+  — wait on a child team's repo, then end the turn: your one wait wakes
+  with a message when that happens there after now (default: its next
+  commit; `reply` is one of its agents messaging you), and once per stall
+  (an agent past its deadline or unreachable, no monitor, a block). Never
+  run `clank wait --for` or poll `clank status --repo` for it.
 - `clank block ask <name> -m "question"` — ask the human. A block is
   always repo-wide: while one is pending the review cycle pauses (no
   promote, review or finish work), though messages and events still

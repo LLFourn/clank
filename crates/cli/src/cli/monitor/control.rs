@@ -85,9 +85,10 @@ pub(super) async fn answer(
         Control::Observe { .. } | Control::RecoveryReply { .. } => custody
             .recovery_request(repo, request, clients, owned)
             .map_err(refused),
-        Control::Run { .. } | Control::Attend { .. } | Control::Clear { .. } => {
-            custody.turn_request(repo, request, state, sources)
-        }
+        Control::Run { .. }
+        | Control::Attend { .. }
+        | Control::AttendChild { .. }
+        | Control::Clear { .. } => custody.turn_request(repo, request, state, sources),
     };
     match answered {
         Ok(what) => Note::Done { what },

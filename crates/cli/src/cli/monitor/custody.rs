@@ -96,6 +96,8 @@ pub(super) struct Custody {
     answers: tokio::sync::mpsc::UnboundedSender<RecoveryAnswer>,
     run_exits: RunExits,
     pub(super) runs_ended: tokio::sync::mpsc::UnboundedReceiver<Result<AgentLabel, String>>,
+    children: super::children::Children,
+    pub(super) children_saw: tokio::sync::mpsc::UnboundedReceiver<super::children::ChildNews>,
 }
 
 impl Custody {
@@ -117,6 +119,7 @@ impl Custody {
         let (record_changes, changed_records) = tokio::sync::mpsc::unbounded_channel();
         let records = crate::cli::recovery::RecordWatch::spawn(record_changes);
         let turns = crate::cli::turn_custody::Turns::new(repo.to_path_buf());
+        let (children, children_saw) = super::children::Children::new();
         Custody {
             serving_since: std::time::Instant::now(),
             turns,
@@ -129,6 +132,8 @@ impl Custody {
             answers,
             run_exits,
             runs_ended,
+            children,
+            children_saw,
         }
     }
 
@@ -143,6 +148,7 @@ impl Custody {
         let (asks, authorizations) = tokio::sync::mpsc::unbounded_channel::<Authorize>();
         let (record_changes, changed_records) = tokio::sync::mpsc::unbounded_channel();
         let (ended, runs_ended) = tokio::sync::mpsc::unbounded_channel();
+        let (children, children_saw) = super::children::Children::new();
         Custody {
             serving_since: std::time::Instant::now(),
             turns,
@@ -155,6 +161,8 @@ impl Custody {
             answers,
             run_exits: RunExits::new(ended),
             runs_ended,
+            children,
+            children_saw,
         }
     }
 
@@ -175,6 +183,130 @@ impl Custody {
 
     pub(super) fn track_runs(&mut self) {
         self.run_exits.track(self.turns.runs());
+    }
+
+    /// Watch every child repository an agent attends, while `owner`: a
+    /// monitor that does not own the repo tells nobody anything.
+    pub(super) fn track_children(&mut self, owner: bool) {
+        let wanted = match owner {
+            true => self.turns.children(),
+            false => Vec::new(),
+        };
+        self.children.track(wanted);
+    }
+
+    /// Revoke every child write in flight whose attendance no longer
+    /// stands as the watch it was authorized for.
+    pub(super) fn revoke_child_writes(&mut self) {
+        let standing: std::collections::BTreeSet<super::children::WatchKey> = self
+            .turns
+            .children()
+            .iter()
+            .map(super::children::WatchKey::of)
+            .collect();
+        self.children.revoke(|key| standing.contains(key));
+    }
+
+    /// Act on what a child's watch reported, as `owner`: whether the
+    /// attendance it observes changed.
+    pub(super) fn child_heard(
+        &mut self,
+        repo: &std::path::Path,
+        heard: super::children::ChildNews,
+        owner: bool,
+        g: &crate::cli::turn_custody::Gathered,
+    ) -> bool {
+        use super::children::ChildNews;
+        match heard {
+            ChildNews::Saw { key, observed } => {
+                if owner {
+                    self.child_seen(repo, key, *observed, g);
+                }
+                false
+            }
+            ChildNews::Written {
+                key,
+                told,
+                ended,
+                written,
+            } => {
+                let held = self.children.written(&key);
+                let changed = match written {
+                    Ok(false) => false,
+                    Ok(true) => {
+                        owner
+                            && self.turns.child_saw(
+                                &key.author,
+                                g,
+                                &key.session,
+                                key.watch,
+                                told,
+                                ended,
+                            )
+                    }
+                    Err(why) => {
+                        eprintln!(
+                            "monitor: could not tell `{}` what its child watch {} saw: {why}; tried \
+                             again at the child's next change",
+                            key.author, key.watch
+                        );
+                        false
+                    }
+                };
+                if let Some(observed) = held
+                    && owner
+                {
+                    self.child_seen(repo, key, observed, g);
+                }
+                changed
+            }
+        }
+    }
+
+    /// A look `key`'s watch made: what is new in it is written to its
+    /// agent, but only while that watch still observes a standing
+    /// attendance of the session it was given for, and one write at a
+    /// time. Stalls already told, or nothing new, write nothing.
+    fn child_seen(
+        &mut self,
+        repo: &std::path::Path,
+        key: super::children::WatchKey,
+        observed: crate::cli::attend_child::Observed,
+        g: &crate::cli::turn_custody::Gathered,
+    ) {
+        let Some(watched) = self
+            .turns
+            .child_watch(&key.author, g, &key.session, key.watch)
+        else {
+            return;
+        };
+        let Some(observed) = self.children.hold(&key, observed) else {
+            return;
+        };
+        let tell = crate::cli::attend_child::tell(&watched, &observed);
+        if tell.bodies.is_empty() {
+            if tell.told != watched.told {
+                self.turns
+                    .child_saw(&key.author, g, &key.session, key.watch, tell.told, false);
+            }
+            return;
+        }
+        self.children.write(repo, watched, tell);
+    }
+
+    #[cfg(test)]
+    pub(super) fn writes_in_flight(&self) -> usize {
+        self.children.in_flight()
+    }
+
+    #[cfg(test)]
+    pub(super) fn writes_revoked(&self) -> usize {
+        self.children.revoked()
+    }
+
+    #[cfg(test)]
+    pub(super) fn watching_children(&self) -> usize {
+        self.children.watching()
     }
 
     pub(super) fn recovery_due(&self) -> Option<tokio::time::Instant> {
@@ -558,6 +690,9 @@ impl Custody {
         let answered = turn_control(repo, &mut self.turns, request, |author| {
             sources.gather(repo, state, author, &mut Reading::afresh())
         });
+        // Before the requester hears it done: a clear or a new end must
+        // already have stopped every notice of what it replaced.
+        self.revoke_child_writes();
         answered.map(|(author, said)| {
             let g = sources.gather(repo, state, &author, &mut Reading::afresh());
             self.project(&author, &g);
@@ -712,6 +847,23 @@ fn turn_control(
                 name: name.clone(),
                 desc: desc.clone(),
                 expect: *expect_ms,
+            },
+        ),
+        Control::AttendChild {
+            author,
+            session,
+            name,
+            desc,
+            expect_ms,
+            target,
+        } => (
+            author,
+            AttendRequest::Child {
+                session: session.clone(),
+                name: name.clone(),
+                desc: desc.clone(),
+                expect: *expect_ms,
+                target: target.clone(),
             },
         ),
         Control::Clear {
@@ -1044,6 +1196,10 @@ mod grok_tests;
 #[cfg(test)]
 #[path = "agy_tests.rs"]
 mod agy_tests;
+
+#[cfg(test)]
+#[path = "children_tests.rs"]
+mod children_tests;
 
 #[cfg(test)]
 #[path = "turn_tests.rs"]

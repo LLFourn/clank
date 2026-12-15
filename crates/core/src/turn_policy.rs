@@ -8,8 +8,8 @@
 //! Facts are never cached: a proof is re-checked each time it is used.
 //!
 //! clank never detects background work. What an agent attends is only what
-//! it declared: a `clank run` (its registered process) or a `clank attend`
-//! declaration. A harness's own task listing is read only to resolve and
+//! it declared: a `clank run` (its registered process), a `clank attend`
+//! declaration, or another repository it attends ([`ChildTarget`]). A harness's own task listing is read only to resolve and
 //! end a declaration, which a subagent's work may outlast
 //! ([`transition`]); a listed task nobody declared is ignored.
 //!
@@ -22,8 +22,10 @@ use crate::ids::SessionId;
 use crate::vocab::{AutoMode, Role, Tool};
 
 mod child;
+mod foreign;
 
 pub use child::{HeldTask, Order, Phase, Sight, Tracked, transition};
+pub use foreign::{ChildMark, ChildTarget, Message, Stall, Until, untold};
 
 /// Milliseconds since the Unix epoch.
 pub type Ms = u64;
@@ -344,7 +346,28 @@ pub enum Attending {
         #[serde(default, skip_serializing_if = "Tracked::is_unobserved")]
         tracked: Tracked,
     },
+    /// `clank attend --child`: another repository, ended by its watcher
+    /// when [`ChildTarget::until`] happens there or the child can no longer
+    /// be watched, or by a reply ([`SessionState::replied`]), or the
+    /// agent's clear.
+    Foreign {
+        name: String,
+        child: ChildTarget,
+        /// The watch observing it: unique within the binding, and new
+        /// whenever what it waits for changes, so an observation made for
+        /// another attendance, or for this one before its end changed, is
+        /// told apart. Zero only in a record from before watches had
+        /// identities, which restoring replaces.
+        #[serde(default)]
+        watch: WatchId,
+        /// The stall episodes the agent has been told of ([`untold`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        told: Vec<String>,
+    },
 }
+
+/// A child attendance's watch, drawn from its binding's window identities.
+pub type WatchId = u64;
 
 fn is_zero(n: &u8) -> bool {
     *n == 0
@@ -398,7 +421,17 @@ impl Entry {
             Attending::Declared {
                 task: Some(task), ..
             } => EntryKey::Task(task.clone()),
-            Attending::Declared { name, .. } => EntryKey::Name(name.clone()),
+            Attending::Declared { name, .. } | Attending::Foreign { name, .. } => {
+                EntryKey::Name(name.clone())
+            }
+        }
+    }
+
+    /// The repository this entry attends, when it attends another.
+    pub fn child(&self) -> Option<&ChildTarget> {
+        match &self.work {
+            Attending::Foreign { child, .. } => Some(child),
+            Attending::Run(_) | Attending::Declared { .. } => None,
         }
     }
 
@@ -406,7 +439,7 @@ impl Entry {
     pub fn task(&self) -> Option<&str> {
         match &self.work {
             Attending::Declared { task, .. } => task.as_deref(),
-            Attending::Run(_) => None,
+            Attending::Run(_) | Attending::Foreign { .. } => None,
         }
     }
 
@@ -414,7 +447,7 @@ impl Entry {
     pub fn phase(&self) -> Option<&Phase> {
         match &self.work {
             Attending::Declared { tracked, .. } => Some(&tracked.phase),
-            Attending::Run(_) => None,
+            Attending::Run(_) | Attending::Foreign { .. } => None,
         }
     }
 
@@ -422,14 +455,14 @@ impl Entry {
     pub fn name(&self) -> &str {
         match &self.work {
             Attending::Run(_) => &self.desc,
-            Attending::Declared { name, .. } => name,
+            Attending::Declared { name, .. } | Attending::Foreign { name, .. } => name,
         }
     }
 
     pub fn proof(&self) -> Option<&ShellProof> {
         match &self.work {
             Attending::Run(proof) => Some(proof),
-            Attending::Declared { .. } => None,
+            Attending::Declared { .. } | Attending::Foreign { .. } => None,
         }
     }
 
@@ -724,6 +757,17 @@ pub enum AttendRequest {
         name: String,
         desc: Option<String>,
         expect: Ms,
+    },
+    /// A `clank attend --child`, or the renewal of the one that already
+    /// attends `target`'s repository under `name`: a new expectation and
+    /// `target`'s end condition, keeping the mark it was declared with and
+    /// the stalls it has told.
+    Child {
+        session: SessionId,
+        name: String,
+        desc: Option<String>,
+        expect: Ms,
+        target: ChildTarget,
     },
     Clear {
         session: SessionId,
@@ -1298,15 +1342,26 @@ impl SessionState {
         let mut received = p.received;
         received.sort();
         received.dedup();
+        let mut next_window = p.next_window;
+        let mut attendances = p.attendances;
+        for entry in &mut attendances {
+            if let Attending::Foreign {
+                watch: watch @ 0, ..
+            } = &mut entry.work
+            {
+                next_window += 1;
+                *watch = next_window;
+            }
+        }
         Self {
             binding: p.binding,
-            attendances: p.attendances,
+            attendances,
             repeat: p.repeat,
             outstanding: None,
             outstanding_episode_broken: false,
             resolved,
             next_seq: p.next_seq,
-            next_window: p.next_window,
+            next_window,
             received,
             unwatched: p.unwatched,
             wait_asked: p.wait_asked,
@@ -2065,6 +2120,7 @@ impl SessionState {
         let session = match &req {
             AttendRequest::Run { session, .. }
             | AttendRequest::Declare { session, .. }
+            | AttendRequest::Child { session, .. }
             | AttendRequest::Clear { session, .. } => session,
         };
         if facts.binding != Some(session) || !self.bound(facts) {
@@ -2079,7 +2135,7 @@ impl SessionState {
             } => {
                 let at = |e: &Entry| e.proof() == Some(&proof);
                 let work = Attending::Run(proof.clone());
-                self.add(at, work, desc, expect, facts.now)
+                self.add(at, work, desc, expect, facts.now, |e| e.proof().is_none())
             }
             AttendRequest::Declare {
                 name, desc, expect, ..
@@ -2090,14 +2146,110 @@ impl SessionState {
                 let at = |e: &Entry| e.name() == name && e.task().is_none();
                 let work = Attending::declared(name.clone());
                 let desc = desc.unwrap_or_else(|| name.clone());
-                self.add(at, work, desc, expect, facts.now)
+                self.add(at, work, desc, expect, facts.now, |e| {
+                    e.proof().is_none() && e.child().is_none()
+                })
+            }
+            AttendRequest::Child {
+                name,
+                desc,
+                expect,
+                target,
+                ..
+            } => {
+                let repo = target.repo.clone();
+                let same =
+                    |e: &Entry| e.name() == name && e.child().is_some_and(|c| c.repo == repo);
+                let until = target.until;
+                let desc = desc.unwrap_or_else(|| name.clone());
+                let work = Attending::Foreign {
+                    name: name.clone(),
+                    child: target,
+                    watch: self.next_id(),
+                    told: Vec::new(),
+                };
+                let reply = self.add(same, work, desc, expect, facts.now, |_| true);
+                for i in 0..self.attendances.len() {
+                    let changed = matches!(
+                        &self.attendances[i].work,
+                        Attending::Foreign { child, .. } if same(&self.attendances[i]) && child.until != until
+                    );
+                    if !changed {
+                        continue;
+                    }
+                    let fresh = self.next_id();
+                    if let Attending::Foreign { child, watch, .. } = &mut self.attendances[i].work {
+                        child.until = until;
+                        *watch = fresh;
+                    }
+                }
+                reply
             }
             AttendRequest::Clear { which, .. } => self.clear(which),
         }
     }
 
-    /// A request renews every entry `same` picks, or adds `work` when
-    /// there is none. It never removes or renews any other.
+    /// Every child repository attended: its watch, entry name, child and
+    /// the stalls already told of it.
+    pub fn children(&self) -> Vec<(WatchId, &str, &ChildTarget, &[String])> {
+        self.attendances
+            .iter()
+            .filter_map(|e| match &e.work {
+                Attending::Foreign {
+                    name,
+                    child,
+                    watch,
+                    told,
+                } => Some((*watch, name.as_str(), child, told.as_slice())),
+                Attending::Run(_) | Attending::Declared { .. } => None,
+            })
+            .collect()
+    }
+
+    /// End every attendance waiting for a reply that one of `messages`
+    /// is ([`ChildTarget::answered_by`]). The reply is the agent's wake,
+    /// so nothing more is told. Whether any ended.
+    pub fn replied(&mut self, messages: &[Message<'_>]) -> bool {
+        self.retain_entries(|e| {
+            e.child()
+                .is_none_or(|c| !messages.iter().any(|m| c.answered_by(m)))
+        }) > 0
+    }
+
+    /// Watch `watch` has told the agent of these stall episodes. Whether
+    /// its attendance still stands to keep them.
+    pub fn child_told(&mut self, watch: WatchId, keys: Vec<String>) -> bool {
+        let mut kept = false;
+        for entry in &mut self.attendances {
+            if let Attending::Foreign { watch: w, told, .. } = &mut entry.work
+                && *w == watch
+            {
+                *told = keys.clone();
+                kept = true;
+            }
+        }
+        kept
+    }
+
+    /// Watch `watch` told the agent its attendance's end: the event it
+    /// waited for, or that the child can no longer be watched. Whether an
+    /// entry ended: none does once that attendance was cleared, renewed to
+    /// another end or replaced.
+    pub fn child_ended(&mut self, watch: WatchId) -> bool {
+        self.retain_entries(
+            |e| !matches!(&e.work, Attending::Foreign { watch: w, .. } if *w == watch),
+        ) > 0
+    }
+
+    /// An identity no window or watch of this binding has had.
+    fn next_id(&mut self) -> WindowId {
+        self.next_window += 1;
+        self.next_window
+    }
+
+    /// A request renews every entry `same` picks, giving `desc` to those
+    /// `takes_desc` accepts it for, or adds `work` when there is none. It
+    /// never removes or renews any other.
     fn add(
         &mut self,
         same: impl Fn(&Entry) -> bool,
@@ -2105,6 +2257,7 @@ impl SessionState {
         desc: String,
         expect: Ms,
         now: Ms,
+        takes_desc: impl Fn(&Entry) -> bool,
     ) -> AttendReply {
         let mut renewed = false;
         for i in 0..self.attendances.len() {
@@ -2113,7 +2266,7 @@ impl SessionState {
             }
             let window = self.open_window(now, expect);
             let entry = &mut self.attendances[i];
-            let desc = entry.proof().is_none().then(|| desc.clone());
+            let desc = takes_desc(entry).then(|| desc.clone());
             entry.renew(window, desc);
             renewed = true;
         }

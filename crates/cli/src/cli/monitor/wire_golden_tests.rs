@@ -17,8 +17,8 @@ use clank_core::agent_config::{TimerGeneration, TimerRecurrence};
 use clank_core::hook_io::BackgroundTask;
 use clank_core::ids::{AgentLabel, CommitSha, PlanKey, SessionId};
 use clank_core::turn_policy::{
-    CheckInLine, CheckInRef, ChildReport, ChildSeen, Clearing, Portion, PresentationId, ReadTo,
-    ShellProof, TaskSnapshot, TurnEndReport, TurnPlace,
+    CheckInLine, CheckInRef, ChildMark, ChildReport, ChildSeen, ChildTarget, Clearing, Portion,
+    PresentationId, ReadTo, ShellProof, TaskSnapshot, TurnEndReport, TurnPlace, Until,
 };
 use clank_core::vocab::{CommitGateState, Tool, WaitingReason};
 use clank_core::wait::{
@@ -65,6 +65,10 @@ const PINS: &[(u32, &str)] = &[
     (
         30,
         "da03162272e3101f0a1fdf6c8a2ad330668841a17be1c5086dce8a66e2ffe75e",
+    ),
+    (
+        31,
+        "9c0b4c03f025f819c0d914225cc1fac95d1e17861185c317c05ad6b4e10fceaa",
     ),
 ];
 
@@ -150,6 +154,48 @@ fn whos() -> Vec<Who> {
     samples
 }
 
+fn child_targets() -> Vec<ChildTarget> {
+    let samples = vec![ChildTarget {
+        repo: "/w/child".into(),
+        until: Until::Reply,
+        mark: child_marks().remove(0),
+    }];
+    for s in &samples {
+        let ChildTarget {
+            repo: _,
+            until: _,
+            mark: _,
+        } = s;
+    }
+    samples
+}
+
+fn child_marks() -> Vec<ChildMark> {
+    let samples = vec![ChildMark {
+        head: Some(sha()),
+        finished: vec![(plan(), sha())],
+        replies: vec!["handle".into()],
+    }];
+    for s in &samples {
+        let ChildMark {
+            head: _,
+            finished: _,
+            replies: _,
+        } = s;
+    }
+    samples
+}
+
+fn untils() -> Vec<Until> {
+    let samples = vec![Until::Commit, Until::Reply, Until::Finished];
+    for s in &samples {
+        match s {
+            Until::Commit | Until::Reply | Until::Finished => {}
+        }
+    }
+    samples
+}
+
 fn controls() -> Vec<Control> {
     let samples = vec![
         Control::Questions {
@@ -175,6 +221,14 @@ fn controls() -> Vec<Control> {
             name: "subagent".into(),
             desc: Some("reviewing".into()),
             expect_ms: u64::MAX,
+        },
+        Control::AttendChild {
+            author: "alice".into(),
+            session: session(),
+            name: "/w/child".into(),
+            desc: Some("child until reply".into()),
+            expect_ms: u64::MAX,
+            target: child_targets().remove(0),
         },
         Control::Clear {
             author: "alice".into(),
@@ -218,6 +272,14 @@ fn controls() -> Vec<Control> {
                 name: _,
                 desc: _,
                 expect_ms: _,
+            } => {}
+            Control::AttendChild {
+                author: _,
+                session: _,
+                name: _,
+                desc: _,
+                expect_ms: _,
+                target: _,
             } => {}
             Control::Clear {
                 author: _,
@@ -1266,6 +1328,9 @@ fn document() -> Vec<(&'static str, Vec<Value>)> {
         ("recovery::ReplyAnswer", samples(reply_answers())),
         ("ShellProof", samples(shell_proofs())),
         ("Clearing", samples(clearings())),
+        ("ChildTarget", samples(child_targets())),
+        ("ChildMark", samples(child_marks())),
+        ("Until", samples(untils())),
         ("TurnEndReport", samples(turn_end_reports())),
         ("TurnPlace", samples(turn_places())),
         ("ReadTo", samples(read_tos())),
@@ -1425,6 +1490,7 @@ fn every_variant_has_a_sample() {
         check("Observation", observations(), Internal("seen")),
         check("ReplyAnswer", reply_answers(), External),
         check("Clearing", clearings(), External),
+        check("Until", untils(), External),
         check("TaskSnapshot", task_snapshots(), Internal("snapshot")),
         check("ChildSeen", child_seens(), External),
         check("SilentReason", silent_reasons(), External),

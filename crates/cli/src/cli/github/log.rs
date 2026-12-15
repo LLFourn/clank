@@ -1385,6 +1385,13 @@ impl EventLog {
 
     /// What a write of the log goes under: nothing more when its caller
     /// holds a permit, else a new one, refused to a stale process.
+    /// The permit an append takes for itself, taken now: held across a
+    /// write's own checks, then given back to [`Self::under`], it leaves
+    /// the append nothing to take.
+    pub(crate) fn permit_for_writes(&self) -> std::io::Result<Option<crate::upgrade::Permit>> {
+        self.permit()
+    }
+
     fn permit(&self) -> std::io::Result<Option<crate::upgrade::Permit>> {
         match self.held {
             true => Ok(None),

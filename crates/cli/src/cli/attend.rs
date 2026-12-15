@@ -12,6 +12,12 @@
 //! An agent may attend several things at once; each request adds an entry
 //! or renews what already stands under that name (a run's `--desc`
 //! included), and never touches another.
+//!
+//! `--child <dir>` attends another clank repository instead: the monitor
+//! watches it, and the attendance ends with a message when `--until`
+//! happens there after the declaration, or when it can no longer be
+//! watched ([`super::attend_child`]). A renewal under the same name and
+//! child keeps the mark it was declared with.
 
 use super::{AttendArgs, resolve_repo};
 use crate::cli::monitor::Control;
@@ -25,7 +31,22 @@ pub async fn run(args: AttendArgs) -> anyhow::Result<()> {
         None => crate::agent_env::resolve_identity_from_env(&repo)?,
     };
     let session = session_of(&repo, &label)?;
-    let control = request(&args, &label, &session)?;
+    let child = match args.child.as_deref() {
+        Some(raw) => {
+            let child = super::attend_child::resolve(&repo, raw)?;
+            let mark = match args.clear {
+                true => Default::default(),
+                false => super::attend_child::mark(&repo, &label, &child)?,
+            };
+            Some(clank_core::turn_policy::ChildTarget {
+                repo: child.display().to_string(),
+                until: args.until.into(),
+                mark,
+            })
+        }
+        None => None,
+    };
+    let control = request(&args, &label, &session, child)?;
     let said = submit(&repo, control)
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
@@ -49,15 +70,22 @@ pub(crate) fn session_of(
         })
 }
 
-/// The request `args` make for `label`'s `session`, or why it cannot be
-/// made.
+/// The request `args` make for `label`'s `session`, attending `child` when
+/// they name one, or why it cannot be made. A child's own path names it
+/// when `args` give no name.
 pub(crate) fn request(
     args: &AttendArgs,
     label: &clank_core::ids::AgentLabel,
     session: &clank_core::SessionId,
+    child: Option<clank_core::turn_policy::ChildTarget>,
 ) -> anyhow::Result<Control> {
     let author = label.to_string();
-    let name = args.selector.as_deref().map(str::trim);
+    let child_repo = child.as_ref().map(|c| c.repo.clone());
+    let name = args
+        .selector
+        .as_deref()
+        .map(str::trim)
+        .or(child_repo.as_deref());
     if args.clear {
         let which = match name {
             None => Clearing::All,
@@ -80,8 +108,25 @@ pub(crate) fn request(
         .desc
         .as_deref()
         .map(normalise_desc)
-        .filter(|d| !d.is_empty())
-        .unwrap_or_else(|| name.to_string());
+        .filter(|d| !d.is_empty());
+    if let Some(target) = child {
+        let desc = desc.unwrap_or_else(|| {
+            let short = std::path::Path::new(&target.repo)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| target.repo.clone());
+            format!("{short} until {}", target.until.as_str())
+        });
+        return Ok(Control::AttendChild {
+            author,
+            session: session.clone(),
+            name: name.to_string(),
+            desc: Some(desc),
+            expect_ms: args.expect.as_millis() as u64,
+            target,
+        });
+    }
+    let desc = desc.unwrap_or_else(|| name.to_string());
     Ok(Control::Attend {
         author,
         session: session.clone(),
@@ -206,6 +251,8 @@ mod tests {
             clear: false,
             author: Some("claude".into()),
             repo: None,
+            child: None,
+            until: crate::cli::AttendUntil::Commit,
         }
     }
 
@@ -228,6 +275,7 @@ mod tests {
                 &args(Some("capture-probe sleeper"), None),
                 &label(),
                 &session(),
+                None,
             )
             .unwrap(),
         );
@@ -243,6 +291,7 @@ mod tests {
                 &args(Some("capture-probe sleeper"), Some("  probe run \n more")),
                 &label(),
                 &session(),
+                None,
             )
             .unwrap(),
         );
@@ -259,6 +308,7 @@ mod tests {
                 },
                 &label(),
                 &session(),
+                None,
             )
         };
         assert_eq!(
@@ -278,7 +328,119 @@ mod tests {
             }
         );
         assert!(clear(Some("  ")).is_err());
-        assert!(request(&args(None, None), &label(), &session()).is_err());
+        assert!(request(&args(None, None), &label(), &session(), None).is_err());
+    }
+
+    fn target(until: clank_core::turn_policy::Until) -> clank_core::turn_policy::ChildTarget {
+        clank_core::turn_policy::ChildTarget {
+            repo: "/w/team-a".into(),
+            until,
+            mark: Default::default(),
+        }
+    }
+
+    /// A child is attended under its own path unless named, says what ends
+    /// it in its description, and is cleared by the same default name.
+    #[test]
+    fn a_child_is_named_by_its_path_and_cleared_by_it() {
+        use clank_core::turn_policy::Until;
+        let control = request(
+            &args(None, None),
+            &label(),
+            &session(),
+            Some(target(Until::Reply)),
+        )
+        .unwrap();
+        let Control::AttendChild {
+            name,
+            desc,
+            expect_ms,
+            target: sent,
+            ..
+        } = control
+        else {
+            panic!("{control:?}")
+        };
+        assert_eq!(name, "/w/team-a");
+        assert_eq!(desc.as_deref(), Some("team-a until reply"));
+        assert_eq!(expect_ms, 300_000);
+        assert_eq!(sent, target(Until::Reply));
+        let Control::AttendChild { name, .. } = request(
+            &args(Some("team a"), Some("their release")),
+            &label(),
+            &session(),
+            Some(target(Until::Commit)),
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(name, "team a");
+        assert_eq!(
+            request(
+                &AttendArgs {
+                    clear: true,
+                    ..args(None, None)
+                },
+                &label(),
+                &session(),
+                Some(target(Until::Commit)),
+            )
+            .unwrap(),
+            Control::Clear {
+                author: "claude".into(),
+                session: session(),
+                which: Clearing::Named("/w/team-a".into()),
+            }
+        );
+    }
+
+    /// `--repo` stays the repository whose agent attends; the child is its
+    /// own flag, and `--until` means nothing without one.
+    #[test]
+    fn until_needs_a_child_and_defaults_to_a_commit() {
+        use clap::Parser;
+        #[derive(Parser, Debug)]
+        struct T {
+            #[command(flatten)]
+            a: AttendArgs,
+        }
+        let t = T::try_parse_from(["t", "--child", "../team-a", "--repo", "."]).unwrap();
+        assert_eq!(
+            t.a.child.as_deref(),
+            Some(std::path::Path::new("../team-a"))
+        );
+        assert_eq!(t.a.repo.as_deref(), Some(std::path::Path::new(".")));
+        assert_eq!(t.a.until, crate::cli::AttendUntil::Commit);
+        let t = T::try_parse_from(["t", "--child", "x", "--until", "finished"]).unwrap();
+        assert_eq!(
+            clank_core::turn_policy::Until::from(t.a.until),
+            clank_core::turn_policy::Until::Finished
+        );
+        let err = T::try_parse_from(["t", "work", "--until", "reply"]).expect_err("refused");
+        assert!(err.to_string().contains("--child"), "{err}");
+    }
+
+    /// A child must be another clank repository: this one, a directory
+    /// outside git, or a repository no clank team works in is refused
+    /// before anything is recorded.
+    #[test]
+    fn only_another_clank_repository_is_attended() {
+        let parent = crate::cli::attend_child::tests::clank_repo();
+        let err = crate::cli::attend_child::resolve(parent.path(), parent.path()).unwrap_err();
+        assert!(err.to_string().contains("this repository"), "{err}");
+        let bare = tempfile::tempdir().unwrap();
+        crate::test_git::init(bare.path());
+        let err = crate::cli::attend_child::resolve(parent.path(), bare.path()).unwrap_err();
+        assert!(err.to_string().contains("no `.clank`"), "{err}");
+        let plain = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(plain.path().join(".clank")).unwrap();
+        let err = crate::cli::attend_child::resolve(parent.path(), plain.path()).unwrap_err();
+        assert!(err.to_string().contains("not in a git repository"), "{err}");
+        let child = crate::cli::attend_child::tests::clank_repo();
+        assert_eq!(
+            crate::cli::attend_child::resolve(parent.path(), child.path()).unwrap(),
+            dunce::canonicalize(child.path()).unwrap()
+        );
     }
 
     #[test]

@@ -1017,6 +1017,63 @@ run's by its `--desc`; `clank attend --clear "<name>"` withdraws one, and
 agent's row and its detail page, with the reason for any that covers
 nothing now.
 
+### Attending another repository
+
+An agent orchestrating child teams, each a clank repository of its own,
+attends each with `clank attend --child <dir> [--until commit|reply|finished]
+--expect 2h`. `--repo` stays the repository whose agent attends; the
+child is named by its own flag, and the entry by the child's path unless a
+NAME is given. One wait of the parent's then covers every child, in place
+of a background `clank wait --for commit --repo <dir>` per child and
+timers polling `clank status --repo`.
+
+- What ends it: `commit` (the default: the child's HEAD moves, the first
+  progress of any kind, a finish included), `finished` (a plan finishes
+  there), or `reply` (one of the child's agents messages this agent, as
+  `clank send --reply-to` routes it). Only what happens after the
+  declaration counts: it records the child's HEAD, its finished plans and
+  the messages from the child already in the inbox, so an old commit, an
+  old finish or an earlier message never ends a new one. A reply is a
+  message from an agent sent from the child's worktree or one under it.
+- The parent's monitor watches the child's refs, workflow files and
+  agents' published state, the same files `clank wait --for` watches, and
+  looks again only when they change. A commit or finish is told as a
+  message in the parent's own inbox, owed until acked like any message,
+  which ends the attendance; a reply is its own message. Nothing in the
+  child is acknowledged, and only its fold cache is written, as
+  `clank wait --for` writes it.
+- While it stands, each stall the child shows is told once, as a message,
+  and the attendance stands: an agent past its deadline whose check-in
+  has not reached it, an agent owed work with nothing connected to take
+  it, its monitor not running, or a block waiting for a person. The same
+  stall is told again only after it cleared. A stall shows when something
+  in the child changes, or at the declaration: a monitor that dies with
+  nothing else changing is not noticed until then, and the parent's own
+  `--expect` check-in is the bound.
+- A child that is deleted, loses its `.clank` or its git repository, or
+  whose watch stops, ends the attendance with a message saying why. Its
+  `--expect` check-in works as for any entry.
+- Renewing the same child under the same name opens a new expectation and
+  takes the new `--until`, keeping the mark it was declared with, so a
+  commit made since is still seen. A new `--until` is watched afresh: a
+  look made for the old one ends and tells nothing. The check-in's
+  `clank attend <name> --expect` renews only the expectation, keeping the
+  watch and the description. The same name on two children is two
+  attendances, each watched and ended on its own.
+- What a look sees is written to the agent only while the monitor owns
+  the repository and the attendance it was made for still stands in the
+  same session. That is checked last while holding the lock every writer
+  of the agent's messages takes, so a write queued behind another is
+  judged when it can append: a clear or a renewal to another end revokes
+  it before the command is answered, the loss of the repository revokes
+  it, and a rebind is read from the binding then. Only an append already
+  under way when it was revoked lands. It is recorded only once written,
+  and checked again then, so no look can end what replaced the
+  attendance it was made for. `clank attend --clear --child <dir>`
+  clears it by its default name. A rebind of the parent's session ends
+  every attendance it had, children included; a parent monitor that was
+  down looks at each child when it starts, against the mark.
+
 ## Layout
 
 ```
@@ -1524,7 +1581,9 @@ versions writing the same repo, and downgrades, are unsupported.
 - `clank wait --peek` — non-blocking, side-effect-free "is there work
   right now?" probe.
 - `clank wait --for commit|finished|stopped` — OBSERVE a repo (often a
-  foreign one via `--repo`) instead of waiting for your own work.
+  foreign one via `--repo`) instead of waiting for your own work. To wait
+  on child teams, attend them instead (`clank attend --child <dir>`): your
+  one wait then covers every child.
 - **Extra wake sources** (`clank events watch add '<json>'`, or
   repeatable `--event '<json>'` for one wait): `github` entries watch any repo
   (PRs opened/updated/merged, comments, issues, branch pushes — your
