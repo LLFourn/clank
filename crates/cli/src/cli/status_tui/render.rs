@@ -815,6 +815,10 @@ pub(super) fn scrollable_header(
                     spans.extend(since.map(|at| dim(format!(" {}", elapsed_text(at)))));
                 }
             }
+            let model = a.model.brief();
+            if !model.is_empty() {
+                spans.push(dim(format!("  {model}")));
+            }
             head_out.push(row_line(
                 &spans,
                 mode.selected() == at(PanelRow::Agent(i)),
@@ -9054,6 +9058,48 @@ mod tests {
         assert!(!out.contains("reviewer"), "no flat 'reviewer' label: {out}");
     }
 
+    /// The row says the model the record last named, and the pin beside it
+    /// when they differ; an agent with neither says nothing of a model.
+    #[test]
+    fn an_agent_row_shows_its_recorded_model_beside_a_differing_pin() {
+        use crate::cli::teams_config::RosterRole;
+        use clank_core::vocab::AutoMode;
+        let mut s = two_agent_snap();
+        let mut codex = agent_row("codex", RosterRole::Commit, AutoMode::Off);
+        codex.model = crate::cli::agent_model::ModelView {
+            pinned_model: Some("gpt-6.3-astra".into()),
+            pinned_effort: None,
+            recorded: Some(crate::session_probe::RecordedModel::Recorded {
+                model: "gpt-6-astra".into(),
+                effort: None,
+                at: None,
+                before_bind: false,
+            }),
+        };
+        s.agents = vec![agent_row("claude", RosterRole::Master, AutoMode::On), codex];
+        let out = render_at(
+            &s,
+            40,
+            120,
+            0,
+            0,
+            &PanelView::just(Mode::AgentPanel { sel: 0 }),
+        )
+        .0;
+        let row = |label: &str| {
+            out.iter()
+                .find(|l| l.contains(label) && (l.contains("master") || l.contains("commit")))
+                .unwrap_or_else(|| panic!("no {label} row: {out:#?}"))
+                .clone()
+        };
+        assert!(
+            row("codex").contains("gpt-6-astra, pinned gpt-6.3-astra"),
+            "{}",
+            row("codex")
+        );
+        assert!(!row("claude").contains("model"), "{}", row("claude"));
+    }
+
     #[test]
     fn detail_page_renders_info_actions_and_reduced_master_set() {
         use crate::cli::teams_config::RosterRole;
@@ -10525,6 +10571,37 @@ mod tests {
     /// agent page: unbounded text cannot share a pane with a menu, and
     /// pinning it there pushed the session warning off short panes
     /// (one-menu-not-five).
+    /// The facts document says the pin and the record separately, and a
+    /// record the reader could not find as unknown with why.
+    #[test]
+    fn the_facts_say_the_pin_and_the_record_apart() {
+        use crate::cli::teams_config::RosterRole;
+        use clank_core::vocab::AutoMode;
+        let mut codex = agent_row("codex", RosterRole::Commit, AutoMode::Off);
+        let facts = crate::cli::status_tui::agent_facts(&codex);
+        assert!(
+            facts.contains("model       no pin: claude's own defaults"),
+            "{facts}"
+        );
+        assert!(!facts.contains("last record"), "nothing is bound: {facts}");
+        codex.model = crate::cli::agent_model::ModelView {
+            pinned_model: Some("m".into()),
+            pinned_effort: Some("high".into()),
+            recorded: Some(crate::session_probe::RecordedModel::Unknown {
+                why: "no record of session s1".into(),
+            }),
+        };
+        let facts = crate::cli::status_tui::agent_facts(&codex);
+        assert!(
+            facts.contains("model       pinned m · effort high"),
+            "{facts}"
+        );
+        assert!(
+            facts.contains("last record unknown: no record of session s1"),
+            "{facts}"
+        );
+    }
+
     #[test]
     fn the_invocation_reads_in_full_without_ellipsis() {
         use crate::cli::teams_config::RosterRole;

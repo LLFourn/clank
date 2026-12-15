@@ -1341,6 +1341,33 @@ clank agent add web --tool codex --review standby \
 nothing kept from before; `--clear` goes back to the bare tool. The agent keeps
 its role, session and pane, and the change applies from its next start.
 
+`--model <model>` and `--effort <effort>` pin the model and reasoning effort an
+agent starts with, on `clank agent add`, `clank agent config` and `clank team
+agent add`. Each is passed in the tool's own launch setting, on fresh,
+resumed and forked starts alike: Claude's `--model`/`--effort`, Codex's
+`--model` and `-c model_reasoning_effort="…"`, Grok's
+`--model`/`--reasoning-effort`, agy's `--model`/`--effort`. OpenCode's TUI
+takes neither, so a pin for it is refused; set its model in its own config.
+An effort the tool lists none of (Claude's and agy's lists, in `--help`) is
+refused, as is a pin beside `-- <args>` that already choose the same thing.
+Every refusal comes before anything is written.
+
+On `agent config`, a pin is its own setting: a new `-- <args>` keeps it, and
+`--clear-model` / `--clear-effort` drop it, so the tool's own default applies
+again. With no pin nothing is passed, and the tool's own configuration
+decides: a bare Codex launch runs whatever its config.toml names at that
+moment, which an interactive model switch elsewhere may have changed. A clone
+keeps its source's pins. docs/harness-support.toml records each tool's flag
+and how it was checked.
+
+`clank agent list` (a MODEL column, and `--json`), `clank status` and the TUI's
+agent rows show the pin beside the model the bound session's own record last
+named (Claude's transcript, Codex's rollout, Grok's events, agy's transcript),
+with when. That is the model a past turn ran on, not the live one: a turn
+older than the session's latest start is marked so, a record clank cannot find
+or read says `model unknown` and why, and OpenCode's is always unknown. A
+difference is shown, never acted on.
+
 clank always starts Codex with `--no-daemon`, adding it when the launch doesn't
 already have it. Codex's shared app-server daemon runs every attached session's
 hooks and shell commands in the environment of the pane that first started it,

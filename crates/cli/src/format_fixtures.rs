@@ -66,6 +66,11 @@ fn assert_repo_fixture_meaning(repo: &Path, port: u16) {
     assert_eq!(launch.args, ["--profile", "deep"]);
     assert_eq!(launch.env["CODEX_EXAMPLE"], "1");
     assert_eq!(
+        (&launch.model, &launch.effort),
+        (&None, &None),
+        "a launch from before pins pins nothing: the tool's own defaults"
+    );
+    assert_eq!(
         cfg.agents[&label("ruthless")].initial_prompt.as_deref(),
         Some("Review each commit as it lands.")
     );
@@ -149,6 +154,46 @@ fn an_unversioned_repo_config_keeps_its_meaning_through_every_writer() {
     )
     .unwrap();
     assert_repo_fixture_meaning(repo.path(), 50000);
+}
+
+/// A pinned launch, as the first build with pins writes it: each pin is
+/// read, and survives a roster writer that does not own it.
+#[test]
+fn a_model_pin_reads_and_survives_every_roster_writer() {
+    let repo = tempfile::tempdir().unwrap();
+    let path = place(
+        &crate::agent_store::repo_config::path(repo.path()),
+        fixture!("repo-config-model-pin.json"),
+    );
+    let pins = |repo: &Path| {
+        let cfg = crate::agent_store::repo_config::read(repo)
+            .unwrap()
+            .unwrap();
+        ["claude", "codex"].map(|name| {
+            let launch = cfg.agents[&label(name)].launch.clone().unwrap();
+            (launch.model.unwrap(), launch.effort.unwrap(), launch.args)
+        })
+    };
+    let want = [
+        ("opus".to_string(), "max".to_string(), Vec::<String>::new()),
+        (
+            "gpt-6.3-astra".to_string(),
+            "xhigh".to_string(),
+            vec!["--profile".to_string(), "deep".to_string()],
+        ),
+    ];
+    assert_eq!(pins(repo.path()), want);
+    crate::cli::agent::set_repo_review(
+        repo.path(),
+        &label("codex"),
+        crate::cli::teams_config::ReviewKind::Gate,
+    )
+    .unwrap();
+    assert_eq!(pins(repo.path()), want);
+    assert_eq!(
+        raw(&path)["agents"]["claude"]["launch"],
+        json!({"model": "opus", "effort": "max"})
+    );
 }
 
 #[test]

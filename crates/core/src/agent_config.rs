@@ -751,6 +751,29 @@ pub struct LaunchConfig {
     /// environment").
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// The model an agent's launch pins, passed in its tool's own flag
+    /// (`clank_core::harness::models`). `None` inherits the tool's
+    /// default. Meaningless to the diff editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The reasoning effort an agent's launch pins, as for `model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+impl LaunchConfig {
+    /// The pin this launch asks for.
+    pub fn pin(&self) -> crate::harness::models::Pin<'_> {
+        crate::harness::models::Pin {
+            model: self.model.as_deref(),
+            effort: self.effort.as_deref(),
+        }
+    }
+
+    /// Nothing is set: the bare tool with its own defaults.
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 /// One session's binding to an agent label. Stored under

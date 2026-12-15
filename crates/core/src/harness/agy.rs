@@ -18,6 +18,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
+use super::models::{Carrier, Evidence, Models, Record, Setting, Spelling, text};
 use super::{Adapter, Answer, Behaviour, Deadline, Protocol, SessionStart, Stop, Stream};
 use crate::hook_io::{HOOK_OK_EXIT, HookInput, HookOutcome};
 use crate::ids::SessionId;
@@ -36,10 +37,42 @@ pub static ADAPTER: Adapter = Adapter {
         reports_background_completion: true,
         session_start_reaches_model: true,
     },
+    // agy parses flags with Go's `flag` package: one dash or two.
+    models: Models {
+        model: Some(Setting {
+            carrier: Carrier::Flag("--model"),
+            spellings: &[Spelling::Flag("--model"), Spelling::Flag("-model")],
+            values: &[],
+        }),
+        effort: Some(Setting {
+            carrier: Carrier::Flag("--effort"),
+            spellings: &[Spelling::Flag("--effort"), Spelling::Flag("-effort")],
+            values: &["none", "low", "medium", "high", "xhigh", "max"],
+        }),
+        record: Some(Record {
+            claim: "transcript_full PLANNER_RESPONSE model",
+            read: recorded_model,
+        }),
+    },
     recorded: include_str!("../../tests/fixtures/agy/manifest.json"),
     answer,
     classify: None,
 };
+
+/// The model a planner step of the conversation's transcript was answered
+/// by. The transcript is the conversation's own, so the step names none.
+fn recorded_model(line: &str) -> Option<Evidence> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    if text(&v, "type")? != "PLANNER_RESPONSE" {
+        return None;
+    }
+    Some(Evidence {
+        model: text(&v, "model")?.to_string(),
+        effort: None,
+        at: text(&v, "created_at").map(str::to_string),
+        session: None,
+    })
+}
 
 /// Exported by agy 1.5.25 into every hook and every `run_command` shell of
 /// a conversation, replacing an inherited value.
@@ -346,6 +379,46 @@ mod tests {
         assert_eq!(
             v,
             serde_json::json!({"injectSteps": [{"systemMessage": {"systemMessage": "work"}}]})
+        );
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    #[test]
+    fn a_recorded_planner_step_names_its_model() {
+        let transcript =
+            crate::harness::fixtures::recorded("agy", "transcript_background_wake.jsonl");
+        let last = transcript.lines().rev().find_map(recorded_model);
+        assert_eq!(
+            last,
+            Some(Evidence {
+                model: "gemini-4-neon-xhigh".into(),
+                effort: None,
+                at: Some("2026-12-13T05:20:22Z".into()),
+                session: None,
+            })
+        );
+    }
+
+    #[test]
+    fn an_effort_agy_does_not_list_is_refused() {
+        let pin = |effort| super::super::models::Pin {
+            model: None,
+            effort: Some(effort),
+        };
+        assert_eq!(
+            ADAPTER.pin_args(pin("none"), &[]).unwrap(),
+            ["--effort", "none"]
+        );
+        assert!(ADAPTER.pin_args(pin("ultra"), &[]).is_err());
+        assert!(
+            ADAPTER
+                .pin_args(pin("low"), &["-effort=high".to_string()])
+                .is_err(),
+            "a one-dash spelling chooses it too"
         );
     }
 }

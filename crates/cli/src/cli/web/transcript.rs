@@ -1009,28 +1009,44 @@ pub(crate) fn transcript_path(
     cwd: &Path,
     home: &Path,
 ) -> Option<PathBuf> {
+    let store = match tool {
+        Tool::Claude => home.join(".claude"),
+        Tool::Codex => home.join(".codex"),
+        Tool::Grok => home.join(".grok"),
+        Tool::Agy | Tool::OpenCode => home.to_path_buf(),
+    };
+    transcript_in(tool, session_id, recorded, cwd, &store, home)
+}
+
+/// [`transcript_path`] in the store a launch profile selects: `store` is
+/// the tool's own directory (Claude's config directory, `CODEX_HOME`,
+/// `GROK_HOME`), `home` the launch's HOME.
+pub(crate) fn transcript_in(
+    tool: Tool,
+    session_id: &str,
+    recorded: Option<&Path>,
+    cwd: &Path,
+    store: &Path,
+    home: &Path,
+) -> Option<PathBuf> {
     match tool {
         Tool::Claude => Some(
             recorded
                 .map(Path::to_path_buf)
-                .unwrap_or_else(|| claude_derived(session_id, cwd, home)),
+                .unwrap_or_else(|| claude_derived(session_id, cwd, store)),
         ),
         Tool::Codex => {
             if let Some(path) = recorded {
                 return Some(path.to_path_buf());
             }
             let mut found = Vec::new();
-            codex_candidates(
-                &home.join(".codex").join("sessions"),
-                session_id,
-                &mut found,
-            );
+            codex_candidates(&store.join("sessions"), session_id, &mut found);
             pick_newest(found)
         }
         Tool::Grok => Some(
             recorded
                 .map(Path::to_path_buf)
-                .unwrap_or_else(|| grok_derived(session_id, cwd, home)),
+                .unwrap_or_else(|| grok_derived(session_id, cwd, store)),
         ),
         Tool::Agy => Some(
             recorded
@@ -1052,7 +1068,7 @@ fn agy_derived(conversation: &str, home: &Path) -> PathBuf {
 /// Grok stores one chat history per session beneath the percent-encoded
 /// absolute working directory. The expected path is useful even before
 /// the file exists: the tail can begin as soon as Grok first writes it.
-fn grok_derived(session_id: &str, cwd: &Path, home: &Path) -> PathBuf {
+fn grok_derived(session_id: &str, cwd: &Path, store: &Path) -> PathBuf {
     let mut encoded = String::new();
     for byte in cwd.to_string_lossy().as_bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(byte) {
@@ -1061,15 +1077,15 @@ fn grok_derived(session_id: &str, cwd: &Path, home: &Path) -> PathBuf {
             encoded.push_str(&format!("%{byte:02X}"));
         }
     }
-    home.join(".grok")
+    store
         .join("sessions")
         .join(encoded)
         .join(session_id)
         .join("chat_history.jsonl")
 }
 
-fn claude_derived(session_id: &str, cwd: &Path, home: &Path) -> PathBuf {
-    home.join(".claude")
+fn claude_derived(session_id: &str, cwd: &Path, store: &Path) -> PathBuf {
+    store
         .join("projects")
         .join(claude_project_dir(cwd))
         .join(format!("{session_id}.jsonl"))
@@ -1085,7 +1101,7 @@ fn claude_derived(session_id: &str, cwd: &Path, home: &Path) -> PathBuf {
 /// and the base-36 `Math.abs` of Java's `String.hashCode` of the
 /// unsanitized path. The override a remote Claude session may apply
 /// (`Uwn` in `Uk`) is not followed.
-fn claude_project_dir(cwd: &Path) -> String {
+pub(crate) fn claude_project_dir(cwd: &Path) -> String {
     const MAX: usize = 200;
     let path = cwd.to_string_lossy();
     let slug: String = path

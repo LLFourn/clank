@@ -321,6 +321,7 @@ async fn a_profile_local_agy_conversation_is_cloned_by_that_profiles_agy() {
             profile.path().to_string_lossy().into_owned(),
         )]
         .into(),
+        ..Default::default()
     };
     std::fs::write(
         repo.path().join(".clank/config.json"),

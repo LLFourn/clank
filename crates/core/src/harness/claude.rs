@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::models::{Carrier, Evidence, Models, Record, Setting, Spelling, text};
 use super::{Adapter, Answer, Behaviour, Deadline, Protocol, Stop, Stream};
 use crate::hook_io::{CLAUDE_CONTINUATION_EXIT, HookOutcome};
 use crate::vocab::Tool;
@@ -22,6 +23,22 @@ pub static ADAPTER: Adapter = Adapter {
         reports_background_completion: true,
         session_start_reaches_model: true,
     },
+    models: Models {
+        model: Some(Setting {
+            carrier: Carrier::Flag("--model"),
+            spellings: &[Spelling::Flag("--model")],
+            values: &[],
+        }),
+        effort: Some(Setting {
+            carrier: Carrier::Flag("--effort"),
+            spellings: &[Spelling::Flag("--effort")],
+            values: &["low", "medium", "high", "xhigh", "max"],
+        }),
+        record: Some(Record {
+            claim: "transcript assistant message.model",
+            read: recorded_model,
+        }),
+    },
     recorded: include_str!("../../tests/fixtures/claude/manifest.json"),
     answer,
     classify: None,
@@ -37,6 +54,23 @@ fn answer(outcome: &HookOutcome) -> Answer {
         ),
         _ => Answer::unrenewable(),
     }
+}
+
+/// The model an assistant line of the transcript was answered by. Claude
+/// writes `<synthetic>` for a reply it made up itself (an API error's),
+/// which no model ran.
+fn recorded_model(line: &str) -> Option<Evidence> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    if text(&v, "type")? != "assistant" {
+        return None;
+    }
+    let model = text(v.get("message")?, "model").filter(|m| *m != "<synthetic>")?;
+    Some(Evidence {
+        model: model.to_string(),
+        effort: None,
+        at: text(&v, "timestamp").map(str::to_string),
+        session: text(&v, "sessionId").map(str::to_string),
+    })
 }
 
 /// Claude's tool hook for a call clank's question hook is installed on:
@@ -303,5 +337,36 @@ mod tests {
             ADAPTER.answer(&HookOutcome::RenewWait),
             Answer::unrenewable()
         );
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    /// Synthetic, in the shape Claude Code 2.1.332 writes its transcript.
+    #[test]
+    fn an_assistant_line_names_its_model_and_session() {
+        let line = r#"{"type":"assistant","sessionId":"s1","timestamp":"2026-12-16T01:02:03.000Z","message":{"model":"claude-opus-5-5","content":[]}}"#;
+        assert_eq!(
+            recorded_model(line),
+            Some(Evidence {
+                model: "claude-opus-5-5".into(),
+                effort: None,
+                at: Some("2026-12-16T01:02:03.000Z".into()),
+                session: Some("s1".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn a_made_up_reply_and_other_lines_name_no_model() {
+        for line in [
+            r#"{"type":"assistant","message":{"model":"<synthetic>"}}"#,
+            r#"{"type":"user","message":{"model":"claude-opus-5-5"}}"#,
+            "not json",
+        ] {
+            assert_eq!(recorded_model(line), None, "{line}");
+        }
     }
 }

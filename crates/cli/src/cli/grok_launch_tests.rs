@@ -248,6 +248,7 @@ fn profile_cannot_override_identity_or_cwd() {
             command: None,
             args: vec![arg.into()],
             env: BTreeMap::new(),
+            ..Default::default()
         };
         assert!(validate_profile(Some(&l)).is_err());
     }
@@ -275,6 +276,7 @@ fn fork_seeding_defers_grok_store_lookup_to_configured_preparation_owner() {
         command: None,
         args: Vec::new(),
         env: BTreeMap::from([("GROK_HOME".into(), "/configured-grok-store".into())]),
+        ..Default::default()
     };
     assert_eq!(
         Provider::resolve(Some(&launch), Path::new("/repo"))

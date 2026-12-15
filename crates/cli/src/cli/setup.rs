@@ -622,7 +622,7 @@ impl ClaudeProfile {
 }
 
 /// Read-only path selection shared by launch repair and doctor.
-pub(super) fn provider_launch_paths(
+pub(crate) fn provider_launch_paths(
     repo: &Path,
     tool: Tool,
     launch: Option<&clank_core::agent_config::LaunchConfig>,

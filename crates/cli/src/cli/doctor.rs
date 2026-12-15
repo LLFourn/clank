@@ -2173,6 +2173,7 @@ mod tests {
                 ("CLAUDE_CONFIG_DIR".into(), root.to_string_lossy().into()),
                 ("CALLS".into(), calls.to_string_lossy().into()),
             ]),
+            ..Default::default()
         };
         let ambient = crate::agent_env::Stated::default().at(&home, temp.path());
         let rows = provider_user_checks(
@@ -2744,6 +2745,7 @@ mod tests {
                             content.to_string(),
                         )]
                         .into(),
+                        ..Default::default()
                     }),
                     initial_prompt: None,
                 },

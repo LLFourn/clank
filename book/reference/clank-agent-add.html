@@ -68,6 +68,14 @@
 <p>An environment variable for the agent&#39;s process, <code>KEY=VAL</code>; repeatable. It wins over the inherited environment. A per-agent tool home goes here: <code>--env CODEX_HOME=~/.codex-browser</code></p>
 <p>May be repeated.</p>
   </dd>
+  <dt id="option-model"><code>--model &lt;MODEL&gt;</code></dt>
+  <dd>
+<p>Pin the model the agent&#39;s tool starts on, passed in that tool&#39;s own launch flag. Omitted, the tool&#39;s own default applies. Refused for a tool that takes no model at launch, and beside tool arguments that already choose one</p>
+  </dd>
+  <dt id="option-effort"><code>--effort &lt;EFFORT&gt;</code></dt>
+  <dd>
+<p>Pin the reasoning effort the agent&#39;s tool starts with, in that tool&#39;s own setting; a value the tool lists none of is refused. Omitted, the tool&#39;s own default applies</p>
+  </dd>
   <dt id="option-initial_prompt"><code>--initial-prompt &lt;STRING&gt;</code></dt>
   <dd>
 <p>Initial prompt passed to the resumed tool as a trailing positional. Pass <code>&quot;&quot;</code> to explicitly disable the prompt (escape hatch when <code>auto_mode == On</code> but you don&#39;t want the default <code>Session resumed.</code> prompt). Unset = follow auto_mode default</p>

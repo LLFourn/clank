@@ -525,6 +525,7 @@ mod tests {
                     command: Some("claude".into()),
                     args: vec!["--skill".into(), "ruthless".into()],
                     env: Default::default(),
+                    ..Default::default()
                 }),
                 initial_prompt: None,
             },
@@ -618,6 +619,7 @@ mod tests {
                     command: None,
                     args: vec!["--agent".into(), "ruthless-code-reviewer".into()],
                     env: Default::default(),
+                    ..Default::default()
                 }),
                 initial_prompt: None,
             },

@@ -213,6 +213,7 @@ fn doctor_warns_when_launch_command_missing_from_path() {
             command: Some("definitely-not-installed-anywhere".to_string()),
             args: Vec::new(),
             env: Default::default(),
+            ..Default::default()
         },
     );
     write_skeleton(

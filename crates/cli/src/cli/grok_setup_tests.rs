@@ -203,6 +203,7 @@ fn selected_profile_uses_actual_tool_and_custom_home_without_binding_mutation() 
                     "GROK_HOME".into(),
                     f.provider.root.to_string_lossy().into_owned(),
                 )]),
+                ..Default::default()
             }),
         },
     );

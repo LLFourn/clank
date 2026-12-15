@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
+use super::models::{Carrier, Evidence, Models, Record, Setting, Spelling, text};
 use super::{Adapter, Answer, Behaviour, Deadline, Protocol, Stop, Stream};
 use crate::hook_io::{BackgroundTask, HOOK_OK_EXIT, HookOutcome};
 use crate::ids::SessionId;
@@ -25,10 +26,43 @@ pub static ADAPTER: Adapter = Adapter {
         reports_background_completion: true,
         session_start_reaches_model: false,
     },
+    models: Models {
+        model: Some(Setting {
+            carrier: Carrier::Flag("--model"),
+            spellings: &[Spelling::Flag("--model"), Spelling::Flag("-m")],
+            values: &[],
+        }),
+        effort: Some(Setting {
+            carrier: Carrier::Flag("--reasoning-effort"),
+            spellings: &[
+                Spelling::Flag("--reasoning-effort"),
+                Spelling::Flag("--effort"),
+            ],
+            values: &[],
+        }),
+        record: Some(Record {
+            claim: "events.jsonl turn_started model_id",
+            read: recorded_model,
+        }),
+    },
     recorded: include_str!("../../tests/fixtures/grok/manifest.json"),
     answer,
     classify: None,
 };
+
+/// The model a session's `events.jsonl` says a turn started on.
+fn recorded_model(line: &str) -> Option<Evidence> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    if text(&v, "type")? != "turn_started" {
+        return None;
+    }
+    Some(Evidence {
+        model: text(&v, "model_id")?.to_string(),
+        effort: None,
+        at: text(&v, "ts").map(str::to_string),
+        session: text(&v, "session_id").map(str::to_string),
+    })
+}
 
 /// Set on every hook Grok runs, the Claude hook files it also imports
 /// included: a clank hook of any other protocol seeing it is running under
@@ -168,6 +202,30 @@ mod tests {
                 HOOK_OK_EXIT,
                 true
             )
+        );
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    /// Synthetic, in the shape grok 1.0.112 writes `events.jsonl`.
+    #[test]
+    fn a_started_turn_names_its_model_and_session() {
+        let line = r#"{"ts":"2026-12-15T02:10:03.792Z","type":"turn_started","session_id":"s1","turn_number":0,"model_id":"grok-4.7"}"#;
+        assert_eq!(
+            recorded_model(line),
+            Some(Evidence {
+                model: "grok-4.7".into(),
+                effort: None,
+                at: Some("2026-12-15T02:10:03.792Z".into()),
+                session: Some("s1".into()),
+            })
+        );
+        assert_eq!(
+            recorded_model(r#"{"type":"turn_ended","model_id":"grok-4.7"}"#),
+            None
         );
     }
 }
