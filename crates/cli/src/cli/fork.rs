@@ -2176,7 +2176,22 @@ detached
         )
         .unwrap();
         crate::git_plumbing::stage(&repo, ".").unwrap();
-        crate::git_plumbing::commit(&repo, "one", false).unwrap();
+        // The committer is named here: CI has no git identity of its own.
+        let committed = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "--quiet",
+                "-m",
+                "one",
+            ])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        assert!(committed.success());
         crate::agent_store::bind_session_to_agent(
             &repo,
             &boss,
