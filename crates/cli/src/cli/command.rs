@@ -35,7 +35,7 @@ pub const SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     ("Review", &["feedback", "block"]),
-    ("The team", &["agent", "team", "open", "fork"]),
+    ("The team", &["agent", "team", "open", "close", "fork"]),
     ("Talking", &["send", "nudge", "user-command", "events"]),
     ("Remote", &["remote"]),
     ("Settings", &["config", "export"]),
@@ -156,6 +156,15 @@ const SEND_EXAMPLES: &str = "\
 Examples:
   clank send --master -m \"CI is red on main\"
   clank send --to codex --repo ../other -m \"Your review is waiting\"";
+
+const CLOSE_EXAMPLES: &str = "\
+Examples:
+  # stop a child team, keeping it to reopen later
+  clank close --repo ../child
+  # stop a fork clank made, then remove it
+  clank close --repo .clank/worktrees/spike --rm
+  # stop and delete a throwaway repo clank did not make
+  clank close --repo ~/scratch/team --rm --yes";
 
 const CONFIG_EXAMPLES: &str = "\
 Examples:
@@ -324,6 +333,19 @@ pub enum Command {
     /// Inside a live session, a new tab; outside one, attach to (or
     /// create) the repo's session.
     Open(crate::cli::OpenArgs),
+    /// Stop a repo's TUI, agents and monitor
+    ///
+    /// Stops only what clank can prove is the repo's: the TUI and monitor
+    /// by the pid and birth their leases record, and the panes zellij says
+    /// clank launched for the repo or that clank recorded owning in its
+    /// tab. Other tabs and panes in a shared zellij session are left
+    /// alone. Agent sessions stay bound, so `clank open` resumes the team.
+    /// `--rm` then deletes the repo, only once nothing of it is left
+    /// running, and only a fork clank recorded making unless `--yes`
+    /// confirms. Anything it cannot prove gone is reported and fails the
+    /// command.
+    #[command(after_long_help = CLOSE_EXAMPLES)]
+    Close(crate::cli::CloseArgs),
     /// Fork the team into a linked worktree
     ///
     /// Creates the worktree with the whole team's sessions forked
@@ -496,6 +518,7 @@ pub async fn dispatch_with(
         Command::Log(args) => crate::cli::log::run(args).await,
         Command::Html(args) => crate::cli::html::run(args).await,
         Command::Open(args) => crate::cli::open_zellij::run(args).await,
+        Command::Close(args) => crate::cli::close::run(args).await,
         Command::Rereview(args) => crate::cli::rereview::run(args).await,
         Command::Rewire(args) => crate::cli::rewire::run(args).await,
         Command::Status(args) => crate::cli::status::run(args).await,

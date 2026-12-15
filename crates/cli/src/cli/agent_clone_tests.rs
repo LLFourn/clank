@@ -459,9 +459,9 @@ fn an_invalid_name_is_refused_before_anything_is_written() {
     let before = tree(repo.path());
     let repo_arg = repo.path().to_str().unwrap();
 
-    let err = clone_with_home(
+    let err = clone_with(
         clone_args(&["alice", "carol/2", "--repo", repo_arg]).unwrap(),
-        None,
+        crate::agent_env::StoreCaller::Home(None),
     )
     .unwrap_err();
 
@@ -482,7 +482,7 @@ fn the_seed_is_on_disk_before_the_entry_is_published() {
 
     clone_repo_agent_via(
         repo.path(),
-        Some(home.path()),
+        crate::agent_env::StoreCaller::Home(Some(home.path())),
         &label("alice"),
         &carol,
         None,
@@ -571,7 +571,7 @@ fn a_failed_roster_write_removes_the_seed_it_prepared() {
         let _locked = ReadOnly::set(&repo.path().join(".clank"));
         clone_repo_agent_via(
             repo.path(),
-            Some(home.path()),
+            crate::agent_env::StoreCaller::Home(Some(home.path())),
             &label("alice"),
             &carol,
             None,
@@ -738,4 +738,49 @@ fn a_failed_clone_over_history_removes_only_what_it_wrote() {
 
 fn read_roster_lossy(repo: &Path) -> String {
     String::from_utf8(config_bytes(repo)).unwrap()
+}
+
+/// A Claude master whose launch profile names its own CLAUDE_CONFIG_DIR
+/// keeps its sessions there: a clone forks the session stored there, and
+/// one only under HOME/.claude is not its own and starts fresh.
+#[test]
+fn a_custom_config_dir_is_where_the_source_session_is_looked_for() {
+    for in_custom in [true, false] {
+        let repo = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let custom = home.path().join("custom-claude");
+        std::fs::create_dir_all(repo.path().join(".clank")).unwrap();
+        std::fs::write(
+            repo.path().join(".clank/config.json"),
+            serde_json::json!({ "agents": {
+                "alice": { "tool": "claude", "role": "master",
+                           "launch": { "env": { "CLAUDE_CONFIG_DIR": custom } } },
+            } })
+            .to_string(),
+        )
+        .unwrap();
+        bind(repo.path(), "alice", Tool::Claude, SID);
+        let projects = match in_custom {
+            true => custom.join("projects/p"),
+            false => home.path().join(".claude/projects/p"),
+        };
+        std::fs::create_dir_all(&projects).unwrap();
+        std::fs::write(projects.join(format!("{SID}.jsonl")), "{}\n").unwrap();
+
+        clone(
+            repo.path(),
+            Some(home.path()),
+            "alice",
+            "carol",
+            None,
+            false,
+        )
+        .unwrap();
+        let expected = in_custom.then(|| SID.to_string());
+        assert_eq!(
+            spec(repo.path(), "carol").from_session,
+            expected,
+            "{in_custom}"
+        );
+    }
 }

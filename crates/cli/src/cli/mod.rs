@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) mod acp;
 pub mod agent;
+mod agent_bind;
 pub(crate) mod agent_state;
 pub(crate) mod agy_fork;
 pub(crate) mod agy_hook;
@@ -22,6 +23,7 @@ pub(crate) mod attend_child;
 pub mod auto;
 pub mod block;
 mod claude_trust;
+pub mod close;
 pub(crate) mod codex_chat;
 pub(crate) mod codex_interrupt;
 pub mod command;
@@ -1043,6 +1045,22 @@ pub struct AsArgs {
 }
 
 #[derive(Args, Debug)]
+pub struct CloseArgs {
+    /// Repo root. Defaults to the cwd's git toplevel.
+    #[arg(long, value_name = "PATH")]
+    pub repo: Option<PathBuf>,
+    /// Then delete the repo, once nothing of it is left running. A fork
+    /// `clank fork create` recorded making is removed as `clank fork
+    /// remove` would; any other repo needs `--yes`.
+    #[arg(long)]
+    pub rm: bool,
+    /// Confirm `--rm` deleting a repo clank has no record of creating,
+    /// and whatever uncommitted work or unpushed clone commits it holds.
+    #[arg(long, requires = "rm")]
+    pub yes: bool,
+}
+
+#[derive(Args, Debug)]
 pub struct AutoArgs {
     #[command(subcommand)]
     pub command: AutoCmd,
@@ -1307,6 +1325,20 @@ Examples:
   # a commit reviewer with the same launch profile, starting fresh
   clank agent clone bob bob-2 --review commit --fresh")]
     Clone(AgentCloneArgs),
+    /// Bind a named session to an agent
+    ///
+    /// For reattaching a session found in a tool's store, on another
+    /// agent's behalf. Unlike `clank as` it reads no session from the
+    /// environment and touches no pane. The tool is the agent's roster
+    /// tool unless `--tool` names another, and the session must be in that
+    /// tool's store, under the agent's launch profile HOME when it sets
+    /// one, before the binding changes; a refusal leaves the old binding.
+    /// OpenCode's store cannot be read, so its sessions need `--force`.
+    #[command(after_long_help = "\
+Examples:
+  # reattach a codex thread found in ~/.codex/sessions
+  clank agent bind codex --session 019b1f3e-7c2a-7d10-9e44-5b8f2a6c1d90 --repo ../team")]
+    Bind(AgentBindArgs),
     /// Make an agent the repo's master
     ///
     /// The previous master becomes a `commit` reviewer. The agent must
@@ -1466,6 +1498,27 @@ pub struct AgentConfigArgs {
     /// them to the tool.
     #[arg(last = true, value_name = "TOOL ARGS")]
     pub tool_args: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct AgentBindArgs {
+    /// Agent label to bind. Must be on the roster.
+    #[arg(value_name = "AGENT")]
+    pub label: String,
+    /// The session id, as the tool names it.
+    #[arg(long, value_name = "ID")]
+    pub session: String,
+    /// The tool the session belongs to. Defaults to the agent's roster
+    /// tool.
+    #[arg(long, value_enum)]
+    pub tool: Option<ToolArg>,
+    /// Bind without checking a store clank cannot read (OpenCode's). A
+    /// session a readable store lacks is still refused.
+    #[arg(long)]
+    pub force: bool,
+    /// Repo root. Defaults to the cwd's git toplevel.
+    #[arg(long, value_name = "PATH")]
+    pub repo: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]

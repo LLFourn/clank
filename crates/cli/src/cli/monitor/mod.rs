@@ -46,7 +46,7 @@ pub(crate) use self::connect::{
 pub(crate) use self::control::question_control;
 #[cfg(test)]
 pub(crate) use self::fold::publish_one_fold;
-pub(crate) use self::lease::{LeaseWatch, Retiring, acquire_lease};
+pub(crate) use self::lease::{LeaseError, LeaseWatch, Retiring, acquire_lease};
 #[cfg(test)]
 pub(crate) use self::published::read_published;
 pub(crate) use self::published::{

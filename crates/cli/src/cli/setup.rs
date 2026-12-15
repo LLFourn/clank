@@ -565,6 +565,62 @@ pub(super) fn resolve_provider_root(
     }
 }
 
+/// Where a Claude launch in `repo` keeps its state: its HOME, and its
+/// CLAUDE_CONFIG_DIR when the launch's environment (`launch.env` over
+/// `ambient`) names a non-empty one. Both absolute, relative ones resolved
+/// against `repo`, the launch's working directory; an empty
+/// CLAUDE_CONFIG_DIR is Claude's default, under HOME.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClaudeProfile {
+    pub(crate) home: PathBuf,
+    pub(crate) config_dir: Option<PathBuf>,
+}
+
+impl ClaudeProfile {
+    pub(crate) fn of(
+        repo: &Path,
+        launch: Option<&clank_core::agent_config::LaunchConfig>,
+        ambient: &dyn crate::agent_env::Ambient,
+    ) -> anyhow::Result<Self> {
+        let (home, _, roots) = provider_launch_paths(repo, Tool::Claude, launch, ambient)?;
+        let custom = launch
+            .and_then(|l| l.env.get("CLAUDE_CONFIG_DIR"))
+            .map(std::ffi::OsString::from)
+            .or_else(|| ambient.var_os("CLAUDE_CONFIG_DIR"))
+            .is_some_and(|value| !value.is_empty());
+        Ok(Self {
+            home,
+            config_dir: custom.then(|| roots[0].clone()),
+        })
+    }
+
+    /// Set this profile into a launch's environment overrides. Claude's
+    /// storage needs absolute paths, and an empty CLAUDE_CONFIG_DIR keeps
+    /// one inherited from the caller from choosing another store.
+    pub(crate) fn pin(&self, env: &mut std::collections::BTreeMap<String, String>) {
+        env.insert("HOME".into(), self.home.to_string_lossy().into());
+        let config = self
+            .config_dir
+            .as_ref()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        env.insert("CLAUDE_CONFIG_DIR".into(), config);
+    }
+
+    /// The directory Claude keeps its sessions under: the custom config
+    /// directory, else `HOME/.claude`.
+    pub(crate) fn store(&self) -> PathBuf {
+        self.config_dir
+            .clone()
+            .unwrap_or_else(|| self.home.join(".claude"))
+    }
+
+    /// The directory Claude's own config lives in.
+    pub(crate) fn config_home(&self) -> &Path {
+        self.config_dir.as_deref().unwrap_or(&self.home)
+    }
+}
+
 /// Read-only path selection shared by launch repair and doctor.
 pub(super) fn provider_launch_paths(
     repo: &Path,

@@ -36,10 +36,12 @@ use crate::common::{crates_dir, rs_files};
 const SPAWNER: &str = "cli/open_zellij.rs";
 
 /// May CALL the pane-mutation helpers: the spawner that implements
-/// them, and the reconciler that is their sole legitimate caller. The
-/// reconciler is not a spawner — it reaches zellij only through the
-/// spawner's typed API (zellij-is-the-workspace).
-const MUTATION_CALLERS: &[&str] = &[SPAWNER, "cli/status_tui/zellij.rs"];
+/// them, the reconciler, and `clank close`. Neither caller is a spawner —
+/// each reaches zellij only through the spawner's typed API
+/// (zellij-is-the-workspace). `close` is not a second owner: it closes
+/// panes only after it has ended the reconciler and seen its lease free,
+/// so there is no owner left to race.
+const MUTATION_CALLERS: &[&str] = &[SPAWNER, "cli/status_tui/zellij.rs", "cli/close.rs"];
 
 /// Pane MUTATIONS. Reads (`snapshot_panes`, `agent_pane_pairs`,
 /// `reviewers_are_stacked`, …) create no second owner. The Stop hook
@@ -50,6 +52,7 @@ const PANE_MUTATIONS: &[&str] = &[
     "stack_reviewer_panes",
     "remove_reviewer_panes",
     "relocate_for_promote",
+    "close_pane_checked",
 ];
 
 /// Whether a line starts a zellij process or reads its environment —

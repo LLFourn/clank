@@ -401,6 +401,9 @@ determined it binds and says the pane was not renamed; a rename zellij
 refuses still binds and exits non-zero. The pane is renamed before the
 session is bound, since the new binding is what has the TUI put the
 glyph back on it. A renamed pane is that agent's pane like any other.
+To bind a session for another agent, such as a child team's, use `clank
+agent bind` instead: it reads nothing from your environment and touches
+no pane.
 
 From then on the session's binding is its identity, for every hook and
 every clank command it runs. `CLANK_AGENT` only binds a session that
@@ -689,10 +692,11 @@ Run `clank <cmd> --help` for details; the skills carry the depth.
 | `finish` | Finalize a FINISHED plan (`-m` required; autosquash-aware) |
 | `unfinish` | Move a finalized plan back to active |
 | `rereview` | Make every reviewer review a plan's latest commit again |
-| `agent` | Roster: `add` / `clone` / `make-master` / `remove` / `list` / `set-review` / `swap` / `config` / `start` |
+| `agent` | Roster: `add` / `clone` / `make-master` / `remove` / `list` / `set-review` / `swap` / `config` / `start`; `bind <label> --session <id>` binds a named session to an agent (see *Closing and reattaching a team*) |
 | `team` | Your saved teams (`save` / `list` / `show` / `remove`) and your agent library (`agent add` / `agent remove` / `agent list`), shared across repos |
 | `fork` | `create` a linked worktree with the whole team's sessions forked into it (`--fresh` starts them new instead, orientation prompt intact; it seeds a fork being created, and reopening one never re-seeds); `list` / `remove`; `recover <agent> --child <id>` / `--forget` settles an OpenCode fork whose reply was lost |
 | `open` | The team workspace in zellij: a tab inside a session, a session of its own outside one |
+| `close` | Stop a repo's TUI, agents and monitor; `--rm` then deletes it (see *Closing and reattaching a team*) |
 | `remote` | This repo's remote, through the `clank tui` that owns it: `status` / `on` / `off` / `link` (prints a one-time login link; whoever reads it can log in) |
 | `log` | Chronological commit + review timeline (`--oneline`, `-j`); `--diagnostics` inspects history reconstruction issues |
 | `html` | Render the event log + status to a static site; `html open` |
@@ -1073,6 +1077,64 @@ timers polling `clank status --repo`.
   clears it by its default name. A rebind of the parent's session ends
   every attendance it had, children included; a parent monitor that was
   down looks at each child when it starts, against the mark.
+
+### Closing and reattaching a team
+
+`clank close --repo <dir>` stops what clank runs for a repository, and
+only what it can prove is that repository's, never anything found by
+matching `ps` output:
+
+- The TUI first, since it reopens an agent's missing pane. It is
+  signalled (TERM, then KILL after 12s) only at the pid its status lease
+  records, while that pid still has the birth recorded with it, runs as
+  you and is a `clank tui`; it is gone once the lease is free.
+- Then the panes zellij reports clank launched for the repository, in any
+  session, and, in the repository's tab, the agent panes clank recorded
+  owning. Every other tab and pane of a shared session is left alone; a
+  pane there titled as an agent clank never recorded opening, or as two
+  agents, is reported and left open, as is the pane running `clank
+  close`. Closing a pane ends its agent. A Claude session Claude Code
+  keeps in the background after its pane closes is reported, with the
+  `claude attach` that reaches it: Claude names no pid for it. It is
+  looked for with `claude agents --json` run as the agent's own launch
+  runs, under its profile's executable and environment in the
+  repository, so a profile `HOME` or `CLAUDE_CONFIG_DIR` is the store
+  asked. A listing that fails, or a bound agent whose profile cannot be
+  told (it left the roster, or no `HOME` is known), counts as still
+  running.
+- The monitor last, once no agent is left whose waits would start it
+  again: at the pid the repository's monitor published, proven a `clank
+  monitor start` of this repository by its birth.
+
+Agents running outside zellij are not seen. A pane counts as gone only
+when a listing every zellij session answered no longer has it; a session
+that did not answer, or a tab whose TUI pane is open in several places,
+proves nothing gone. Running it again once everything is stopped finds
+nothing and succeeds. Whatever it cannot prove gone is reported and the
+command fails. Agent sessions stay bound, so
+`clank open` resumes the team.
+
+`--rm` then deletes the repository, only once nothing of it is left
+running. A fork `clank fork create` recorded making (its
+`.clank/fork.json`, written for clones and, from this release, for
+worktrees) is removed as `clank fork remove` removes it: a worktree through
+git, which keeps its branch, refusing uncommitted work; a clone refusing
+commits its source cannot reach. Being found as a fork is not that record: a
+worktree made by hand on a branch, or one forked before the record existed,
+needs `--yes`, like any other repository. `--yes` also overrides those
+refusals; a linked worktree is still removed through git. `--rm` refuses, before
+anything is closed, a symlink, `/`, your home directory or one holding it,
+a directory the command runs inside, anything that is not the root of a
+clank repository, and a repository with linked worktrees.
+
+To reattach a session later, perhaps into a recreated repository, bind it
+by id: `clank agent bind <label> --session <id> --repo <dir>`. The tool
+is the label's roster tool unless `--tool` names another, and the session
+must be in that tool's store, under the launch profile's `HOME` when it
+sets one, before the binding changes: a session the store lacks is
+refused and the old binding kept. Your own session variables are never
+read, so an orchestrator binds its child's session, not its own. OpenCode's
+store cannot be read, so an OpenCode session needs `--force`.
 
 ## Layout
 

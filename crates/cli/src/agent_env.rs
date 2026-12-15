@@ -102,6 +102,36 @@ impl Ambient for Process {
 /// default states nothing at all, which is what almost every test
 /// wants — it is only ever wrong by being too empty, never by being
 /// the developer's shell.
+/// Whose environment a tool's store is resolved in: this process's, or,
+/// for an entry point a test drives with a HOME of its own, that HOME and
+/// nothing else, so the developer's environment is never read.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum StoreCaller<'a> {
+    Process,
+    Home(Option<&'a std::path::Path>),
+}
+
+impl Ambient for StoreCaller<'_> {
+    fn var(&self, key: &str) -> Option<String> {
+        match self {
+            StoreCaller::Process => Process.var(key),
+            StoreCaller::Home(_) => None,
+        }
+    }
+    fn home(&self) -> Option<std::path::PathBuf> {
+        match self {
+            StoreCaller::Process => Process.home(),
+            StoreCaller::Home(home) => home.map(std::path::Path::to_path_buf),
+        }
+    }
+    fn cwd(&self) -> Option<std::path::PathBuf> {
+        match self {
+            StoreCaller::Process => Process.cwd(),
+            StoreCaller::Home(_) => None,
+        }
+    }
+}
+
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct Stated {

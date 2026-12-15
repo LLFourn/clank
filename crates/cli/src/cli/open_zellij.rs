@@ -864,6 +864,12 @@ fn pane_for<'a>(pane: &'a ZellijPane, repo: &Path) -> Option<Option<&'a str>> {
     is_repo(path, repo).then_some(None)
 }
 
+/// Whether clank launched `pane` for `repo`: an agent's pane or its TUI's,
+/// by the command zellij reports the pane was started with.
+pub(crate) fn launched_for(pane: &ZellijPane, repo: &Path) -> bool {
+    pane_for(pane, repo).is_some()
+}
+
 /// Whether `path`, as a pane's command names it, is `repo`: compared by
 /// canonical path, so a repo of the same name elsewhere is not it.
 fn is_repo(path: &str, repo: &Path) -> bool {
@@ -3008,6 +3014,21 @@ pub(crate) fn rename_pane_checked(ep: &Endpoint, id: &str, name: &str) -> Result
     // error line onto the TUI, which the event-driven loop would leave
     // until the next watcher event (ruthless 9c38523).
     let out = zellij_sync(ep, &rename_pane_args(id, name))
+        .map_err(|e| format!("could not run zellij: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "zellij exited {}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
+}
+
+/// Close the pane `id` in `ep`, or say what zellij answered. Closing ends
+/// the pane's process tree.
+pub(crate) fn close_pane_checked(ep: &Endpoint, id: &str) -> Result<(), String> {
+    let out = zellij_sync(ep, &["action", "close-pane", "--pane-id", id])
         .map_err(|e| format!("could not run zellij: {e}"))?;
     if out.status.success() {
         return Ok(());

@@ -26,12 +26,31 @@ pub(crate) fn store_home(
     }
 }
 
-/// `None` = the tool's store can't be probed yet — never conflated
-/// with "session gone" (codex e5d0880).
+/// Where `tool`, launched in `repo` under `launch`, keeps the sessions
+/// [`session_jsonl_exists`] looks for: Claude's store as its launch pins
+/// it ([`crate::cli::setup::ClaudeProfile`]), every other tool's HOME
+/// ([`store_home`]). `None` when it cannot be told.
+pub(crate) fn store_root(
+    tool: &Tool,
+    launch: Option<&LaunchConfig>,
+    repo: &Path,
+    caller: &dyn crate::agent_env::Ambient,
+) -> Option<PathBuf> {
+    match tool {
+        Tool::Claude => crate::cli::setup::ClaudeProfile::of(repo, launch, caller)
+            .ok()
+            .map(|profile| profile.store()),
+        _ => store_home(launch, repo, caller.home().as_deref()),
+    }
+}
+
+/// Whether `session_id` is in the store [`store_root`] names. `None` = the
+/// tool's store can't be probed yet — never conflated with "session gone"
+/// (codex e5d0880).
 pub(crate) fn session_jsonl_exists(
     tool: &Tool,
     session_id: &str,
-    home: Option<&Path>,
+    store: Option<&Path>,
 ) -> Option<bool> {
     // opencode's store can't be probed until opencode-agent-tool M2:
     // UNKNOWN unconditionally — with or without a HOME, a valid
@@ -39,17 +58,17 @@ pub(crate) fn session_jsonl_exists(
     if matches!(tool, Tool::OpenCode) {
         return None;
     }
-    // No HOME keeps the pre-existing "not resumable" answer for the
+    // No store keeps the pre-existing "not resumable" answer for the
     // probeable tools.
-    let Some(home) = home else {
+    let Some(store) = store else {
         return Some(false);
     };
     match tool {
-        Tool::Claude => Some(claude_session_jsonl_exists(home, session_id)),
-        Tool::Codex => Some(codex_session_jsonl_exists(home, session_id)),
-        Tool::Grok => Some(grok_session_dir_exists(home, session_id)),
+        Tool::Claude => Some(claude_session_jsonl_exists(store, session_id)),
+        Tool::Codex => Some(codex_session_jsonl_exists(store, session_id)),
+        Tool::Grok => Some(grok_session_dir_exists(store, session_id)),
         Tool::OpenCode => None, // unreachable; kept exhaustive
-        Tool::Agy => Some(agy_conversation_exists(home, session_id)),
+        Tool::Agy => Some(agy_conversation_exists(store, session_id)),
     }
 }
 
@@ -73,8 +92,8 @@ fn grok_session_dir_exists(home: &Path, session_id: &str) -> bool {
     groups.flatten().any(|g| g.path().join(session_id).is_dir())
 }
 
-fn claude_session_jsonl_exists(home: &Path, session_id: &str) -> bool {
-    let projects = home.join(".claude").join("projects");
+fn claude_session_jsonl_exists(store: &Path, session_id: &str) -> bool {
+    let projects = store.join("projects");
     let Ok(entries) = std::fs::read_dir(&projects) else {
         return false;
     };
