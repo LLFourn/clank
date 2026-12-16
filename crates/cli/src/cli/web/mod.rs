@@ -770,12 +770,12 @@ fn run_tail(
         }
     };
     // The file may not exist yet: a session that has not spoken.
-    let (mut tail, lines) = loop {
+    let mut follower = loop {
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        match transcript::Tail::open(&path, TAIL_WINDOW) {
-            Ok(opened) => break opened,
+        match Follower::start(&feed, &agent, owner, &session, tool, &path) {
+            Ok(follower) => break follower,
             Err(_) => {
                 if woken.recv().is_err() {
                     return;
@@ -788,14 +788,6 @@ fn run_tail(
         }
     };
     let _watcher = watcher;
-    let mut generation = 1u32;
-    feed.turns_reset(
-        &agent,
-        owner,
-        &session,
-        generation,
-        window_turns(tool, &lines),
-    );
     loop {
         if woken.recv().is_err() {
             return;
@@ -804,29 +796,80 @@ fn run_tail(
         if stop.load(Ordering::Relaxed) || failed() {
             return;
         }
-        let Ok(polled) = tail.poll() else {
-            continue;
+        follower.refresh(&feed);
+    }
+}
+
+/// How one agent's window is kept from its transcript: a file that only
+/// grows is followed from where it was read, and one that
+/// [`transcript::rereads`] is read again, window and all, at every change.
+struct Follower {
+    agent: String,
+    owner: u64,
+    session: String,
+    tool: clank_core::vocab::Tool,
+    path: PathBuf,
+    tail: transcript::Tail,
+    generation: u32,
+}
+
+impl Follower {
+    /// Read the window and publish it as the first generation.
+    fn start(
+        feed: &Feed,
+        agent: &str,
+        owner: u64,
+        session: &str,
+        tool: clank_core::vocab::Tool,
+        path: &Path,
+    ) -> std::io::Result<Self> {
+        let (tail, lines) = transcript::Tail::open(path, TAIL_WINDOW)?;
+        feed.turns_reset(agent, owner, session, 1, window_turns(tool, &lines));
+        Ok(Self {
+            agent: agent.to_string(),
+            owner,
+            session: session.to_string(),
+            tool,
+            path: path.to_path_buf(),
+            tail,
+            generation: 1,
+        })
+    }
+
+    /// Publish what the transcript says now that it did not before.
+    fn refresh(&mut self, feed: &Feed) {
+        let (agent, owner, session) = (self.agent.as_str(), self.owner, self.session.as_str());
+        if transcript::rereads(self.tool) {
+            if let Ok((_, lines)) = transcript::Tail::open(&self.path, TAIL_WINDOW) {
+                let turns = window_turns(self.tool, &lines);
+                feed.turns_sync(agent, owner, session, self.generation, turns);
+            }
+            return;
+        }
+        let Ok(polled) = self.tail.poll() else {
+            return;
         };
         if polled.reset {
-            generation += 1;
-            feed.turns_reset(
-                &agent,
-                owner,
-                &session,
-                generation,
-                window_turns(tool, &polled.lines),
-            );
-            continue;
+            self.generation += 1;
+            let turns = window_turns(self.tool, &polled.lines);
+            feed.turns_reset(agent, owner, session, self.generation, turns);
+            return;
         }
         for line in &polled.lines {
-            for parsed in transcript::parse_at(tool, &line.text, line.offset) {
+            for parsed in transcript::parse_at(self.tool, &line.text, line.offset) {
                 match parsed {
                     transcript::Parsed::Turn(t) => {
-                        feed.turn(&agent, owner, &session, generation, t)
+                        feed.turn(agent, owner, session, self.generation, t)
                     }
-                    transcript::Parsed::ToolOutput { id, output, images } => {
-                        feed.tool_output(&agent, owner, &session, generation, &id, output, images)
-                    }
+                    transcript::Parsed::ToolOutput { id, output, images } => feed.tool_output(
+                        agent,
+                        owner,
+                        session,
+                        self.generation,
+                        &id,
+                        output,
+                        images,
+                    ),
                 }
             }
         }
@@ -840,6 +883,9 @@ fn window_turns(
     tool: clank_core::vocab::Tool,
     lines: &[transcript::TranscriptLine],
 ) -> Vec<transcript::Turn> {
+    if tool == clank_core::vocab::Tool::Agy {
+        return transcript::agy_window(lines);
+    }
     let mut turns: Vec<transcript::Turn> = Vec::new();
     for line in lines {
         for parsed in transcript::parse_at(tool, &line.text, line.offset) {

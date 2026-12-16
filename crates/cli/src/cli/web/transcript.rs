@@ -1,12 +1,13 @@
 //! What an agent said, read from the harness's own transcript.
 //!
 //! `zellij subscribe` hands us rendered cells — the output of each
-//! tool's TUI. Three harnesses also keep the conversation itself, as
+//! tool's TUI. Four harnesses also keep the conversation itself, as
 //! JSONL clank can read: Claude Code, one file per session, one line
 //! per completed content block; codex, one rollout per session, one
 //! `response_item` per completed item; Grok, one chat history per
-//! session. These files do not stream tokens, so a
-//! transcript is near-live: a paragraph lands when it is finished.
+//! session; agy, one transcript per conversation, one line per step.
+//! These files do not stream tokens, so a transcript is near-live: a
+//! paragraph lands when it is finished.
 //!
 //! All reduce to one shape, [`Turn`], through one adapter each. The
 //! adapters are pure over a line and tested on lines shaped from the
@@ -117,6 +118,8 @@ fn headline(name: &str) -> &'static [&'static str] {
         "WebSearch" => &["query"],
         // codex's own, and the shells an MCP server tends to expose.
         "shell" | "exec" | "local_shell" | "container.exec" => &["command", "cmd"],
+        // agy's, whose `toolSummary` is written for a reader.
+        "run_command" => &["toolSummary", "CommandLine"],
         // A tool nobody taught this: the fields that usually say what
         // a call is for, before falling back to whatever it has.
         _ => &[
@@ -354,7 +357,8 @@ fn image_block(b: &serde_json::Value) -> Option<Image> {
 
 /// One thing said. `id` is the harness's own identity for it — a
 /// Claude line's `uuid` (or the tool block's id, so its result can
-/// find it), a codex item's `id` (or the call id, likewise) — which
+/// find it), a codex item's `id` (or the call id, likewise), the part
+/// of an agy step its `step_index` names — which
 /// is what lets a replay be an upsert rather than a duplicate.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Turn {
@@ -378,9 +382,24 @@ pub(crate) enum Parsed {
     },
 }
 
+/// Whether this harness's transcript is read whole, as far as the window
+/// reaches, every time it changes, rather than followed as it grows.
+/// agy's may record a step again, appended or rewritten in place, and
+/// nothing in the file says which: only reading it again shows what it
+/// says now.
+pub(crate) fn rereads(tool: Tool) -> bool {
+    tool == Tool::Agy
+}
+
+/// What a window of agy's transcript shows: each step as its latest
+/// record in the window has it.
+pub(crate) fn agy_window(lines: &[TranscriptLine]) -> Vec<Turn> {
+    agy::Steps::read(lines).turns()
+}
+
 /// Whether clank can read this harness's transcript at all.
 pub(crate) fn has_adapter(tool: Tool) -> bool {
-    matches!(tool, Tool::Claude | Tool::Codex | Tool::Grok)
+    matches!(tool, Tool::Claude | Tool::Codex | Tool::Grok | Tool::Agy)
 }
 
 /// Every turn or output on one line, for `tool`. A harness without
@@ -392,13 +411,14 @@ pub(crate) fn parse(tool: Tool, line: &str) -> Vec<Parsed> {
 
 /// Grok does not assign IDs to chat messages. The byte offset of a
 /// complete JSONL record stays stable across the initial window and
-/// later polls, even when messages have identical text.
+/// later polls, even when messages have identical text. agy's lines
+/// are not read one at a time: see [`rereads`].
 pub(crate) fn parse_at(tool: Tool, line: &str, offset: u64) -> Vec<Parsed> {
     match tool {
         Tool::Claude => claude::parse(line),
         Tool::Codex => codex::parse(line),
         Tool::Grok => grok::parse(line, offset),
-        _ => Vec::new(),
+        Tool::Agy | Tool::OpenCode => Vec::new(),
     }
 }
 
@@ -992,6 +1012,191 @@ mod grok {
                 })]
             }
             _ => Vec::new(),
+        }
+    }
+}
+
+/// agy's `transcript_full.jsonl`: one record per step. agy assigns no
+/// message ids, so a step's `step_index` is its identity, and the latest
+/// record of a step is the step. What is shown of a step is derived from
+/// that record and its neighbours', never patched part by part.
+mod agy {
+    use super::*;
+
+    fn id(step: u64, part: &str) -> String {
+        format!("agy:{step}:{part}")
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        User,
+        System,
+        Planner,
+        Generic,
+        Other,
+    }
+
+    struct Step {
+        kind: Kind,
+        canceled: bool,
+        at: Option<i64>,
+        content: String,
+        thinking: String,
+        /// Each call's name and its `args` as JSON.
+        calls: Vec<(String, String)>,
+    }
+
+    impl Step {
+        fn parse(line: &str) -> Option<(u64, Self)> {
+            let e = serde_json::from_str::<serde_json::Value>(line).ok()?;
+            let n = e.get("step_index")?.as_u64()?;
+            let s = |k: &str| e.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let kind = match e.get("type").and_then(|v| v.as_str()) {
+                Some("USER_INPUT") => Kind::User,
+                Some("SYSTEM_MESSAGE") => Kind::System,
+                Some("PLANNER_RESPONSE") => Kind::Planner,
+                Some("GENERIC") => Kind::Generic,
+                _ => Kind::Other,
+            };
+            let calls = e
+                .get("tool_calls")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .map(|call| {
+                    let name = call.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+                    let input = call.get("args").map(|v| v.to_string()).unwrap_or_default();
+                    (name.to_string(), input)
+                })
+                .collect();
+            Some((
+                n,
+                Self {
+                    kind,
+                    canceled: s("status") == "CANCELED",
+                    at: epoch(e.get("created_at").and_then(|v| v.as_str())),
+                    content: s("content"),
+                    thinking: s("thinking"),
+                    calls,
+                },
+            ))
+        }
+    }
+
+    /// The latest record of each step.
+    #[derive(Default)]
+    pub(super) struct Steps {
+        kept: std::collections::BTreeMap<u64, Step>,
+    }
+
+    impl Steps {
+        pub(super) fn read(lines: &[TranscriptLine]) -> Self {
+            let mut steps = Self::default();
+            for (n, step) in lines.iter().filter_map(|l| Step::parse(&l.text)) {
+                steps.kept.insert(n, step);
+            }
+            steps
+        }
+
+        pub(super) fn turns(&self) -> Vec<Turn> {
+            self.kept.keys().flat_map(|&n| self.turns_of(n)).collect()
+        }
+
+        /// Whether step `n` is the output of the step before it: the
+        /// GENERIC after a step that made exactly one call (as after
+        /// every such step recorded). After several calls nothing
+        /// recorded says which output is whose.
+        fn answers(&self, n: u64) -> bool {
+            let previous = n.checked_sub(1).and_then(|p| self.kept.get(&p));
+            self.kept.get(&n).is_some_and(|s| s.kind == Kind::Generic)
+                && previous.is_some_and(|p| p.kind == Kind::Planner && p.calls.len() == 1)
+        }
+
+        fn turns_of(&self, n: u64) -> Vec<Turn> {
+            let Some(step) = self.kept.get(&n) else {
+                return Vec::new();
+            };
+            let turn = |part: &str, who: Who, body: Body| Turn {
+                id: id(n, part),
+                at: step.at,
+                who,
+                body,
+            };
+            let tool = |name: String, input: String, output: Option<String>| {
+                let Told { title, detail } = told(&name, &input);
+                Body::Tool {
+                    tasks: Vec::new(),
+                    question: None,
+                    name,
+                    input,
+                    title,
+                    detail,
+                    output,
+                    images: Vec::new(),
+                }
+            };
+            let mut out = Vec::new();
+            match step.kind {
+                Kind::User => out.push(turn(
+                    "user",
+                    Who::Person,
+                    Body::prose(crate::cli::recovery::agy_request(&step.content)),
+                )),
+                Kind::System => out.push(turn(
+                    "system",
+                    Who::Harness,
+                    Body::prose(step.content.clone()),
+                )),
+                Kind::Planner => {
+                    if !step.thinking.trim().is_empty() {
+                        out.push(turn(
+                            "thinking",
+                            Who::Agent,
+                            Body::Thinking {
+                                text: step.thinking.clone(),
+                            },
+                        ));
+                    }
+                    if !step.content.trim().is_empty() {
+                        out.push(turn("text", Who::Agent, Body::prose(step.content.clone())));
+                    }
+                    let output = n
+                        .checked_add(1)
+                        .filter(|&next| self.answers(next))
+                        .and_then(|next| self.kept.get(&next))
+                        .map(|next| next.content.clone());
+                    for (k, (name, input)) in step.calls.iter().enumerate() {
+                        out.push(turn(
+                            &format!("call:{k}"),
+                            Who::Agent,
+                            tool(name.clone(), input.clone(), output.clone()),
+                        ));
+                    }
+                }
+                Kind::Generic if !self.answers(n) => out.push(turn(
+                    "output",
+                    Who::Agent,
+                    Body::Tool {
+                        tasks: Vec::new(),
+                        question: None,
+                        name: "output".into(),
+                        input: String::new(),
+                        title: "Output not matched to a call".into(),
+                        detail: String::new(),
+                        output: Some(step.content.clone()),
+                        images: Vec::new(),
+                    },
+                )),
+                Kind::Generic | Kind::Other => {}
+            }
+            if step.canceled {
+                out.push(turn(
+                    "canceled",
+                    Who::Harness,
+                    Body::prose("[Step canceled]".into()),
+                ));
+            }
+            out
         }
     }
 }
@@ -1880,7 +2085,7 @@ mod tests {
             parse(Tool::Grok, CLAUDE.lines().next().unwrap()).is_empty(),
             "another harness's line is not a Grok turn"
         );
-        assert!(!has_adapter(Tool::OpenCode) && has_adapter(Tool::Grok));
+        assert!(!has_adapter(Tool::OpenCode) && has_adapter(Tool::Grok) && has_adapter(Tool::Agy));
     }
 
     /// The expected names are directories Claude Code 2.1.308 wrote on a
@@ -2051,6 +2256,188 @@ mod tests {
         );
     }
 
+    const AGY_ESC_MID_TURN: &str =
+        include_str!("../../../../core/tests/fixtures/agy/transcript_esc_mid_turn.jsonl");
+    const AGY_PARKED_STOP: &str =
+        include_str!("../../../../core/tests/fixtures/agy/transcript_esc_parked_stop.jsonl");
+    const AGY_BACKGROUND_WAKE: &str =
+        include_str!("../../../../core/tests/fixtures/agy/transcript_background_wake.jsonl");
+    const AGY_SESSION_START: &str = include_str!(
+        "../../../../core/tests/fixtures/agy/transcript_session_start_sandboxed_wait.jsonl"
+    );
+
+    /// The window the remote builds from these lines, read in order.
+    fn agy_window(lines: &str) -> Vec<Turn> {
+        let lines: Vec<_> = lines
+            .lines()
+            .map(|text| TranscriptLine {
+                offset: 0,
+                text: text.to_string(),
+            })
+            .collect();
+        super::agy_window(&lines)
+    }
+
+    fn agy_turn<'a>(window: &'a [Turn], id: &str) -> &'a Turn {
+        window
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap_or_else(|| panic!("no turn {id}: {window:#?}"))
+    }
+
+    fn output_of(t: &Turn) -> Option<&str> {
+        match &t.body {
+            Body::Tool { output, .. } => output.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Recorded on agy 1.5.29: the person's line out of its wrapper,
+    /// the reply, a call carrying the next step's output, and a step
+    /// Esc cancelled.
+    #[test]
+    fn agy_steps_become_the_persons_lines_replies_calls_and_their_output() {
+        let window = agy_window(AGY_ESC_MID_TURN);
+        let person = agy_turn(&window, "agy:0:user");
+        assert_eq!(person.who, Who::Person);
+        assert_eq!(person.at, Some(utc(2026, 12, 11, 11, 40, 46)));
+        assert!(
+            matches!(&person.body, Body::Text { text, .. } if text == "reply with just: ok"),
+            "the typed line, not agy's wrapper or metadata: {person:?}"
+        );
+        let reply = agy_turn(&window, "agy:1:text");
+        assert_eq!(reply.who, Who::Agent);
+        assert!(matches!(&reply.body, Body::Text { text, .. } if text == "ok"));
+
+        let call = agy_turn(&window, "agy:3:call:0");
+        let Body::Tool {
+            name,
+            title,
+            detail,
+            question: None,
+            ..
+        } = &call.body
+        else {
+            panic!("a call: {call:?}")
+        };
+        assert_eq!(name, "run_command");
+        assert_eq!(title, "Run sleep and echo command", "agy's toolSummary");
+        assert!(
+            detail.contains("CommandLine: sleep 3 && echo done"),
+            "{detail}"
+        );
+        assert!(
+            output_of(call).is_some_and(|o| o.contains("Command output:\ndone")),
+            "step 4 is step 3's output"
+        );
+        assert!(
+            output_of(agy_turn(&window, "agy:7:call:0"))
+                .is_some_and(|o| o.ends_with("Step was canceled"))
+        );
+        assert!(
+            !window.iter().any(|t| t.id.starts_with("agy:4:")),
+            "an output that is its call's is not shown twice"
+        );
+        let canceled: Vec<_> = window
+            .iter()
+            .filter(|t| t.id.ends_with(":canceled"))
+            .collect();
+        assert_eq!(canceled.len(), 1);
+        assert_eq!(
+            (canceled[0].id.as_str(), canceled[0].who),
+            ("agy:8:canceled", Who::Harness),
+            "an interruption is the harness's, as Claude's note is"
+        );
+    }
+
+    /// Recorded on agy 1.5.29 and 1.5.30: a Stop hook's continuation, a
+    /// background task's exit and a SessionStart injection are each a
+    /// SYSTEM_MESSAGE — the harness, never the person — and its markup
+    /// reaches the page escaped.
+    #[test]
+    fn agy_system_messages_are_the_harness_and_stay_escaped() {
+        for (fixture, step, says) in [
+            (
+                AGY_PARKED_STOP,
+                7,
+                "Stop hook blocked termination: clank wake",
+            ),
+            (AGY_BACKGROUND_WAKE, 22, "Command output:\nbuild finished"),
+            (AGY_SESSION_START, 1, "injected by a SessionStart hook"),
+        ] {
+            let window = agy_window(fixture);
+            let t = agy_turn(&window, &format!("agy:{step}:system"));
+            assert_eq!(t.who, Who::Harness);
+            let Body::Text { text, html } = &t.body else {
+                panic!("{t:?}")
+            };
+            assert!(text.contains(says), "{text}");
+            assert!(
+                !html.contains("<SYSTEM_MESSAGE>") && html.contains("&lt;SYSTEM_MESSAGE&gt;"),
+                "{html}"
+            );
+            assert!(
+                !window.iter().any(|t| t.who == Who::Person
+                    && matches!(&t.body, Body::Text { text, .. } if text.contains("SYSTEM_MESSAGE"))),
+                "no system message reads as the person"
+            );
+        }
+    }
+
+    /// Recorded on agy 1.5.30: the model's thinking is shown as the
+    /// other harnesses' is, beside the reply of the same step, and a
+    /// background command's call carries agy's note that it runs.
+    #[test]
+    fn agy_thinking_is_shown_beside_the_reply_of_the_same_step() {
+        let window = agy_window(AGY_BACKGROUND_WAKE);
+        assert!(matches!(
+            &agy_turn(&window, "agy:9:thinking").body,
+            Body::Thinking { text } if text.starts_with("Execution interrupted")
+        ));
+        assert!(matches!(
+            &agy_turn(&window, "agy:9:text").body,
+            Body::Text { text, .. } if text.starts_with("Yes")
+        ));
+        assert_eq!(agy_turn(&window, "agy:1:thinking").who, Who::Agent);
+        assert!(
+            output_of(agy_turn(&window, "agy:1:call:0"))
+                .is_some_and(|o| o.contains("running as a background task"))
+        );
+    }
+
+    /// Synthetic: no recorded step made more than one call. Each part of
+    /// one step is its own turn, and an output after several calls is
+    /// none of theirs, so it stands alone rather than on the wrong one.
+    #[test]
+    fn an_agy_step_with_several_calls_keeps_each_and_claims_no_output() {
+        let step = serde_json::json!({"step_index":5,"type":"PLANNER_RESPONSE","status":"DONE",
+            "created_at":"2026-12-13T05:14:48Z","content":"Two things.","thinking":"Both.",
+            "tool_calls":[
+                {"name":"run_command","args":{"CommandLine":"ls","toolSummary":"List"}},
+                {"name":"ask_question","args":{"question":"Which?"}}]});
+        let output = serde_json::json!({"step_index":6,"type":"GENERIC","status":"DONE",
+            "content":"a\nb"});
+        let window = agy_window(&format!("{step}\n{output}"));
+        let shown: Vec<_> = window
+            .iter()
+            .map(|t| (t.id.as_str(), output_of(t)))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("agy:5:thinking", None),
+                ("agy:5:text", None),
+                ("agy:5:call:0", None),
+                ("agy:5:call:1", None),
+                ("agy:6:output", Some("a\nb")),
+            ]
+        );
+        assert!(
+            matches!(&agy_turn(&window, "agy:5:call:1").body, Body::Tool { question: None, title, .. } if title == "Which?"),
+            "a question is an ordinary call, read-only"
+        );
+    }
+
     #[test]
     fn grok_chat_history_has_people_replies_tools_and_private_reasoning() {
         let user = r#"{"type":"user","content":[{"type":"text","text":"hello"}]}"#;
@@ -2199,7 +2586,9 @@ mod tests {
             ),
         );
         match &got[0] {
-            Parsed::ToolOutput { id, output, images } => {
+            Parsed::ToolOutput {
+                id, output, images, ..
+            } => {
                 assert_eq!((id.as_str(), output.as_str()), ("toolu_9", "a picture"));
                 assert_eq!(images.len(), 1);
                 assert!(png(&images[0]));
