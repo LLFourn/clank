@@ -70,19 +70,24 @@ pub(crate) async fn deliver(
             std::io::Result::Ok(tail.into_string())
         };
         let (write, tail, exited) = tokio::join!(write, read, child.exited_async());
-        write?;
-        let tail = tail?;
         exited?;
         // Descendants are ended even if their parent exited zero, while
         // its unreaped zombie still holds the group's id.
         child.kill();
         let status = child.wait()?;
+        // A handler that exits early breaks our pipe; its status and
+        // stderr say why, the broken pipe does not.
         if !status.success() {
-            anyhow::bail!(
-                "backend callback exited {status}: {}",
-                crate::cli::status_tui::text::safe_multiline(&tail).trim()
-            );
+            let tail = match &tail {
+                Ok(tail) => crate::cli::status_tui::text::safe_multiline(tail)
+                    .trim()
+                    .to_string(),
+                Err(error) => format!("(stderr unreadable: {error})"),
+            };
+            anyhow::bail!("backend callback exited {status}: {tail}");
         }
+        write.context("backend callback exited zero without taking its whole request")?;
+        tail?;
         Ok(())
     })
     .await;
@@ -180,5 +185,50 @@ async fn wait_for_group_exit(
             (tokio::time::Instant::now() + Duration::from_millis(10)).min(deadline),
         )
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn run(script: &str, stdin: &[u8]) -> anyhow::Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let argv = vec!["sh".to_string(), "-c".to_string(), script.to_string()];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        deliver(
+            Request {
+                argv: &argv,
+                cwd: dir.path(),
+                state_dir: &None,
+                stdin,
+            },
+            deadline - Duration::from_secs(1),
+            deadline,
+            &dir.path().join("owner"),
+        )
+        .await
+    }
+
+    /// The request is far over any pipe buffer, so a handler that never
+    /// reads it breaks the write before it ends.
+    #[tokio::test]
+    async fn a_nonzero_exit_is_reported_over_the_pipe_it_broke() {
+        let error = run("printf why >&2; exit 7", &vec![b'x'; 1 << 20])
+            .await
+            .unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains("exit status: 7"), "{error}");
+        assert!(error.contains("why"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_zero_exit_without_the_whole_request_is_not_accepted() {
+        let error = run("exit 0", &vec![b'x'; 1 << 20]).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("without taking its whole request"),
+            "{error:#}"
+        );
+        run("cat >/dev/null", &vec![b'x'; 1 << 20]).await.unwrap();
     }
 }
