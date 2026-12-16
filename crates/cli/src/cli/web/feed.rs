@@ -715,6 +715,58 @@ impl Feed {
         });
     }
 
+    /// The window as a transcript read again says it now is, under the
+    /// same session and generation: only the turns that differ are
+    /// sent, unless the page, applying them as it does, would not end
+    /// up holding exactly this window — a turn gone, or the rest moved —
+    /// and then the window is sent whole. Nothing changed sends nothing.
+    pub(crate) fn turns_sync(
+        &self,
+        agent: &str,
+        owner: u64,
+        session: &str,
+        generation: u32,
+        turns: Vec<Turn>,
+    ) {
+        self.publish(|s| {
+            let Some(window) = s.turns.get_mut(agent) else {
+                return Vec::new();
+            };
+            if window.owner != owner || window.session != session || window.generation != generation
+            {
+                return Vec::new();
+            }
+            let mut now = AgentTurns {
+                session: session.to_string(),
+                generation,
+                turns: Vec::new(),
+                owner,
+            };
+            for t in turns {
+                now.upsert(t);
+            }
+            let differ: Vec<&Turn> = now
+                .turns
+                .iter()
+                .filter(|t| !window.turns.iter().any(|w| w.id == t.id && w == *t))
+                .collect();
+            let mut page = window.clone();
+            for t in &differ {
+                page.upsert((*t).clone());
+            }
+            let frames = if page.turns == now.turns {
+                differ
+                    .into_iter()
+                    .map(|t| turn_frame(agent, session, generation, t))
+                    .collect()
+            } else {
+                vec![turns_frame(agent, &now)]
+            };
+            *window = now;
+            frames
+        });
+    }
+
     /// Drop the windows of agents no longer on the roster.
     pub(crate) fn forget_turns_except(&self, keep: &BTreeSet<String>) {
         self.publish(|s| {
@@ -1528,6 +1580,317 @@ mod tests {
         // An output for a call older than the window is nothing.
         feed.tool_output("claude", 1, "s1", 1, "toolu_ancient", "x".into(), vec![]);
         assert!(rx.try_recv().is_err());
+    }
+
+    /// One agy transcript followed as the remote follows it, as a live
+    /// page and as a page that connects afresh.
+    struct AgyPage {
+        dir: tempfile::TempDir,
+        feed: Feed,
+        follower: super::super::Follower,
+        live: PageModel,
+        frames: Frames,
+    }
+
+    impl AgyPage {
+        fn path(&self) -> std::path::PathBuf {
+            self.dir.path().join("transcript_full.jsonl")
+        }
+
+        fn open(records: &[String]) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("transcript_full.jsonl");
+            std::fs::write(&path, records.concat()).unwrap();
+            let feed = Feed::new();
+            feed.claim_turns("agy", 1, Some("s"));
+            let follower = super::super::Follower::start(
+                &feed,
+                "agy",
+                1,
+                "s",
+                clank_core::vocab::Tool::Agy,
+                &path,
+            )
+            .unwrap();
+            let (replay, frames) = test_connect(&feed);
+            let mut live = PageModel::default();
+            for f in replay {
+                live.apply(&f);
+            }
+            Self {
+                dir,
+                feed,
+                follower,
+                live,
+                frames,
+            }
+        }
+
+        /// What one change to the file sends the page: how many frames.
+        fn follow(&mut self) -> usize {
+            self.follower.refresh(&self.feed);
+            let mut sent = 0;
+            while let Ok(f) = self.frames.try_recv() {
+                self.live.apply(&f);
+                sent += 1;
+            }
+            sent
+        }
+
+        fn append(&mut self, record: &str) {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(self.path())
+                .unwrap()
+                .write_all(record.as_bytes())
+                .unwrap();
+            self.follow();
+        }
+
+        /// What the page shows, live and on a fresh connection, which
+        /// must agree.
+        fn shown(&self) -> Vec<(String, String)> {
+            let shown = |page: &PageModel| -> Vec<(String, String)> {
+                page.agents["agy"]
+                    .turns
+                    .iter()
+                    .map(|t| {
+                        let said = match &t.body {
+                            Body::Text { text, .. } => text.clone(),
+                            Body::Thinking { text } => text.clone(),
+                            Body::Tool { output, .. } => output.clone().unwrap_or_default(),
+                            other => format!("{other:?}"),
+                        };
+                        (t.id.clone(), said)
+                    })
+                    .collect()
+            };
+            let mut fresh = PageModel::default();
+            for f in test_snapshot(&self.feed) {
+                fresh.apply(&f);
+            }
+            assert_eq!(shown(&self.live), shown(&fresh), "live and reconnected");
+            shown(&self.live)
+        }
+    }
+
+    fn agy_step(i: u64, kind: &str, status: &str, rest: serde_json::Value) -> String {
+        let mut v = serde_json::json!({"step_index": i, "type": kind, "status": status,
+            "created_at": "2026-12-13T05:14:21Z"});
+        v.as_object_mut()
+            .unwrap()
+            .extend(rest.as_object().unwrap().clone());
+        format!("{v}\n")
+    }
+
+    fn agy_calls(commands: &[&str]) -> serde_json::Value {
+        serde_json::json!({"tool_calls": commands
+            .iter()
+            .map(|c| serde_json::json!({"name": "run_command", "args": {"CommandLine": c}}))
+            .collect::<Vec<_>>()})
+    }
+
+    fn shows(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(id, said)| (id.to_string(), said.to_string()))
+            .collect()
+    }
+
+    /// Synthetic: the recorded agy transcripts are final snapshots in
+    /// which no step appears twice. Whatever agy records again, the page
+    /// holds each step as its latest record has it — parts it no longer
+    /// has gone, its calls as many as it now makes — and the output step
+    /// after a call keeps its own record, so a call recorded again after
+    /// its output still shows it.
+    #[test]
+    fn an_agy_step_recorded_again_is_its_latest_record_live_and_reread() {
+        let mut planner = agy_calls(&["make"]);
+        planner["content"] = "Plan".into();
+        planner["thinking"] = "Hm".into();
+        let records = [
+            agy_step(
+                0,
+                "USER_INPUT",
+                "DONE",
+                serde_json::json!({"content": "<USER_REQUEST>\nbuild\n</USER_REQUEST>"}),
+            ),
+            agy_step(1, "PLANNER_RESPONSE", "RUNNING", planner),
+            agy_step(
+                2,
+                "GENERIC",
+                "RUNNING",
+                serde_json::json!({"content": "started"}),
+            ),
+            agy_step(
+                2,
+                "GENERIC",
+                "DONE",
+                serde_json::json!({"content": "finished"}),
+            ),
+            agy_step(1, "PLANNER_RESPONSE", "DONE", agy_calls(&["make"])),
+            agy_step(1, "PLANNER_RESPONSE", "DONE", agy_calls(&["make", "test"])),
+            agy_step(1, "PLANNER_RESPONSE", "DONE", agy_calls(&["make"])),
+            agy_step(
+                3,
+                "PLANNER_RESPONSE",
+                "RUNNING",
+                serde_json::json!({"content": "Bui"}),
+            ),
+            agy_step(
+                3,
+                "PLANNER_RESPONSE",
+                "DONE",
+                serde_json::json!({"content": "Built."}),
+            ),
+        ];
+        let after = [
+            shows(&[
+                ("agy:0:user", "build"),
+                ("agy:1:thinking", "Hm"),
+                ("agy:1:text", "Plan"),
+                ("agy:1:call:0", "started"),
+            ]),
+            shows(&[
+                ("agy:0:user", "build"),
+                ("agy:1:thinking", "Hm"),
+                ("agy:1:text", "Plan"),
+                ("agy:1:call:0", "finished"),
+            ]),
+            // The call recorded again after its output, without the
+            // thinking and prose it had.
+            shows(&[("agy:0:user", "build"), ("agy:1:call:0", "finished")]),
+            // Two calls: the output is no longer one call's.
+            shows(&[
+                ("agy:0:user", "build"),
+                ("agy:1:call:0", ""),
+                ("agy:1:call:1", ""),
+                ("agy:2:output", "finished"),
+            ]),
+            shows(&[("agy:0:user", "build"), ("agy:1:call:0", "finished")]),
+            shows(&[
+                ("agy:0:user", "build"),
+                ("agy:1:call:0", "finished"),
+                ("agy:3:text", "Bui"),
+            ]),
+            shows(&[
+                ("agy:0:user", "build"),
+                ("agy:1:call:0", "finished"),
+                ("agy:3:text", "Built."),
+            ]),
+        ];
+        let mut page = AgyPage::open(&records[..3]);
+        assert_eq!(page.shown(), after[0], "appended: 3 records");
+        for (n, want) in (4..=records.len()).zip(&after[1..]) {
+            page.append(&records[n - 1]);
+            assert_eq!(&page.shown(), want, "appended: {n} records");
+        }
+        assert_eq!(
+            page.follow(),
+            0,
+            "a change that changes nothing sends nothing"
+        );
+        // The same histories read afresh, as a reconnect, a restart or a
+        // replaced file reads them.
+        for (n, want) in (3..=records.len()).zip(&after) {
+            let page = AgyPage::open(&records[..n]);
+            assert_eq!(&page.shown(), want, "read afresh: {n} records");
+            let fresh = page.dir.path().join("fresh.jsonl");
+            let mut replaced = AgyPage::open(&records[..1]);
+            std::fs::write(&fresh, records[..n].concat()).unwrap();
+            std::fs::rename(&fresh, replaced.path()).unwrap();
+            replaced.follow();
+            assert_eq!(&replaced.shown(), want, "renamed over: {n} records");
+        }
+    }
+
+    /// Synthetic: a file rewritten in place keeps its inode, and a
+    /// rewrite to the same length or longer passes the end a tail had
+    /// read — a RUNNING partial reply rewritten as a longer DONE one
+    /// is still read as its latest record, and so is one rewritten to
+    /// exactly its own length.
+    #[test]
+    fn an_agy_transcript_rewritten_in_place_is_read_again() {
+        let user = agy_step(
+            0,
+            "USER_INPUT",
+            "DONE",
+            serde_json::json!({"content": "<USER_REQUEST>\nbuild\n</USER_REQUEST>"}),
+        );
+        let reply = |status: &str, text: &str| {
+            agy_step(
+                1,
+                "PLANNER_RESPONSE",
+                status,
+                serde_json::json!({"content": text}),
+            )
+        };
+        let mut page = AgyPage::open(&[user.clone(), reply("RUNNING", "Bui")]);
+        assert_eq!(
+            page.shown(),
+            shows(&[("agy:0:user", "build"), ("agy:1:text", "Bui")])
+        );
+        let longer = [user.clone(), reply("DONE", "Built everything.")].concat();
+        assert!(longer.len() > std::fs::metadata(page.path()).unwrap().len() as usize);
+        std::fs::write(page.path(), &longer).unwrap();
+        page.follow();
+        assert_eq!(
+            page.shown(),
+            shows(&[("agy:0:user", "build"), ("agy:1:text", "Built everything.")]),
+            "rewritten longer"
+        );
+        let same = [user.clone(), reply("DONE", "Built EVERYTHING.")].concat();
+        assert_eq!(same.len(), longer.len());
+        std::fs::write(page.path(), &same).unwrap();
+        page.follow();
+        assert_eq!(
+            page.shown(),
+            shows(&[("agy:0:user", "build"), ("agy:1:text", "Built EVERYTHING.")]),
+            "rewritten to the same length"
+        );
+        page.append(&agy_step(
+            2,
+            "USER_INPUT",
+            "DONE",
+            serde_json::json!({"content": "<USER_REQUEST>\nthanks\n</USER_REQUEST>"}),
+        ));
+        assert_eq!(
+            page.shown(),
+            shows(&[
+                ("agy:0:user", "build"),
+                ("agy:1:text", "Built EVERYTHING."),
+                ("agy:2:user", "thanks"),
+            ]),
+            "and an append after it is an append"
+        );
+        assert_eq!(
+            page.follow(),
+            0,
+            "a change that changes nothing sends nothing"
+        );
+    }
+
+    /// Synthetic, codex's case on 5597528: one step whose 70 KiB of
+    /// thinking outlasts any check of the file's end, its reply rewritten
+    /// in place at the same length. The page shows what the file says,
+    /// live and on a fresh connection.
+    #[test]
+    fn a_large_agy_step_rewritten_at_its_own_length_shows_its_new_reply() {
+        let step = |content: &str| {
+            agy_step(
+                0,
+                "PLANNER_RESPONSE",
+                "DONE",
+                serde_json::json!({"content": content, "thinking": "t".repeat(70 * 1024)}),
+            )
+        };
+        let mut page = AgyPage::open(&[step("Draft")]);
+        let text = |page: &AgyPage| page.shown()[1].clone();
+        assert_eq!(text(&page), ("agy:0:text".to_string(), "Draft".to_string()));
+        std::fs::write(page.path(), step("Final")).unwrap();
+        assert_eq!(page.follow(), 1, "the one turn that changed");
+        assert_eq!(text(&page), ("agy:0:text".to_string(), "Final".to_string()));
     }
 
     #[test]
