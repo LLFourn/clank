@@ -18,6 +18,7 @@ const STUB = `
     close() {}
   };
   window.__send = (event, data) => window.__sock.onmessage({ data: 'event: ' + event + '\\ndata: ' + JSON.stringify(data) });
+  window.__refuse = (why, status = 409) => new Response(JSON.stringify({ why }), { status, headers: { 'content-type': 'application/json' } });
   window.fetch = async (url, opts) => {
     window.__frames.push([url, opts && opts.body]);
     return { ok: true, status: 200, text: async () => 'ok' };

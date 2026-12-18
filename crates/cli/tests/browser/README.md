@@ -15,6 +15,7 @@ node bridge.js
 node colors.js
 node questions.js
 node messages.js
+node send.js
 ```
 
 `check.js` covers the header, the picker and the draft; `bridge.js` covers multi-megabyte frames, full retained transcript display,
@@ -36,6 +37,13 @@ opaque native IDs, replay/focus/draft preservation, rejection and unknown sends,
 cancellation before HTTP replies, duplicate submission suppression, session
 changes and private draft storage. Native socket delivery/arbitration has separate
 Rust fixtures; this browser test does not claim a live authenticated round trip.
+
+`send.js` checks how a failed send is classified and shown: only clank's
+JSON `why` is "Not sent" and gives the draft back; a proxy's HTML 502,
+malformed or unrecognised JSON, or an unreadable body is "Delivery unknown"
+and re-queues nothing; transcript proof outranks a late error; and at 390px
+the clamped status and failure reason never overlap the input or the
+transcript text.
 
 `messages.js` checks the real page's event timeline against synthetic custody
 rows: the mail badge, an external reply's sent marker and destination, escaped
