@@ -135,7 +135,7 @@ const SITES: &[Site] = &[
     site("cli/src/cli/close.rs", "Live::settle", "sleep", 0, BoundedRetry, "PANE_LOOKS pauses for closed panes to leave the listing, then it reports them open"),
     site("cli/src/cli/codex_chat.rs", "connect", "set_read_timeout", 0, OneShot, "bounds each read of one Codex control exchange"),
     site("cli/src/cli/codex_chat.rs", "connect", "set_write_timeout", 1, OneShot, "bounds each write of one Codex control exchange"),
-    site("cli/src/cli/codex_chat.rs", "send", "sleep", 0, BoundedRetry, "looks for Codex to release its interrupted turn for 3s, then fails"),
+    site("cli/src/cli/codex_chat.rs", "mutate", "sleep", 0, BoundedRetry, "looks for Codex to release its interrupted turn for 3s, then fails"),
     site("cli/src/cli/codex_interrupt.rs", "start_if_failed", "timeout", 0, OneShot, "bounds connecting to Codex for one recovery start"),
     site("cli/src/cli/codex_interrupt.rs", "start_after", "timeout", 0, OneShot, "bounds the preflight read of one recovery start"),
     site("cli/src/cli/codex_interrupt.rs", "start_after", "timeout", 1, OneShot, "bounds Codex's answer to one turn/start"),
