@@ -17,6 +17,7 @@ node questions.js
 node messages.js
 node send.js
 node actions.js
+node upgrade.js
 ```
 
 `check.js` covers the header, the picker and the draft; `bridge.js` covers multi-megabyte frames, full retained transcript display,
@@ -53,6 +54,13 @@ answer and a successful answer whose body was lost: only the refusal reads as
 one, clank's unknown shows clank's why, each unknown names what to check
 before retrying, the
 form keeps its input and exactly one request goes.
+
+`upgrade.js` checks what the page says when a newer clank is installed
+under its TUI: kept up for the remote, Chat and Stop stay usable and the
+notice names what else waits for a restart and what a restart costs;
+refusing everything, Send and Stop are withdrawn and a keyboard submit
+sends nothing; a status frame that does not say is warned about rather
+than trusted; and the notice stays off the composer at 390px.
 
 `messages.js` checks the real page's event timeline against synthetic custody
 rows: the mail badge, an external reply's sent marker and destination, escaped

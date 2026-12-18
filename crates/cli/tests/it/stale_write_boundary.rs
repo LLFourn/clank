@@ -483,13 +483,9 @@ fn the_scan_sees_a_write_and_what_excuses_it() {
 /// `process_boundary` (every spawn through `proc_run`) and `git_boundary`
 /// (every git mutation through `git_plumbing`).
 const ACTION_SEAMS: &[(&str, &str)] = &[
-    ("cli/web/mod.rs", "say_with"),
-    ("cli/pane_input.rs", "stop_pane"),
     ("cli/pane_input.rs", "nudge"),
     ("cli/pane_input.rs", "submit_async"),
     ("cli/pane_input.rs", "wake_for_events_async"),
-    ("cli/pane_input.rs", "say_to_pane_for_tool"),
-    ("cli/codex_chat.rs", "send_on"),
     ("cli/codex_interrupt.rs", "try_wake"),
     ("cli/codex_interrupt.rs", "start_if_failed"),
     ("cli/event_interrupt.rs", "dispatch"),
@@ -501,26 +497,58 @@ const ACTION_SEAMS: &[(&str, &str)] = &[
     ("git_plumbing.rs", "on_the_terminal"),
 ];
 
-#[test]
-fn every_action_seam_asks_the_authority() {
+/// The seams that carry a person's input from a hosted remote to an
+/// agent's pane. A TUI kept up on a replaced build for its remote still
+/// carries that input, so these ask the authority for the remote's input
+/// (`upgrade::remote_input()`) or take the `RemoteInput` their caller was
+/// granted, never an ordinary write permit, which would refuse the person
+/// the process was kept up for.
+const REMOTE_INPUT_SEAMS: &[(&str, &str)] = &[
+    ("cli/web/mod.rs", "say_with"),
+    ("cli/web/mod.rs", "stop_with"),
+    ("cli/pane_input.rs", "stop_pane"),
+    ("cli/pane_input.rs", "say_to_pane_for_tool"),
+    ("cli/codex_chat.rs", "send_on"),
+];
+
+/// The names in `seams` whose bodies (signature included) have no line
+/// for which `asks` holds.
+fn seams_not_asking(seams: &[(&str, &str)], asks: impl Fn(&str) -> bool) -> Vec<String> {
     let root = crates_dir().join("cli/src");
     let mut missing = Vec::new();
-    for (path, name) in ACTION_SEAMS {
+    for (path, name) in seams {
         let src = std::fs::read_to_string(root.join(path)).unwrap();
         let mut fns = Fns::default();
         fns.visit_file(&syn::parse_file(&src).unwrap());
         let lines: Vec<&str> = src.lines().collect();
-        let asks =
-            fns.found
-                .iter()
-                .filter(|(found, _, _)| found == name)
-                .any(|(_, first, last)| {
-                    (*first..=*last).any(|n| code(lines[n - 1]).contains("upgrade::writing()"))
-                });
-        if !asks {
+        let found = fns
+            .found
+            .iter()
+            .filter(|(found, _, _)| found == name)
+            .any(|(_, first, last)| (*first..=*last).any(|n| asks(code(lines[n - 1]))));
+        if !found {
             missing.push(format!("{path}: fn {name}"));
         }
     }
+    missing
+}
+
+#[test]
+fn every_remote_input_seam_asks_for_the_remotes_input() {
+    let missing = seams_not_asking(REMOTE_INPUT_SEAMS, |line| {
+        line.contains("upgrade::remote_input()") || line.contains("upgrade::RemoteInput")
+    });
+    assert!(
+        missing.is_empty(),
+        "these carry a person's input from the remote and no longer ask for it \
+         (or were renamed without this list):\n  {}",
+        missing.join("\n  ")
+    );
+}
+
+#[test]
+fn every_action_seam_asks_the_authority() {
+    let missing = seams_not_asking(ACTION_SEAMS, |line| line.contains("upgrade::writing()"));
     assert!(
         missing.is_empty(),
         "these act on something outside the process and no longer ask the upgrade \

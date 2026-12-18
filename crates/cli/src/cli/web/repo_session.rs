@@ -634,10 +634,8 @@ mod tests {
         assert!(repo.path().join(".clank/drafts/later.md").exists());
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn stash_restore_requires_the_opened_revision_and_restores_locally() {
-        let repo = git_repo();
-        let path = repo.path();
+    /// A stashed plan `foo` in `path`, with its record's path and record.
+    fn stash_foo(path: &Path) -> (std::path::PathBuf, crate::cli::stash::StashRecord) {
         let git = |args: &[&str]| -> String {
             let output = std::process::Command::new("git")
                 .arg("-C")
@@ -684,6 +682,48 @@ mod tests {
             waiting_for: None,
         };
         std::fs::write(&record_path, serde_json::to_string(&record).unwrap()).unwrap();
+        (record_path, record)
+    }
+
+    /// A TUI kept up on a replaced build for its remote restores no
+    /// stash for that remote: a person's input is all it carries.
+    #[test]
+    fn a_host_kept_up_for_its_remote_restores_no_stash() {
+        use crate::upgrade::tests::{AsProcess, Installed};
+        use crate::upgrade::{Hosting, Mover};
+        let repo = git_repo();
+        let path = repo.path();
+        stash_foo(path);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let open = super::super::StashAsk::Open { stem: "foo".into() };
+        let opened = super::super::perform_stash_action(path, open, runtime.handle())
+            .unwrap()
+            .unwrap();
+        let installed = Installed::current();
+        let authority = installed.authority();
+        let _as = AsProcess::of(&authority);
+        installed.replace(1);
+        Mover::new(authority.clone()).pass(Hosting::Remote, |_| panic!("it was replaced"));
+        assert!(authority.remote_input().is_ok());
+
+        let restore = super::super::StashAsk::Restore {
+            stem: "foo".into(),
+            revision: opened["revision"].as_str().unwrap().into(),
+        };
+        let why = super::super::perform_stash_action(path, restore, runtime.handle()).unwrap_err();
+        assert!(
+            format!("{why:#}").contains(crate::upgrade::STALE_BADGE),
+            "{why:#}"
+        );
+        assert!(!path.join(".clank/plans/foo.md").exists());
+        assert!(path.join(".clank/stash/foo.json").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stash_restore_requires_the_opened_revision_and_restores_locally() {
+        let repo = git_repo();
+        let path = repo.path();
+        let (record_path, record) = stash_foo(path);
         let backend = backend(path, None);
         let stash = |ask| BrowserRequest::Stash { ask };
         let opened = ask(

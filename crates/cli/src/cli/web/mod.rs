@@ -104,6 +104,10 @@ fn pane_tool(
     crate::agent_store::resolve_tool(repo, &label)
 }
 
+fn refused(stale: crate::upgrade::Stale) -> PaneWrite {
+    PaneWrite::NotStarted(stale.to_string())
+}
+
 /// Say `text` to `pane` as the pane's own tool, resolved from the agent
 /// table as `stop` resolves it: through Codex's app-server when its bound
 /// thread takes it, else typed by `terminal`, which refuses any pane the
@@ -113,17 +117,19 @@ fn say_with(
     table: &[PaneMeta],
     pane: &str,
     text: &str,
-    native: impl FnOnce(&str, &crate::cli::pane_input::Admitted) -> Result<bool, PaneWrite>,
+    native: impl FnOnce(
+        &str,
+        &crate::cli::pane_input::Admitted,
+        &crate::upgrade::RemoteInput,
+    ) -> Result<bool, PaneWrite>,
     terminal: impl FnOnce(
         clank_core::vocab::Tool,
         &crate::cli::pane_input::Admitted,
+        &crate::upgrade::RemoteInput,
     ) -> Result<(), PaneWrite>,
 ) -> Result<(), PaneWrite> {
     use clank_core::vocab::Tool;
-    // Before either route: a host on a replaced build says nothing to an
-    // agent, natively or typed.
-    let _permit =
-        crate::upgrade::writing().map_err(|stale| PaneWrite::NotStarted(stale.to_string()))?;
+    let input = crate::upgrade::remote_input().map_err(refused)?;
     let tool = pane_tool(repo, table, pane).map_err(not_started)?;
     let admitted = crate::cli::pane_input::Admitted::new(text);
     if tool == Tool::Codex {
@@ -135,12 +141,28 @@ fn say_with(
             .and_then(|label| crate::agent_store::binding(repo, &label).ok())
             .flatten()
             && bound.tool == Tool::Codex
-            && native(bound.id.as_str(), &admitted)?
+            && native(bound.id.as_str(), &admitted, &input)?
         {
             return Ok(());
         }
     }
-    terminal(tool, &admitted)
+    terminal(tool, &admitted, &input)
+}
+
+/// Stop `pane` as its own tool, resolved from the agent table, through
+/// `terminal`.
+fn stop_with(
+    repo: &Path,
+    table: &[PaneMeta],
+    pane: &str,
+    terminal: impl FnOnce(
+        clank_core::vocab::Tool,
+        &crate::upgrade::RemoteInput,
+    ) -> Result<(), PaneWrite>,
+) -> Result<(), PaneWrite> {
+    let input = crate::upgrade::remote_input().map_err(refused)?;
+    let tool = pane_tool(repo, table, pane).map_err(not_started)?;
+    terminal(tool, &input)
 }
 
 fn not_started(error: anyhow::Error) -> PaneWrite {
@@ -217,12 +239,13 @@ impl Panes for Zellij {
             pane,
             text,
             codex_chat::send,
-            |tool, text| {
+            |tool, text, input| {
                 crate::cli::pane_input::say_to_pane_for_tool(
                     self.session.endpoint(),
                     pane,
                     tool,
                     text,
+                    input,
                 )
             },
         )
@@ -235,8 +258,9 @@ impl Panes for Zellij {
             ))
         })?;
         let table = self.scoped_table(&panes);
-        let tool = pane_tool(&self.repo, &table, pane).map_err(not_started)?;
-        crate::cli::pane_input::stop_pane(self.session.endpoint(), pane, tool)
+        stop_with(&self.repo, &table, pane, |tool, input| {
+            crate::cli::pane_input::stop_pane(self.session.endpoint(), pane, tool, input)
+        })
     }
 }
 
@@ -247,7 +271,8 @@ pub(crate) struct ChatStatus {
 }
 
 /// The status frame: the TUI's own derivation of what the page
-/// shows, and the snapshot beneath it. The seed has no tails yet;
+/// shows, the snapshot beneath it, and what this process's build still
+/// lets the remote do. The seed has no tails yet;
 /// `observe` replaces it with the actual Chat availability.
 pub(crate) fn status_payload(
     _repo: &Path,
@@ -261,7 +286,19 @@ pub(crate) fn status_payload(
     serde_json::json!({
         "facts": facts,
         "snapshot": snap.to_json(),
+        "upgrade": upgrade_payload(crate::upgrade::process().remote_reach()),
     })
+}
+
+/// What the page is told of a newer clank installed under this TUI: what
+/// its remote can still have done, in the TUI bar's own words.
+fn upgrade_payload(reach: crate::upgrade::RemoteReach) -> serde_json::Value {
+    use crate::upgrade::{RemoteReach, STALE_BADGE};
+    match reach {
+        RemoteReach::Everything => serde_json::json!({"reach": "everything"}),
+        RemoteReach::InputOnly => serde_json::json!({"reach": "input_only", "badge": STALE_BADGE}),
+        RemoteReach::Nothing => serde_json::json!({"reach": "nothing", "badge": STALE_BADGE}),
+    }
 }
 
 /// How an instance is to run: the tunnel it comes up behind, if any;
@@ -1547,12 +1584,9 @@ mod tests {
         assert_eq!(armed(), Some(clank_core::vocab::AutoMode::On));
     }
 
-    /// The bridge's `say` types as the pane's OWN tool, resolved from the
-    /// agent table (it once typed every non-Codex pane as Claude), and hands
-    /// the terminal and Codex's native path the ADMITTED text: a leading `!`
-    /// encoded, a CR made an LF.
-    #[test]
-    fn say_uses_the_panes_own_tool_and_admitted_text() {
+    /// A repo whose roster holds a Claude, a Grok and a Codex bound to
+    /// `thread-0001`, and the panes the TUI would list for them.
+    fn say_fixture() -> (tempfile::TempDir, [PaneMeta; 3]) {
         use clank_core::vocab::Tool;
         let repo = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(repo.path().join(".clank")).unwrap();
@@ -1575,7 +1609,20 @@ mod tests {
             rows: 24,
             exited: false,
         };
-        let table = [meta("1", "claude"), meta("2", "grok"), meta("3", "codex")];
+        (
+            repo,
+            [meta("1", "claude"), meta("2", "grok"), meta("3", "codex")],
+        )
+    }
+
+    /// The bridge's `say` types as the pane's OWN tool, resolved from the
+    /// agent table (it once typed every non-Codex pane as Claude), and hands
+    /// the terminal and Codex's native path the ADMITTED text: a leading `!`
+    /// encoded, a CR made an LF.
+    #[test]
+    fn say_uses_the_panes_own_tool_and_admitted_text() {
+        use clank_core::vocab::Tool;
+        let (repo, table) = say_fixture();
         for (pane, tool) in [("1", Tool::Claude), ("2", Tool::Grok)] {
             let mut typed = None;
             say_with(
@@ -1583,8 +1630,8 @@ mod tests {
                 &table,
                 pane,
                 "!git push\rnow",
-                |_, _| panic!("only Codex has a native path"),
-                |tool, text| {
+                |_, _, _| panic!("only Codex has a native path"),
+                |tool, text, _| {
                     typed = Some((tool, text.as_str().to_string()));
                     Ok(())
                 },
@@ -1598,11 +1645,11 @@ mod tests {
             &table,
             "3",
             "!x",
-            |thread, text| {
+            |thread, text, _| {
                 native = Some((thread.to_string(), text.as_str().to_string()));
                 Ok(true)
             },
-            |_, _| panic!("the app-server took it"),
+            |_, _, _| panic!("the app-server took it"),
         )
         .unwrap();
         assert_eq!(native, Some(("thread-0001".into(), "\u{b7}!x".into())));
@@ -1612,60 +1659,229 @@ mod tests {
                 &table,
                 "9",
                 "x",
-                |_, _| Ok(false),
-                |_, _| Ok(())
+                |_, _, _| Ok(false),
+                |_, _, _| Ok(())
             )
             .is_err(),
             "a pane that is not an agent here"
         );
+    }
 
-        // A host kept running on a replaced build says nothing to any
-        // agent: neither the native route nor the typed one is reached,
-        // and the remote is told why in the bar's own words.
+    /// Each route the remote's say and stop take, counted: Codex's
+    /// app-server, typing into a pane, and a stop.
+    fn routes_reached(repo: &Path, table: &[PaneMeta]) -> (Vec<Result<(), PaneWrite>>, [u32; 3]) {
+        let reached = std::cell::Cell::new([0; 3]);
+        let reach = |route: usize| {
+            let mut counts = reached.get();
+            counts[route] += 1;
+            reached.set(counts);
+        };
+        let mut results = Vec::new();
+        for pane in ["3", "1"] {
+            results.push(say_with(
+                repo,
+                table,
+                pane,
+                "carry on",
+                |_, _, _| {
+                    reach(0);
+                    Ok(true)
+                },
+                |_, _, _| {
+                    reach(1);
+                    Ok(())
+                },
+            ));
+        }
+        results.push(stop_with(repo, table, "1", |_, _| {
+            reach(2);
+            Ok(())
+        }));
+        (results, reached.get())
+    }
+
+    /// A TUI kept up on a replaced build for the remote it hosts carries
+    /// the person's words and stops to the agents, natively and typed, and
+    /// is still current to nothing else: the queue, the roster, a block
+    /// answer, a stash restore and any other write are refused while the
+    /// person's input is in flight.
+    #[test]
+    fn a_host_kept_up_for_its_remote_carries_its_input_and_nothing_else() {
         use crate::upgrade::tests::{AsProcess, Installed};
+        use crate::upgrade::{Hosting, Mover, Pass};
+        let (repo, table) = say_fixture();
+        crate::cli::block::asked(repo.path(), "claude", "why", "Which option?");
         let installed = Installed::current();
         let authority = installed.authority();
         let _as = AsProcess::of(&authority);
         installed.replace(1);
-        let (mut natively, mut by_typing) = (0, 0);
-        for pane in ["3", "1"] {
-            let refused = say_with(
-                repo.path(),
-                &table,
-                pane,
-                "carry on",
-                |_, _| {
-                    natively += 1;
-                    Ok(true)
-                },
-                |_, _| {
-                    by_typing += 1;
-                    Ok(())
-                },
-            )
-            .unwrap_err();
+        assert_eq!(
+            Mover::new(authority.clone()).pass(Hosting::Remote, |_| panic!("it was replaced")),
+            Pass::Held
+        );
+
+        let (results, reached) = routes_reached(repo.path(), &table);
+        for result in results {
+            result.unwrap();
+        }
+        assert_eq!(reached, [1, 1, 1]);
+
+        let mut wrote = None;
+        say_with(
+            repo.path(),
+            &table,
+            "1",
+            "carry on",
+            |_, _, _| panic!("Claude has no native path"),
+            |_, _, _| {
+                wrote = Some(crate::upgrade::writing().map(drop));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(
+            matches!(wrote, Some(Err(_))),
+            "holding a person's input let a write through"
+        );
+        let queued = perform_queue_action(
+            repo.path(),
+            QueueAsk::Add {
+                name: "later".into(),
+                priority: 500,
+                body: "a plan\n".into(),
+            },
+        )
+        .unwrap_err();
+        let rostered = perform_agent_action(
+            repo.path(),
+            None,
+            AgentAsk::AutoMode {
+                label: "codex".into(),
+                mode: clank_core::vocab::AutoMode::On,
+            },
+        )
+        .unwrap_err();
+        let answered =
+            crate::cli::block::answer_block(repo.path(), "why", "yes", None).unwrap_err();
+        for why in [queued, rostered, answered] {
             assert!(
-                matches!(&refused, PaneWrite::NotStarted(why) if why.contains(crate::upgrade::STALE_BADGE)),
-                "{refused:?}"
+                format!("{why:#}").contains(crate::upgrade::STALE_BADGE),
+                "{why:#}"
             );
         }
-        assert_eq!((natively, by_typing), (0, 0));
-        let endpoint = crate::cli::zellij_endpoint::Endpoint::fixture_here("/nowhere");
-        let admitted = crate::cli::pane_input::Admitted::new("carry on");
-        for refused in [
-            crate::cli::pane_input::stop_pane(&endpoint, "terminal_1", Tool::Claude).unwrap_err(),
-            crate::cli::pane_input::say_to_pane_for_tool(
-                &endpoint,
-                "terminal_1",
-                Tool::Claude,
-                &admitted,
+        assert!(!repo.path().join(".clank/queue").exists());
+        assert_eq!(
+            crate::agent_store::load_agent_config(
+                repo.path(),
+                &clank_core::ids::AgentLabel::parse("codex").unwrap()
             )
-            .unwrap_err(),
-            crate::cli::codex_chat::send("thread-0001", &admitted).unwrap_err(),
+            .unwrap()
+            .and_then(|cfg| cfg.auto_mode),
+            None
+        );
+        assert_eq!(
+            crate::cli::block::scan_blocks(repo.path()).remove(0).answer,
+            None
+        );
+    }
+
+    /// A stale process that no remote keeps up is refused a person's
+    /// input like any other write: neither route nor the stop is reached,
+    /// and the remote is told why in the bar's own words.
+    #[test]
+    fn a_stale_process_no_remote_keeps_up_carries_no_input() {
+        use crate::upgrade::tests::{AsProcess, Installed};
+        use crate::upgrade::{Hosting, Mover};
+        let (repo, table) = say_fixture();
+        for hosting in [None, Some(Hosting::Nothing), Some(Hosting::Typing)] {
+            let installed = Installed::current();
+            let authority = installed.authority();
+            let _as = AsProcess::of(&authority);
+            installed.replace(1);
+            if let Some(hosting) = hosting {
+                Mover::new(authority.clone()).pass(hosting, |_| std::io::Error::other("no exec"));
+            }
+            let (results, reached) = routes_reached(repo.path(), &table);
+            assert_eq!(reached, [0, 0, 0], "{hosting:?}");
+            for refused in results {
+                assert!(
+                    matches!(&refused, Err(PaneWrite::NotStarted(why)) if why.contains(crate::upgrade::STALE_BADGE)),
+                    "{hosting:?}: {refused:?}"
+                );
+            }
+        }
+    }
+
+    /// The status frame tells the page what the remote can still have
+    /// done, as the authority grants it: everything on the installed
+    /// build, only a person's input while a remote keeps a replaced build
+    /// up, nothing otherwise.
+    #[test]
+    fn the_status_frame_says_what_a_replaced_build_still_takes() {
+        use crate::upgrade::tests::{AsProcess, Installed};
+        use crate::upgrade::{Hosting, Mover, STALE_BADGE};
+        let snap = crate::cli::status_tui::fixtures::snap(None, vec![]);
+        let installed = Installed::current();
+        let authority = installed.authority();
+        let _as = AsProcess::of(&authority);
+        let mut mover = Mover::new(authority.clone());
+        let upgrade =
+            || status_payload(Path::new("/r"), &snap, &Default::default())["upgrade"].clone();
+
+        mover.pass(Hosting::Remote, |_| panic!("it was replaced"));
+        assert_eq!(upgrade(), serde_json::json!({"reach": "everything"}));
+        installed.replace(1);
+        mover.pass(Hosting::Remote, |_| panic!("it was replaced"));
+        assert_eq!(
+            upgrade(),
+            serde_json::json!({"reach": "input_only", "badge": STALE_BADGE})
+        );
+        mover.pass(Hosting::Typing, |_| panic!("it was replaced"));
+        assert_eq!(
+            upgrade(),
+            serde_json::json!({"reach": "nothing", "badge": STALE_BADGE})
+        );
+    }
+
+    /// The pane writers below the remote's say and stop take the remote
+    /// input their caller holds; one that asked for an ordinary write
+    /// permit of its own would refuse, on a replaced build, the person the
+    /// process was kept up for.
+    #[test]
+    fn the_remote_input_path_asks_for_no_write_permit_of_its_own() {
+        let body = |source: &str, signature: &str| -> String {
+            let at = source.find(signature).expect(signature);
+            let open = at + source[at..].find('{').unwrap();
+            let mut depth = 0;
+            for (i, c) in source[open..].char_indices() {
+                match c {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return source[open..open + i].to_string();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            panic!("{signature} never closes")
+        };
+        let web = include_str!("mod.rs");
+        let pane_input = include_str!("../pane_input.rs");
+        let codex = include_str!("../codex_chat.rs");
+        for (source, signature) in [
+            (web, "fn say_with("),
+            (web, "fn stop_with("),
+            (pane_input, "pub(crate) fn say_to_pane_for_tool("),
+            (pane_input, "pub(crate) fn stop_pane("),
+            (codex, "pub(crate) fn send("),
+            (codex, "fn send_on<C>("),
         ] {
+            let flat: String = body(source, signature).split_whitespace().collect();
             assert!(
-                matches!(&refused, PaneWrite::NotStarted(why) if why.contains(crate::upgrade::STALE_BADGE)),
-                "{refused:?}"
+                !flat.contains("upgrade::writing()") && !flat.contains(".permit()"),
+                "{signature}"
             );
         }
     }
@@ -1810,8 +2026,8 @@ mod tests {
                 &table,
                 "terminal_7",
                 "x",
-                |_, _| panic!("not an input target"),
-                |_, _| panic!("not an input target"),
+                |_, _, _| panic!("not an input target"),
+                |_, _, _| panic!("not an input target"),
             )
             .is_err(),
             "say"

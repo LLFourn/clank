@@ -1251,6 +1251,7 @@ const clickUnavailableChat = async (page) => {
     // while testing nothing (codex on f100b52).
     const long = 'a-plan-whose-name-runs-on-far-past-the-width-of-any-phone-ever-made';
     await page.evaluate(([obj, since]) => window.__send('status', {
+      upgrade: { reach: 'everything' },
       facts: {
         lamp: 'lamp', plan: 'foo', hue: '#5f5fff', correction: null,
         agents: [{ label: 'claude', role: 'master', owes: { verb: 'working', object: obj, since }, last: null, transcript: false }],
@@ -1284,6 +1285,7 @@ const clickUnavailableChat = async (page) => {
     // to the width, not a permanent state.
     await page.setViewportSize({ width: 1400, height: 780 });
     await page.evaluate((since) => window.__send('status', {
+      upgrade: { reach: 'everything' },
       facts: {
         lamp: 'lamp', plan: 'foo', hue: '#5f5fff', correction: null,
         agents: [{ label: 'claude', role: 'master', owes: { verb: 'working', object: 'foo', since }, last: null, transcript: false }],
@@ -1334,6 +1336,7 @@ const clickUnavailableChat = async (page) => {
     // the old stamp/tie assertions stale. Stop now follows the live
     // pane while Chat's stamp and turns arrive on separate cadences.
     const say = (readable, ended) => page.evaluate(([r, e]) => window.__send('status', {
+      upgrade: { reach: 'everything' },
       facts: {
         lamp: 'l', plan: 'foo', hue: '#5f5fff', correction: null,
         agents: [{ label: 'claude', role: 'master', owes: null, last: null, transcript: r, ended: e }],
@@ -1403,6 +1406,7 @@ const clickUnavailableChat = async (page) => {
   {
     const { page, errors } = await open();
     const say = (ended) => page.evaluate((e) => window.__send('status', {
+      upgrade: { reach: 'everything' },
       facts: {
         lamp: 'l', plan: 'foo', hue: '#5f5fff', correction: null,
         agents: [{ label: 'claude', role: 'master', owes: null, last: null, transcript: true, ended: e }],
@@ -1484,6 +1488,7 @@ const clickUnavailableChat = async (page) => {
     // outside it: a new pane is the harness having been restarted,
     // which is new work by definition.
     await page.evaluate((d) => window.__send('status', {
+      upgrade: { reach: 'everything' },
       facts: {
         lamp: 'l', plan: 'foo', hue: '#5f5fff', correction: null,
         agents: [{ label: 'kimi', role: 'commit', owes: null, last: null, transcript: false, ended: null }],
@@ -1547,6 +1552,7 @@ const clickUnavailableChat = async (page) => {
     const { page, errors } = await open();
     const now = Math.floor(Date.now() / 1000);
     const two = (workingClaude) => page.evaluate(([n, w]) => window.__send('status', {
+      upgrade: { reach: 'everything' },
       facts: {
         lamp: 'l', plan: 'foo', hue: '#5f5fff', correction: null,
         agents: [
@@ -1813,6 +1819,7 @@ const clickUnavailableChat = async (page) => {
     const { page, errors } = await open();
     const now = Math.floor(Date.now() / 1000);
     const two = (claudeWorks) => page.evaluate(([n, w]) => window.__send('status', {
+      upgrade: { reach: 'everything' },
       facts: {
         lamp: 'l', plan: 'foo', hue: '#5f5fff', correction: null,
         agents: [
@@ -1895,6 +1902,7 @@ const clickUnavailableChat = async (page) => {
     // A name is whatever a directory can be called, so it goes in as
     // text and never as markup.
     await page.evaluate(() => window.__send('status', {
+      upgrade: { reach: 'everything' },
       facts: {
         project: '<img src=x onerror=alert(1)>', lamp: 'l', plan: 'foo', hue: '#5f5fff', correction: null,
         agents: [{ label: 'claude', role: 'master', owes: null, last: null, transcript: false, ended: null }],
@@ -1907,6 +1915,7 @@ const clickUnavailableChat = async (page) => {
     // Long names, narrow screen: the header still fits, and the agent
     // keeps its place while the project gives way.
     await page.evaluate(() => window.__send('status', {
+      upgrade: { reach: 'everything' },
       facts: {
         project: 'a-repository-with-a-really-quite-long-directory-name', lamp: 'l', plan: 'foo', hue: '#5f5fff', correction: null,
         agents: [{ label: 'a-very-long-agent-label-indeed', role: 'master', owes: null, last: null, transcript: false, ended: null }],
@@ -1931,6 +1940,7 @@ const clickUnavailableChat = async (page) => {
   {
     const { page, errors } = await open();
     const ledger = (rows) => page.evaluate((list) => window.__send('status', {
+      upgrade: { reach: 'everything' },
       facts: {
         project: 'the-repo', lamp: 'l', plan: 'foo', hue: '#5f5fff', correction: null,
         agents: [{ label: 'claude', role: 'master', owes: null, last: null, transcript: false, ended: null }],
@@ -1989,6 +1999,7 @@ const clickUnavailableChat = async (page) => {
     const { page, errors } = await open();
     const now = Math.floor(Date.now() / 1000);
     await page.evaluate((n) => window.__send('status', {
+      upgrade: { reach: 'everything' },
       facts: {
         lamp: 'l', plan: 'foo', hue: '#5f5fff', correction: null,
         agents: [{ label: 'claude', role: 'master', owes: { verb: 'working', object: 'a-plan-whose-name-runs-on-and-on', since: n - 300 }, last: null, transcript: true, ended: n }],

@@ -128,23 +128,27 @@ fn route(last: Option<&Value>) -> anyhow::Result<Route> {
     })
 }
 
-/// True when the app-server accepted the message. False when this
-/// Codex installation has no reachable local app-server, so the
+/// Hand the person's words that `input` carries from the remote to
+/// `thread`. True when the app-server accepted the message. False when
+/// this Codex installation has no reachable local app-server, so the
 /// caller should use the terminal fallback. A failure before the first
 /// mutation is `NotStarted`; from it on, `Unknown`, never a fallback that
 /// could send the message twice.
-pub(crate) fn send(thread: &str, text: &super::pane_input::Admitted) -> Result<bool, PaneWrite> {
-    send_on(thread, text, reach, mutate)
+pub(crate) fn send(
+    thread: &str,
+    text: &super::pane_input::Admitted,
+    input: &crate::upgrade::RemoteInput,
+) -> Result<bool, PaneWrite> {
+    send_on(thread, text, input, reach, mutate)
 }
 
 fn send_on<C>(
     thread: &str,
     text: &super::pane_input::Admitted,
+    _input: &crate::upgrade::RemoteInput,
     reach: impl FnOnce(&str) -> anyhow::Result<Option<(C, Route)>>,
     mutate: impl FnOnce(&mut C, &str, &str, Route) -> anyhow::Result<()>,
 ) -> Result<bool, PaneWrite> {
-    let _permit =
-        crate::upgrade::writing().map_err(|stale| PaneWrite::NotStarted(stale.to_string()))?;
     let text = text.as_str();
     if text.is_empty() {
         return Ok(true);
@@ -250,9 +254,13 @@ mod tests {
     #[test]
     fn a_failure_is_a_refusal_only_before_the_first_mutation() {
         let text = super::super::pane_input::Admitted::new("hello");
+        let input = crate::upgrade::Authority::unwatched()
+            .remote_input()
+            .unwrap();
         let unreached = send_on(
             "t",
             &text,
+            &input,
             |_| -> anyhow::Result<Option<((), Route)>> { bail!("Codex active turn has no id") },
             |_, _, _, _| panic!("nothing is mutated after a failed read"),
         );
@@ -264,6 +272,7 @@ mod tests {
             send_on(
                 "t",
                 &text,
+                &input,
                 |_| Ok(None::<((), Route)>),
                 |_, _, _, _| panic!("unreached")
             ),
@@ -272,6 +281,7 @@ mod tests {
         let lost = send_on(
             "t",
             &text,
+            &input,
             |_| Ok(Some(((), Route::Start))),
             |_, _, _, _| bail!("reading Codex turn/start: timed out"),
         );
@@ -283,11 +293,44 @@ mod tests {
             send_on(
                 "t",
                 &text,
+                &input,
                 |_| Ok(Some(((), Route::Start))),
                 |_, _, _, _| Ok(())
             ),
             Ok(true)
         ));
+    }
+
+    /// On a replaced build kept up for its remote, the person's words
+    /// still reach Codex's app-server under the remote input they came
+    /// with.
+    #[test]
+    fn a_host_kept_up_for_its_remote_hands_its_input_to_codex() {
+        use crate::upgrade::tests::{AsProcess, Installed};
+        use crate::upgrade::{Hosting, Mover};
+        let installed = Installed::current();
+        let authority = installed.authority();
+        let _as = AsProcess::of(&authority);
+        installed.replace(1);
+        Mover::new(authority.clone()).pass(Hosting::Remote, |_| panic!("it was replaced"));
+        let input = crate::upgrade::remote_input().unwrap();
+        let text = super::super::pane_input::Admitted::new("carry on");
+        let mut started = None;
+        let sent = send_on(
+            "thread-0001",
+            &text,
+            &input,
+            |_| Ok(Some(((), Route::Start))),
+            |_, thread, text, route| {
+                started = Some((thread.to_string(), text.to_string(), route));
+                Ok(())
+            },
+        );
+        assert!(matches!(sent, Ok(true)), "{sent:?}");
+        assert_eq!(
+            started,
+            Some(("thread-0001".into(), "carry on".into(), Route::Start))
+        );
     }
 
     #[test]

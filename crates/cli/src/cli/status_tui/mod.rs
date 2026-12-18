@@ -3191,11 +3191,14 @@ fn clocks_change_in(snapshot: &StatusSnapshot, now: i64) -> Option<Duration> {
 }
 
 /// What restarting this TUI into a newer build would break: a remote
-/// somebody may be connected through, or words somebody is typing.
+/// somebody may be connected through, or words somebody is typing. The
+/// remote wins: it is what lets the person's remote input through.
 fn restart_breaks(hosting_remote: bool, mid_input: bool) -> crate::upgrade::Hosting {
-    match hosting_remote || mid_input {
-        true => crate::upgrade::Hosting::Someone,
-        false => crate::upgrade::Hosting::Nothing,
+    use crate::upgrade::Hosting;
+    match (hosting_remote, mid_input) {
+        (true, _) => Hosting::Remote,
+        (false, true) => Hosting::Typing,
+        (false, false) => Hosting::Nothing,
     }
 }
 
@@ -3208,8 +3211,9 @@ fn refusal_notice(before: u64, after: u64) -> Option<Overlay> {
             crate::upgrade::STALE_BADGE.to_string(),
             "That was not done. This clank was replaced by a newer build while it was \
              running, and it stayed up only so that a remote session or what you were \
-             typing was not cut off. It changes nothing until it is restarted: quit it \
-             and run `clank tui` again."
+             typing was not cut off. Until it is restarted it changes nothing, except \
+             that what a person says or stops from its remote still reaches the agents: \
+             quit it and run `clank tui` again."
                 .to_string(),
         )
     })
@@ -3603,6 +3607,7 @@ pub(crate) async fn run_tui(
         screen = Some(AltScreen::enter());
         failed
     });
+    let mut remote_reach = replacing.authority().remote_reach();
     let mut installs = InstallWatch::arm(replacing.authority(), {
         let wake = ev_tx.clone();
         move || {
@@ -3777,6 +3782,13 @@ pub(crate) async fn run_tui(
                 detail.is_some() || plan_input.is_some(),
             ))
             .stale();
+        // An install changes no snapshot input, so nothing else would
+        // tell the page that its chat still works and nothing else does.
+        let reach = replacing.authority().remote_reach();
+        if reach != remote_reach {
+            remote_reach = reach;
+            remote.observe(&snapshot);
+        }
         let refused_before = crate::upgrade::process().refusals();
         if !said_fault
             && let Some(why) = watchers
@@ -8801,8 +8813,9 @@ pub(crate) mod tests {
     fn a_stale_tui_restarts_unless_that_would_cut_someone_off() {
         use crate::upgrade::{Hosting, Pass};
         assert_eq!(restart_breaks(false, false), Hosting::Nothing);
-        for (remote, typing) in [(true, false), (false, true), (true, true)] {
-            assert_eq!(restart_breaks(remote, typing), Hosting::Someone);
+        assert_eq!(restart_breaks(false, true), Hosting::Typing);
+        for typing in [false, true] {
+            assert_eq!(restart_breaks(true, typing), Hosting::Remote);
         }
 
         let installed = crate::upgrade::tests::Installed::current();
