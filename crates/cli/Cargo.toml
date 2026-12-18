@@ -96,6 +96,10 @@ tempfile = "3"
 # Markdown -> HTML for clank html.
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
+# LaTeX -> MathML Core for the math in that markdown: pure Rust, no
+# script or font in the page, and every TeX-sourced string escaped.
+math-core = "0.9"
+
 # Syntax highlighting for clank html diffs. `default-fancy`
 # brings in the compiled-in default grammar set + the no-onig
 # regex backend (pure Rust) so we don't pull in `onig` and
