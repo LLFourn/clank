@@ -79,7 +79,7 @@ curl -fsSL https://llfourn.github.io/clank/install.sh | sh
 It verifies the archive against the release's `SHA256SUMS` before it
 installs anything, and puts `clank` and `clank-web-cloudflare` in
 `~/.local/bin` (`CLANK_INSTALL_DIR` overrides it), saying so if that
-directory is not on your `$PATH`. `CLANK_VERSION=0.4.0` pins a release;
+directory is not on your `$PATH`. `CLANK_VERSION=0.5.0` pins a release;
 otherwise it installs the latest. Release binaries exist for:
 
 - macOS on Apple silicon (`aarch64-apple-darwin`) and Intel
@@ -329,8 +329,8 @@ commands) goes to the one live pane with that name in the repo's
 workspace, as the tool the roster gives the agent. No such pane, two of
 them, or a pane whose name could be read as two agents means nothing is
 typed; once recovery's nudge has met that, `clank status` says which. Whether the tool may be typed into
-unattended is decided by the tool alone: Claude and Codex are, Grok and agy
-never are, and OpenCode is resumed through its plugin. `clank nudge` types
+unattended is decided by the tool alone: Claude, Codex and agy are, Grok
+never is, and OpenCode is resumed through its plugin. `clank nudge` types
 into all five.
 
 The TUI learns that an agent's pane exited at its next listing of the
@@ -740,12 +740,12 @@ Three levels, for three situations:
 - `clank nudge` is the recovery route for when the inbox cannot reach the
   agent at all: a wedged hook, a stale binding, a wake that never fires. It
   interrupts the agent's pane and types the message into its terminal,
-  reading no inbox and finding the pane by its name alone. Into Claude and
-  Codex it types the way every automatic writer does: it types only into an
-  empty input, presses Enter once, and calls the message delivered only
-  when the agent's own transcript records it (the binding is read only to
-  find that transcript). Grok, OpenCode and agy, whose input cannot be read, get
-  the interrupt key, the message and Enter unread. Nothing waits to be
+  reading no inbox and finding the pane by its name alone. Into Claude,
+  Codex and agy it types the way every automatic writer does: it types only
+  into an empty input, presses Enter once, and calls the message delivered
+  only when the agent's own transcript records it (the binding is read only
+  to find that transcript). Grok and OpenCode, whose input cannot be read,
+  get the interrupt key, the message and Enter unread. Nothing waits to be
   acknowledged, but each attempt and its outcome (`submitted`, refused, or
   indeterminate) is kept in the agent's nudge history.
 
@@ -888,20 +888,20 @@ rather than wait. A person typing between that dump and the write can mix
 with the command; the outcome is then `delivered` or `unconfirmed`, never
 retried.
 
-**Tools.** Claude Code only. Codex has a shell mode but no verified
-rendering of it, and Grok, OpenCode and agy have no readable input line;
-all four are refused with that reason.
+**Tools.** Claude Code only. Codex and agy have a shell mode but no
+verified rendering of a command run in it, and Grok and OpenCode have no
+readable input line; all four are refused.
 
 **Ordinary text cannot reach a shell mode.** Every other pane write
 (`send --interrupt`, recovery, the web chat) goes through one
 admission rule: CR becomes LF, Tab a space, other control characters
 U+FFFD, and a leading `!` gets `·` before it. It then types only when one
-dump reads the input as an ordinary prompt (Claude, Codex). Grok's,
-OpenCode's and agy's input cannot be read, so their panes are never typed into.
+dump reads the input as an ordinary prompt (Claude, Codex, agy). Grok's
+and OpenCode's input cannot be read, so their panes are never typed into.
 Otherwise it is refused and an event wake stays pending. Codex's
 app-server and OpenCode's plugin take the same admitted text. `clank
-nudge` admits the same way into Claude and Codex, and types into Grok and
-OpenCode unread.
+nudge` admits the same way into Claude, Codex and agy, and types into Grok
+and OpenCode unread.
 
 **A prompt is typed into an empty input and sent once.** `clank nudge`, an
 interrupting event and recovery's typed sends type into Claude or Codex one
@@ -1296,8 +1296,8 @@ auto-mode drives it:
   server, with the model in its environment:
   `clank agent add kimi --tool opencode --env
   'OPENCODE_CONFIG_CONTENT={"model":"moonshotai/kimi-k3"}' -- --standalone`.
-  It resumes the agent's existing session, history included, but `clank
-  fork` refuses such a profile.
+  It resumes the agent's existing session, history included, and a fork
+  prepares its child through the same server.
   OpenCode 2.1.4 unloads a location's plugins after an hour without session
   activity (`experimental.location_idle_timeout`), and clank's parked wait
   and recovery helper are the plugin's, so an idle agent would stop being
@@ -1353,8 +1353,12 @@ auto-mode drives it:
   cancels the model mid-answer, so that turn reads as open. Esc during a turn
   leaves the background wait running, but if it then exits, agy holds the
   wake until you type, and the work it printed reaches the agent with your
-  next line. clank reads no agy input line, so it never types into an agy
-  pane on its own. What was observed, and on which version, is in
+  next line. clank reads agy's input line, so a nudge or recovery types
+  into an agy pane only while it holds an empty prompt (never a draft or
+  `!` shell mode), and confirms it by the prompt's step in agy's record.
+  agy records that step only when the prompt's turn starts, so a nudge
+  queued behind a long turn stays unconfirmed and is never typed again.
+  What was observed, and on which version, is in
   `docs/harness-support.toml`.
 
   agy 1.5.27 lets Stop hooks continue one execution ten times; from the Stop
