@@ -489,7 +489,7 @@ const ACTION_SEAMS: &[(&str, &str)] = &[
     ("cli/pane_input.rs", "submit_async"),
     ("cli/pane_input.rs", "wake_for_events_async"),
     ("cli/pane_input.rs", "say_to_pane_for_tool"),
-    ("cli/codex_chat.rs", "send"),
+    ("cli/codex_chat.rs", "send_on"),
     ("cli/codex_interrupt.rs", "try_wake"),
     ("cli/codex_interrupt.rs", "start_if_failed"),
     ("cli/event_interrupt.rs", "dispatch"),
