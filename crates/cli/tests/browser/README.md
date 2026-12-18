@@ -21,7 +21,8 @@ node upgrade.js
 ```
 
 `check.js` covers the header, the picker and the draft; `bridge.js` covers multi-megabyte frames, full retained transcript display,
-connection notices and recovery on the same socket. Its synthetic browser
+connection notices, recovery on the same socket, and a page that reconnects
+without its closed socket ever reporting closed. Its synthetic browser
 check complements `large_harness_turns_reach_a_browser_and_survive_connector_outages`,
 which drives the real harness parser, Feed, RepoSession, bridge and browser socket.
 `look.js`
