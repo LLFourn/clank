@@ -358,7 +358,7 @@ impl WebService {
                     answer.body,
                     answer.content.mime(),
                 ),
-                Err(_) => json_why(StatusCode::BAD_GATEWAY, "invalid repo response"),
+                Err(_) => unknown_outcome(),
             },
             Ok(ActionResult::Refused { why }) => json_why(StatusCode::CONFLICT, &why),
             Err(CallError::Disconnected) => json_why(
@@ -412,7 +412,7 @@ impl WebService {
                     answer.body,
                     answer.content.mime(),
                 ),
-                Err(_) => json_why(StatusCode::BAD_GATEWAY, "invalid repo response"),
+                Err(_) => unknown_outcome(),
             },
             Ok(ActionResult::Refused { why }) => json_why(StatusCode::CONFLICT, &why),
             Err(CallError::Disconnected) => json_why(
@@ -889,9 +889,15 @@ mod tests {
                 };
             };
             let hangs = matches!(&action, BrowserRequest::Say { text, .. } if text == "hang");
+            let garbled = matches!(&action, BrowserRequest::Say { text, .. } if text == "garbled");
             self.calls.lock().await.push(action);
             if hangs {
                 return std::future::pending::<ActionResult>().await;
+            }
+            if garbled {
+                return ActionResult::Completed {
+                    value: serde_json::json!("not a reply"),
+                };
             }
             ActionResult::Completed {
                 value: BrowserReply {
@@ -1335,6 +1341,24 @@ mod tests {
             uploads.lock().await.as_slice(),
             &[("image/png".into(), bytes)]
         );
+
+        // The repo acted, so a reply it garbled is no refusal: the page
+        // must not hand the words back for a second send.
+        let garbled_body =
+            r#"{"pane":"terminal_1","label":"agent","session":"s1","text":"garbled"}"#;
+        let mut garbled = TcpStream::connect(addr).await.unwrap();
+        garbled.write_all(format!(
+            "POST /app/team/say HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nCookie: session=allowed\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{garbled_body}",
+            garbled_body.len()
+        ).as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(3), garbled.read_to_end(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        let response = String::from_utf8(response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 502"), "{response}");
+        assert!(response.contains("outcome_unknown"), "{response}");
 
         let hanging_body = r#"{"pane":"terminal_1","label":"agent","session":"s1","text":"hang"}"#;
         let hanging_ask = format!(

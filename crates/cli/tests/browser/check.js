@@ -869,11 +869,12 @@ const clickUnavailableChat = async (page) => {
        (await actions()).some((a) => a.do === 'remove' && a.label === 'grok'));
     await page.evaluate(() => {
       window.fetch = async (url) => url === '/agents'
-        ? { ok: false, status: 409, text: async () => '{"why":"agent is already on this roster"}' }
+        ? window.__refuse('agent is already on this roster')
         : { ok: true, status: 204, text: async () => '' };
     });
     await page.fill('#team-add-name', 'codex');
     await page.click('#team-add button');
+    await page.waitForFunction(() => document.querySelector('#team-why').textContent, null, { timeout: 2000 }).catch(() => {});
     ok('a refused action explains itself and preserves the form',
        (await page.textContent('#team-why')).includes('already on this roster')
        && await page.inputValue('#team-add-name') === 'codex');
@@ -890,7 +891,7 @@ const clickUnavailableChat = async (page) => {
         window.__frames.push([url, opts?.body]);
         if (url === '/agents/candidates') return { ok: true, json: async () => [] };
         if (url === '/agents' && JSON.parse(opts.body).do === 'auto_mode' && window.__autoRefused)
-          return { ok: false, status: 409, text: async () => '{"why":"agent config could not be written"}' };
+          return window.__refuse('agent config could not be written');
         return { ok: true, status: 204 };
       };
     });
@@ -1078,7 +1079,7 @@ const clickUnavailableChat = async (page) => {
        && await page.locator('.turn.person').count() === 4);
 
     await page.evaluate(() => {
-      window.fetch = async () => ({ ok: false, status: 502, text: async () => 'pane unavailable' });
+      window.fetch = async () => window.__refuse('pane unavailable');
     });
     await page.fill('#text', 'retry me');
     await page.click('#send');
@@ -1219,14 +1220,14 @@ const clickUnavailableChat = async (page) => {
     ok('the Grok terminal stays available', await page.isVisible('.view.terminal.on'));
     await page.click('#mode-transcript');
     await page.evaluate(() => {
-      window.fetch = async () => ({ ok: false, status: 502, text: async () => 'Grok pane refused the message' });
+      window.fetch = async () => window.__refuse('Grok pane refused the message');
     });
     await page.fill('#text', 'fail');
     await page.click('#send');
     await page.waitForTimeout(40);
     ok('a Grok send failure names its reason', (await page.textContent('#sent')).includes('Grok pane refused the message'));
     await page.evaluate(() => {
-      window.fetch = async () => ({ ok: false, status: 502, text: async () => 'Grok interrupt could not be delivered' });
+      window.fetch = async () => window.__refuse('Grok interrupt could not be delivered');
     });
     await page.click('#stop');
     await page.waitForTimeout(40);
@@ -1393,7 +1394,7 @@ const clickUnavailableChat = async (page) => {
 
     // A stop that FAILED leaves the agent running, so the button has
     // to come back for a retry.
-    await page.evaluate(() => { window.fetch = async (u) => { window.__frames.push([u, null]); return { ok: false, status: 502, text: async () => 'boom' }; }; });
+    await page.evaluate(() => { window.fetch = async (u) => { window.__frames.push([u, null]); return window.__refuse('boom'); }; });
     await page.click('#stop');
     await page.waitForTimeout(60);
     ok('a failed Stop can be retried', await page.isVisible('#stop'));
@@ -1676,7 +1677,7 @@ const clickUnavailableChat = async (page) => {
     await page.fill('#text', '');
     await page.evaluate(() => {
       window.fetch = (url, opts) => {
-        if (url === '/say') { window.__said.push(JSON.parse(opts.body).text); return Promise.resolve({ ok: false, status: 502, text: async () => 'no' }); }
+        if (url === '/say') { window.__said.push(JSON.parse(opts.body).text); return Promise.resolve(window.__refuse('no')); }
         return Promise.resolve({ ok: true, status: 204, text: async () => '' });
       };
     });

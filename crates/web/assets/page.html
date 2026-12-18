@@ -194,7 +194,7 @@
   .turn.peer .text { max-height: 50vh; overflow: auto; overscroll-behavior: contain; }
   .turn.outgoing { border-style: dashed; }
   .turn.outgoing .text { white-space: pre-wrap; }
-  .turn.outgoing .delivery { display: block; margin-top: 6px; color: var(--muted); font: 12px var(--mono); overflow-wrap: anywhere; }
+  .turn.outgoing .delivery { margin-top: 6px; color: var(--muted); font: 12px var(--mono); }
   .turn.outgoing.failed .delivery { color: var(--bad, #d05a4a); }
   .turn.outgoing .retry, .turn.outgoing .dismiss { margin: 6px 12px 0 0; color: var(--accent-ink); font: 12px var(--mono); text-decoration: underline; }
   .turn .text { overflow-wrap: anywhere; }
@@ -321,7 +321,14 @@
   .say button.stop { background: none; color: var(--ink); border: 1px solid var(--edge); border-radius: 999px; padding: 6px 14px; }
   .say button.attach { min-width: 36px; min-height: 36px; font-size: 22px; line-height: 1; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; }
   .say button.send:disabled { opacity: 0.4; cursor: default; }
-  .say .sent { color: var(--muted); font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+  /* A status is a line or two, whatever a failure carries: unbounded,
+     it grew the composer over the conversation. The whole text is in
+     the title, and a tap opens it. */
+  .say .sent, .turn.outgoing .delivery { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+  /* Opened, it scrolls within a few lines rather than growing: the
+     whole text unbounded is the overlap the clamp exists to prevent. */
+  .say .sent.open, .turn.outgoing .delivery.open { display: block; max-height: 6.5em; overflow-y: auto; overscroll-behavior: contain; }
+  .say .sent { color: var(--muted); font-size: 12px; min-width: 0; }
 
   /* The ledger uses the main view on a phone and a column on a desk. */
   .ledger { display: none; grid-area: agent; min-height: 0; background: var(--bezel); overflow: auto; font-size: 13px; }
@@ -535,18 +542,31 @@
   const $ = (id) => document.getElementById(id);
   const web = window.CLANK_WEB_CONFIG || {base:'/',hosted:false,login:'/login',signout:null};
   const route = (path) => web.base + path.replace(/^\/+/, '');
+  // HTTP/2, which a tunnel usually speaks, carries no reason phrase.
+  const REASON = { 500: 'Internal Server Error', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout' };
+  // Only clank's own JSON error is clank's verdict. Anything else — a
+  // proxy's HTML 502, an empty body, JSON of another shape — came from
+  // something between here and clank, may arrive after clank acted, and
+  // proves only its status. Calling that a refusal invites a duplicate
+  // send, so it is an unknown outcome, and its body (often a page of
+  // markup) goes to the console, never the screen.
   async function actionFailure(reply) {
+    const unknown = (why) => Object.assign(new Error(why), { outcomeUnknown: true });
+    const answered = `the connection answered ${reply.status} ${reply.statusText || REASON[reply.status] || ''}`.trim();
     let body;
     try { body = await reply.text(); } catch (err) {
-      const failure = new Error('response lost after dispatch');
-      failure.outcomeUnknown = true;
-      return failure;
+      console.error(err);
+      return unknown(`${answered}, then its body was lost`);
     }
-    let details = null;
-    try { details = JSON.parse(body); } catch (err) {}
-    const failure = new Error(details?.why || body || `Request failed (${reply.status})`);
-    failure.outcomeUnknown = details?.code === 'outcome_unknown';
-    return failure;
+    let said = null;
+    if (/^application\/json\s*(;|$)/i.test(reply.headers?.get?.('content-type') || '')) {
+      try { said = JSON.parse(body); } catch (err) {}
+    }
+    const why = said && typeof said === 'object' && typeof said.why === 'string' && said.why.trim() ? said.why : null;
+    if (why && said.code === 'outcome_unknown') return unknown(why);
+    if (why && said.code === undefined) return Object.assign(new Error(why), { outcomeUnknown: false });
+    console.error(`unrecognised ${reply.status} response`, body);
+    return unknown(answered);
   }
   // The credential this browser signs itself back in with. A store
   // that throws — private browsing, storage off — is a browser that
@@ -632,6 +652,13 @@
   let timelineOpen = false, workspace = null;
   const chatReasonEl = $('chat-reason'), chatReasonText = $('chat-reason-text');
   const form = $('say'), input = $('text'), send = $('send'), sentEl = $('sent'), stopBtn = $('stop');
+  // Every writer of the status sets only its text; the clamp's way
+  // back to the whole of it has to follow each one.
+  new MutationObserver(() => {
+    sentEl.title = sentEl.textContent;
+    sentEl.classList.remove('open');
+  }).observe(sentEl, { childList: true, characterData: true, subtree: true });
+  sentEl.addEventListener('click', () => sentEl.classList.toggle('open'));
   /*__CLANK_COMPOSER__*/
   // The box's height is the script's to set: a textarea has none of
   // its own that follows its content. Measured by collapsing to one
@@ -818,7 +845,7 @@
         input.value = '';
         resize();
       }
-      if (entry.state === 'failed' && shown === label) sentEl.textContent = 'Recorded in Chat history';
+      if (['failed', 'uncertain'].includes(entry.state) && shown === label) sentEl.textContent = 'Recorded in Chat history';
       outbox.splice(i, 1); changed = true;
       // A later identical submission must not claim this same turn
       // on the next replay, after the first entry has been removed.
@@ -1220,7 +1247,7 @@
     if (entry.image.data != null) return entry.image;
     const reply = await fetch(route('/transcript/image'), {method:'POST', headers:{'content-type':'application/json'},
       body:JSON.stringify({...entry.ref, preview}), signal});
-    if (!reply.ok) throw Error(await reply.text());
+    if (!reply.ok) throw await actionFailure(reply);
     return reply.json();
   }
   async function loadThumbnail(entry) {
@@ -1670,14 +1697,16 @@
     el.querySelector('.delivery').textContent = entry.state === 'failed'
       ? `Not sent: ${entry.reason || 'delivery failed'}`
       : entry.state === 'sending' ? 'Sending…'
-      : entry.state === 'uncertain' ? 'Delivery unconfirmed — check Chat history before retrying'
+      : entry.state === 'uncertain' ? `Delivery unconfirmed${entry.reason ? `: ${entry.reason}` : ''} — check Chat history before retrying`
       : 'Waiting for Chat history…';
+    el.querySelector('.delivery').title = el.querySelector('.delivery').textContent;
     el.querySelector('.retry').hidden = entry.state !== 'failed';
     el.querySelector('.dismiss').hidden = entry.state === 'sending';
     return el.nextElementSibling;
   }
 
   viewsEl.addEventListener('click', (e) => {
+    e.target.closest('.turn.outgoing .delivery')?.classList.toggle('open');
     const button = e.target.closest('button.retry, button.dismiss');
     if (!button) return;
     const id = button.closest('.turn.outgoing')?.dataset.id?.slice(4);
@@ -2244,7 +2273,7 @@
   async function loadLibrary() {
     try {
       const r = await fetch(route('/agents/candidates'));
-      if (!r.ok) throw new Error(await r.text());
+      if (!r.ok) throw await actionFailure(r);
       library = await r.json();
       paintLibrary();
     } catch (err) { teamWhy(`Could not list library agents: ${err.message || String(err)}`); }
@@ -2341,10 +2370,9 @@
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(ask),
       });
       if (!r.ok) {
-        const body = await r.text();
-        let why = body;
-        try { why = JSON.parse(body).why || body; } catch (err) {}
-        throw new Error(why || 'the team refused that change');
+        const failure = await actionFailure(r);
+        if (failure.outcomeUnknown) failure.message = `Outcome unknown: ${failure.message} — check the team before retrying`;
+        throw failure;
       }
       why(ask.do === 'clear_session' ? 'Saved. Session cleared; status will update shortly.' : 'Saved. The team will update shortly.');
       return true;
@@ -2633,7 +2661,7 @@
     syncSend();                       // Send waits for it
     try {
       const r = await fetch(route('/upload'), { method: 'POST', headers: { 'content-type': file.type || 'application/octet-stream' }, body: file });
-      if (!r.ok) throw new Error(await r.text());
+      if (!r.ok) throw await actionFailure(r);
       const { path } = await r.json();
       input.value = input.value ? `${input.value} ${path}` : path;
       resize();
@@ -2725,8 +2753,8 @@
       }
       syncSend();
       sentEl.textContent = uncertain
-        ? 'Stop outcome unknown — check agent activity before trying again'
-        : `Not stopped: ${err.message || String(err)}`;
+        ? `Stop outcome unknown: ${answered ? err.message : 'no response arrived'} — check agent activity before trying again`
+        : `Not stopped: ${err.message}`;
       console.error(err);
     }
   });
@@ -2789,6 +2817,7 @@
     } catch (err) {
       const recorded = outgoing?.recorded === true;
       const uncertain = err.outcomeUnknown || !answered;
+      const reason = answered ? err.message : 'no response arrived';
       if (recorded) {
         // A late transport error cannot undo a turn the transcript
         // already proves the agent received.
@@ -2796,16 +2825,16 @@
       } else if (uncertain) {
         if (outgoing && outbox.includes(outgoing)) {
           outgoing.state = 'uncertain';
-          outgoing.reason = err.message || String(err);
+          outgoing.reason = reason;
           keepOutbox();
           paintTranscript(shownWas);
         }
-        sentEl.textContent = 'Delivery unknown — check Chat history before retrying';
+        sentEl.textContent = `Delivery unknown: ${reason} — check Chat history before retrying`;
         console.error(err);
       } else {
         if (outgoing && outbox.includes(outgoing)) {
           outgoing.state = 'failed';
-          outgoing.reason = err.message || String(err);
+          outgoing.reason = err.message;
           keepOutbox();
           paintTranscript(shownWas);
         }
@@ -2813,7 +2842,7 @@
         // since, which is the order they were written in.
         input.value = input.value ? `${text} ${input.value}` : text;
         resize();
-        sentEl.textContent = `Not sent: ${err.message || String(err)}`;
+        sentEl.textContent = `Not sent: ${err.message}`;
         console.error(err);
       }
     } finally {
