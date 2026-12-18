@@ -1401,6 +1401,148 @@ mod tests {
         println!("LIVE pump: {status}, frame {frame:?}");
     }
 
+    /// clank's own error statuses reach the client through a native quick
+    /// tunnel with their status, content type and JSON body intact, and a
+    /// 502 or 504 does not: the edge answers those with its own page.
+    /// Observed 18 Dec 2026 on cloudflare-quick-tunnel 0.3.1: 400, 409,
+    /// 422, 424, 500 and 503 kept; 502 and 504 became `error code: N`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "live: needs the internet"]
+    async fn which_error_statuses_keep_their_body_through_a_quick_tunnel() {
+        const KEPT: &[u16] = &[
+            clank_web::request::REFUSED,
+            clank_web::request::OUTCOME_UNKNOWN,
+        ];
+        const REWRITTEN: &[u16] = &[502, 504];
+        const CANDIDATES: &[u16] = &[400, 409, 422, 424, 500, 502, 503, 504];
+        let body_for = |status: u16| {
+            serde_json::json!({"code": "probe", "why": format!("the origin's own reason {status}")})
+                .to_string()
+        };
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let origin = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let Ok(stream) = repaired(stream).await else {
+                    continue;
+                };
+                let io = hyper_util::rt::TokioIo::new(stream);
+                let svc = hyper::service::service_fn(
+                    move |req: hyper::Request<hyper::body::Incoming>| async move {
+                        use http_body_util::Full;
+                        let status = req
+                            .uri()
+                            .path()
+                            .strip_prefix("/status/")
+                            .and_then(|s| s.parse::<u16>().ok())
+                            .unwrap_or(404);
+                        let mut resp = hyper::Response::builder()
+                            .status(status)
+                            .header("content-type", "application/json")
+                            .body(Full::new(hyper::body::Bytes::from(body_for(status))))
+                            .unwrap();
+                        alone_on_its_connection(&mut resp);
+                        Ok::<_, std::convert::Infallible>(resp)
+                    },
+                );
+                tokio::spawn(async move {
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(io, svc)
+                        .await;
+                });
+            }
+        });
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        let (url, handle) = Quick.start(port, deadline).await.expect("quick started");
+        println!("LIVE statuses: native quick tunnel, cloudflare-quick-tunnel 0.3.1, at {url}");
+        // A fresh name is negatively cached by an ordinary resolver for
+        // minutes, so the client is pinned to the zone's own answer.
+        let host = url::Url::parse(&url)
+            .unwrap()
+            .host_str()
+            .unwrap()
+            .to_string();
+        let pin = crate::dns::address(&crate::dns::Net::default(), &host, 443, deadline)
+            .await
+            .expect("the quick tunnel's name was published");
+        let client = reqwest::Client::builder()
+            .resolve(&host, pin)
+            .build()
+            .unwrap();
+        let post = |status: u16| {
+            client
+                .post(format!("{url}/status/{status}"))
+                .header("content-type", "application/json")
+                .body(r#"{"text":"probe"}"#)
+                .send()
+        };
+        let observed = async {
+            let ready = tokio::time::Instant::now() + Duration::from_secs(60);
+            loop {
+                let last = match post(200).await {
+                    Ok(resp) if resp.status() == 200 => match resp.text().await {
+                        Ok(body) if body == body_for(200) => break,
+                        other => format!("200 with {other:?}"),
+                    },
+                    Ok(resp) => format!("HTTP {}", resp.status()),
+                    Err(e) => because(&e),
+                };
+                if tokio::time::Instant::now() > ready {
+                    return Err(format!("the tunnel never carried the origin's 200: {last}"));
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            let mut observed = Vec::new();
+            for &status in CANDIDATES {
+                let resp = post(status)
+                    .await
+                    .map_err(|e| format!("POST {status}: {e}"))?;
+                let got = resp.status().as_u16();
+                let ctype = resp
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string();
+                let body = resp
+                    .text()
+                    .await
+                    .map_err(|e| format!("body {status}: {e}"))?;
+                observed.push((status, got, ctype, body));
+            }
+            Ok(observed)
+        }
+        .await;
+        let _ = end(handle).await;
+        origin.abort();
+        let observed = observed.unwrap_or_else(|why| panic!("{why}"));
+        for (status, got, ctype, body) in &observed {
+            let kept = got == status && ctype == "application/json" && *body == body_for(*status);
+            println!("LIVE status {status}: got {got} {ctype:?} kept={kept} body={body:?}");
+        }
+        for status in KEPT.iter().chain(REWRITTEN) {
+            assert!(CANDIDATES.contains(status), "{status} is probed");
+        }
+        for (status, got, ctype, body) in &observed {
+            if KEPT.contains(status) {
+                assert_eq!(
+                    (got, ctype.as_str(), body.as_str()),
+                    (status, "application/json", body_for(*status).as_str()),
+                    "{status} must reach the client as the origin sent it"
+                );
+            }
+            if REWRITTEN.contains(status) {
+                assert_ne!(body, &body_for(*status), "{status} is the edge's own page");
+            }
+        }
+    }
+
     /// The pin is what the probe connects to — both halves of it.
     /// The name here is reserved by RFC 2606 never to resolve, so a
     /// probe that succeeds can only have used the address, and one

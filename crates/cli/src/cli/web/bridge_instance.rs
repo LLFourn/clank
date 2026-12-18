@@ -1069,11 +1069,11 @@ mod tests {
         fn subscribe(&self, _: &[String]) -> Option<SubscribeChild> {
             None
         }
-        fn say(&self, _: &str, text: &str) -> anyhow::Result<()> {
+        fn say(&self, _: &str, text: &str) -> Result<(), crate::cli::open_zellij::PaneWrite> {
             self.sent.lock().unwrap().push(text.to_owned());
             Ok(())
         }
-        fn stop(&self, _: &str) -> anyhow::Result<()> {
+        fn stop(&self, _: &str) -> Result<(), crate::cli::open_zellij::PaneWrite> {
             Ok(())
         }
     }

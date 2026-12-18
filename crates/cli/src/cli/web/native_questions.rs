@@ -356,7 +356,7 @@ impl Owners {
         };
         let (reply, response) = oneshot::channel();
         match commands.try_send(Command {ask, reply}) {
-            Ok(()) => response.await.unwrap_or_else(|_| answer_reply(503, "unknown", "The native owner stopped. Delivery is unconfirmed; check Terminal before trying again.")),
+            Ok(()) => response.await.unwrap_or_else(|_| answer_reply(clank_web::request::OUTCOME_UNKNOWN, "unknown", "The native owner stopped. Delivery is unconfirmed; check Terminal before trying again.")),
             Err(mpsc::error::TrySendError::Full(_)) => answer_reply(409, "busy", "Another native answer is in progress. Your answer was not sent."),
             Err(mpsc::error::TrySendError::Closed(_)) => answer_reply(409, "unavailable", "The native question connection is unavailable. Your answer was not sent."),
         }
@@ -734,7 +734,7 @@ async fn send_answer<S: AsyncRead + AsyncWrite + Unpin>(
         }
         _ => {
             let _ = reply.send(answer_reply(
-                502,
+                clank_web::request::OUTCOME_UNKNOWN,
                 "unknown",
                 "Answer delivery is unconfirmed. Check Terminal before trying again.",
             ));
@@ -1128,7 +1128,7 @@ mod tests {
             .is_err()
         );
         let outcome = response.await.unwrap();
-        assert_eq!(outcome.status, 502);
+        assert_eq!(outcome.status, 500);
         assert_eq!(
             serde_json::from_str::<Value>(&outcome.body).unwrap()["state"],
             "unknown"

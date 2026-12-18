@@ -871,7 +871,7 @@ async fn feature_parity() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(unknown.status(), reqwest::StatusCode::BAD_GATEWAY);
+    assert_eq!(unknown.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
     assert!(unknown.text().await.unwrap().contains("outcome_unknown"));
     reconnected = restart();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -922,7 +922,7 @@ async fn feature_parity() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(unknown.status(), reqwest::StatusCode::BAD_GATEWAY);
+    assert_eq!(unknown.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
     assert!(unknown.text().await.unwrap().contains("outcome_unknown"));
     reconnected = restart();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {

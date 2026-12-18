@@ -10,6 +10,7 @@ use clank_web::request::{BrowserReply, BrowserRequest, Content};
 use tokio::sync::{broadcast, watch};
 
 use super::{AgentAsk, Blocking, Feed, Pages, Panes, QueueAsk, Reopener, StashAsk};
+use crate::cli::open_zellij::PaneWrite;
 
 pub(crate) struct RepoSession {
     repo: PathBuf,
@@ -247,24 +248,15 @@ impl RepoSession {
         let result = self
             .blocking
             .run(move || {
-                if let Err(error) =
-                    check_target(&repo, &*panes, &pane, &label, expected_session.as_deref())
-                {
-                    return Err((409, format!("{error:#}")));
-                }
-                let result = match text {
+                check_target(&repo, &*panes, &pane, &label, expected_session.as_deref())
+                    .map_err(|error| PaneWrite::NotStarted(format!("{error:#}")))?;
+                match text {
                     Some(text) => panes.say(&pane, &text),
                     None => panes.stop(&pane),
-                };
-                result.map_err(|error| (502, format!("{error:#}")))
+                }
             })
             .await;
-        match result {
-            Some(Ok(())) => plain(204, ""),
-            Some(Err((409, why))) => json(409, serde_json::json!({"why":why}).to_string()),
-            Some(Err((status, why))) => plain(status, why),
-            None => plain(500, "the pane action panicked"),
-        }
+        pane_reply(result)
     }
 
     async fn reopen(&self, label: String) -> BrowserReply {
@@ -277,10 +269,7 @@ impl RepoSession {
         let parsed = match clank_core::ids::AgentLabel::parse(&label) {
             Ok(label) => label,
             Err(error) => {
-                return json(
-                    409,
-                    serde_json::json!({"why":format!("invalid agent label: {error}")}).to_string(),
-                );
+                return BrowserReply::refused(format!("invalid agent label: {error}"));
             }
         };
         let repo = self.repo.clone();
@@ -295,36 +284,21 @@ impl RepoSession {
         match present {
             Some(Ok(true)) => {}
             Some(Ok(false)) => {
-                return json(
-                    409,
-                    serde_json::json!({"why":format!("`{label}` is no longer on the roster")})
-                        .to_string(),
-                );
+                return BrowserReply::refused(format!("`{label}` is no longer on the roster"));
             }
             Some(Err(error)) => return conflict(error),
             None => return plain(500, "the roster read panicked"),
         }
         if self.feed.has_live_pane(&label) {
-            return json(
-                409,
-                serde_json::json!({"why":format!("`{label}` already has a live pane")}).to_string(),
-            );
+            return BrowserReply::refused(format!("`{label}` already has a live pane"));
         }
         match tokio::time::timeout(std::time::Duration::from_secs(30), reopen(label)).await {
             Ok(Ok(Ok(message))) => json(200, serde_json::json!({"message":message}).to_string()),
-            Ok(Ok(Err(why))) => json(409, serde_json::json!({"why":why}).to_string()),
+            Ok(Ok(Err(why))) => BrowserReply::refused(why),
             // The reconciler had the request by then and may still
             // open the pane, so neither is a refusal.
-            Ok(Err(_)) => json(
-                503,
-                serde_json::json!({"code":"outcome_unknown","why":"the TUI pane reconciler stopped"})
-                    .to_string(),
-            ),
-            Err(_) => json(
-                504,
-                serde_json::json!({"code":"outcome_unknown","why":"the TUI pane reconciler did not answer"})
-                    .to_string(),
-            ),
+            Ok(Err(_)) => BrowserReply::outcome_unknown("the TUI pane reconciler stopped"),
+            Err(_) => BrowserReply::outcome_unknown("the TUI pane reconciler did not answer"),
         }
     }
 }
@@ -460,10 +434,18 @@ fn json(status: u16, body: String) -> BrowserReply {
 }
 
 fn conflict(error: anyhow::Error) -> BrowserReply {
-    json(
-        409,
-        serde_json::json!({"why":format!("{error:#}")}).to_string(),
-    )
+    BrowserReply::refused(format!("{error:#}"))
+}
+
+/// The answer to a say or stop: a refusal only while nothing reached the
+/// pane. A panic may have come after its write began.
+fn pane_reply(result: Option<Result<(), PaneWrite>>) -> BrowserReply {
+    match result {
+        Some(Ok(())) => plain(204, ""),
+        Some(Err(PaneWrite::NotStarted(why))) => BrowserReply::refused(why),
+        Some(Err(PaneWrite::Unknown(why))) => BrowserReply::outcome_unknown(why),
+        None => BrowserReply::outcome_unknown("the pane action panicked"),
+    }
 }
 
 fn answer_unit(result: Option<anyhow::Result<()>>, panic: &str) -> BrowserReply {
@@ -497,11 +479,29 @@ mod tests {
     use clank_web::request::{BrowserReply, BrowserRequest};
 
     use super::{Blocking, Feed, Panes, RepoSession};
-    use crate::cli::open_zellij::{PaneMeta, SubscribeChild};
+    use crate::cli::open_zellij::{PaneMeta, PaneWrite, SubscribeChild};
 
     struct FakePanes {
         table: Mutex<Vec<PaneMeta>>,
         sent: Mutex<Vec<String>>,
+        next: Mutex<Option<Write>>,
+    }
+
+    /// How the next say or stop ends, when not as a delivery.
+    enum Write {
+        Fails(PaneWrite),
+        Panics,
+    }
+
+    impl FakePanes {
+        fn write(&self) -> Result<(), PaneWrite> {
+            let next = self.next.lock().unwrap().take();
+            match next {
+                None => Ok(()),
+                Some(Write::Fails(failed)) => Err(failed),
+                Some(Write::Panics) => panic!("the pane write panicked"),
+            }
+        }
     }
 
     impl Panes for FakePanes {
@@ -514,12 +514,13 @@ mod tests {
         fn subscribe(&self, _: &[String]) -> Option<SubscribeChild> {
             None
         }
-        fn say(&self, _: &str, text: &str) -> anyhow::Result<()> {
+        fn say(&self, _: &str, text: &str) -> Result<(), PaneWrite> {
+            self.write()?;
             self.sent.lock().unwrap().push(text.into());
             Ok(())
         }
-        fn stop(&self, _: &str) -> anyhow::Result<()> {
-            Ok(())
+        fn stop(&self, _: &str) -> Result<(), PaneWrite> {
+            self.write()
         }
     }
 
@@ -558,6 +559,7 @@ mod tests {
             Arc::new(FakePanes {
                 table: Mutex::new(Vec::new()),
                 sent: Mutex::new(Vec::new()),
+                next: Mutex::new(None),
             }),
             Feed::new(),
             None,
@@ -951,6 +953,7 @@ mod tests {
             Arc::new(FakePanes {
                 table: Mutex::new(Vec::new()),
                 sent: Mutex::new(Vec::new()),
+                next: Mutex::new(None),
             }),
             Feed::new(),
             Some(reopen),
@@ -977,7 +980,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let backend = reopen_backend(dir.path(), Arc::new(|_| tokio::sync::oneshot::channel().1));
         let answer = reopen_grok(&backend).await;
-        assert_eq!(answer.status, 503);
+        assert_eq!(answer.status, 500);
         assert!(
             answer.body.contains(r#""code":"outcome_unknown""#),
             "{}",
@@ -999,7 +1002,7 @@ mod tests {
             }),
         );
         let answer = reopen_grok(&backend).await;
-        assert_eq!(answer.status, 504);
+        assert_eq!(answer.status, 500);
         assert!(
             answer.body.contains(r#""code":"outcome_unknown""#),
             "{}",
@@ -1026,6 +1029,7 @@ mod tests {
                 exited: false,
             }]),
             sent: Mutex::new(Vec::new()),
+            next: Mutex::new(None),
         });
         let feed = Feed::new();
         let (_cancel, cancelled) = tokio::sync::watch::channel(false);
@@ -1099,5 +1103,92 @@ mod tests {
         assert!(path.starts_with(dir.path().join(".clank/attachments").to_str().unwrap()));
         assert!(path.ends_with(".png"));
         assert_eq!(std::fs::read(path).unwrap(), b"local bytes");
+    }
+
+    /// Through the dispatcher, a say or stop that wrote nothing is clank's
+    /// JSON refusal, and one that may have written, or panicked on the way,
+    /// is clank's JSON `outcome_unknown`: both at statuses a tunnel's edge
+    /// passes through with their body, never its 502.
+    #[tokio::test]
+    async fn a_failed_say_or_stop_answers_whether_anything_reached_the_pane() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".clank")).unwrap();
+        std::fs::write(
+            dir.path().join(".clank/config.json"),
+            r#"{"agents":{"grok":{"tool":"grok","role":"master"}}}"#,
+        )
+        .unwrap();
+        let panes = Arc::new(FakePanes {
+            table: Mutex::new(vec![PaneMeta {
+                id: "terminal_1".into(),
+                label: "grok".into(),
+                columns: 80,
+                rows: 24,
+                exited: false,
+            }]),
+            sent: Mutex::new(Vec::new()),
+            next: Mutex::new(None),
+        });
+        let (_cancel, cancelled) = tokio::sync::watch::channel(false);
+        let backend = RepoSession::new(
+            dir.path().to_path_buf(),
+            None,
+            panes.clone(),
+            Feed::new(),
+            None,
+            Arc::new(Blocking::default()),
+            cancelled,
+        );
+        let say = || BrowserRequest::Say {
+            pane: "terminal_1".into(),
+            label: "grok".into(),
+            session: None,
+            text: "hello".into(),
+        };
+        let stop = || BrowserRequest::Stop {
+            pane: "terminal_1".into(),
+            label: "grok".into(),
+            session: None,
+        };
+        let body = |answer: &BrowserReply| {
+            assert_eq!(
+                answer.content,
+                clank_web::request::Content::Json,
+                "{answer:?}"
+            );
+            serde_json::from_str::<serde_json::Value>(&answer.body).unwrap()
+        };
+        for request in [say, stop] {
+            *panes.next.lock().unwrap() = Some(Write::Fails(PaneWrite::NotStarted(
+                "a replaced build refuses".into(),
+            )));
+            let refused = ask(&backend, request()).await;
+            assert_eq!(refused.status, 409);
+            assert_eq!(
+                body(&refused),
+                serde_json::json!({"why":"a replaced build refuses"})
+            );
+
+            *panes.next.lock().unwrap() = Some(Write::Fails(PaneWrite::Unknown(
+                "the transport timed out".into(),
+            )));
+            let unknown = ask(&backend, request()).await;
+            assert_eq!(unknown.status, 500);
+            assert_eq!(
+                body(&unknown),
+                serde_json::json!({"code":"outcome_unknown","why":"the transport timed out"})
+            );
+
+            *panes.next.lock().unwrap() = Some(Write::Panics);
+            let panicked = ask(&backend, request()).await;
+            assert_eq!(panicked.status, 500);
+            assert_eq!(body(&panicked)["code"], "outcome_unknown");
+        }
+
+        panes.table.lock().unwrap()[0].id = "terminal_2".into();
+        let moved = ask(&backend, say()).await;
+        assert_eq!(moved.status, 409);
+        assert!(body(&moved)["why"].as_str().unwrap().contains("changed"));
+        assert!(panes.sent.lock().unwrap().is_empty());
     }
 }

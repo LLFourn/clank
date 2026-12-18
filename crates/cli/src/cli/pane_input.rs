@@ -87,14 +87,13 @@ pub(crate) fn stop_argv(pane: &str, tool: clank_core::vocab::Tool) -> Vec<String
 
 /// Interrupt `pane`'s turn with its tool's key, under the pane's lock.
 /// Writes no text, so it needs no reading of the input.
-pub(crate) fn stop_pane(session: &Endpoint, pane: &str, tool: Tool) -> anyhow::Result<()> {
-    let _permit = crate::upgrade::writing()?;
+pub(crate) fn stop_pane(session: &Endpoint, pane: &str, tool: Tool) -> Result<(), PaneWrite> {
+    let _permit =
+        crate::upgrade::writing().map_err(|stale| PaneWrite::NotStarted(stale.to_string()))?;
     run_sync(async {
-        let _lock = lock_pane(session, pane)?;
-        Zellij { session, pane }
-            .write(stop_argv(pane, tool))
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))
+        let _lock =
+            lock_pane(session, pane).map_err(|e| PaneWrite::NotStarted(format!("{e:#}")))?;
+        Zellij { session, pane }.write(stop_argv(pane, tool)).await
     })
 }
 
@@ -887,10 +886,12 @@ pub(crate) fn say_to_pane_for_tool(
     pane: &str,
     tool: Tool,
     text: &Admitted,
-) -> anyhow::Result<()> {
-    let _permit = crate::upgrade::writing()?;
+) -> Result<(), PaneWrite> {
+    let _permit =
+        crate::upgrade::writing().map_err(|stale| PaneWrite::NotStarted(stale.to_string()))?;
     run_sync(async {
-        let _lock = lock_pane(session, pane)?;
+        let _lock =
+            lock_pane(session, pane).map_err(|e| PaneWrite::NotStarted(format!("{e:#}")))?;
         say_on(&Zellij { session, pane }, pane, tool, text).await
     })
 }
@@ -900,19 +901,33 @@ async fn say_on(
     pane: &str,
     tool: Tool,
     text: &Admitted,
-) -> anyhow::Result<()> {
+) -> Result<(), PaneWrite> {
     let Some(argvs) = say_argvs(pane, text.as_str()) else {
         return Ok(());
     };
-    admit_write(term, tool).await.map_err(anyhow::Error::msg)?;
+    admit_write(term, tool)
+        .await
+        .map_err(PaneWrite::NotStarted)?;
     for (i, mut argv) in argvs.into_iter().enumerate() {
         if i == 1 && tool == Tool::Codex {
             tokio::time::sleep(CODEX_PASTE_WINDOW).await;
             argv = codex_submit_argv(pane);
         }
-        term.write(argv).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        term.write(argv)
+            .await
+            .map_err(|failed| in_sequence(i, failed))?;
     }
     Ok(())
+}
+
+/// A failure at write `index` of one sequence. Past the first, earlier
+/// writes ran, so even a write that never started leaves the pane holding
+/// part of the sequence.
+fn in_sequence(index: usize, failed: PaneWrite) -> PaneWrite {
+    match failed {
+        PaneWrite::NotStarted(why) if index == 0 => PaneWrite::NotStarted(why),
+        failed => PaneWrite::Unknown(failed.to_string()),
+    }
 }
 
 /// Type a user command into the pane: `!` and the line as one
@@ -932,11 +947,9 @@ pub(crate) async fn type_user_command(
         return Err(PaneWrite::NotStarted("there was nothing to type".into()));
     };
     for (index, argv) in argvs.into_iter().enumerate() {
-        match term.write(argv).await {
-            Ok(()) => {}
-            Err(PaneWrite::NotStarted(e)) if index == 0 => return Err(PaneWrite::NotStarted(e)),
-            Err(e) => return Err(PaneWrite::Unknown(e.to_string())),
-        }
+        term.write(argv)
+            .await
+            .map_err(|failed| in_sequence(index, failed))?;
     }
     Ok(())
 }
@@ -1971,7 +1984,10 @@ mod tests {
                 assert!(h.keys().is_empty(), "{tool:?} {path:?}");
             }
             let say = fake(screen.clone());
-            assert!(say_on(&say, "7", tool, &Admitted::new("x")).await.is_err());
+            assert!(matches!(
+                say_on(&say, "7", tool, &Admitted::new("x")).await,
+                Err(PaneWrite::NotStarted(_))
+            ));
             assert!(say.written.borrow().is_empty());
         }
         for (tool, screen) in [
@@ -2004,7 +2020,10 @@ mod tests {
                 "{tool:?}: {tried:?}"
             );
             let term = fake(None);
-            assert!(say_on(&term, "7", tool, &text).await.is_err());
+            assert!(matches!(
+                say_on(&term, "7", tool, &text).await,
+                Err(PaneWrite::NotStarted(_))
+            ));
             assert!(
                 h.keys().is_empty() && term.written.borrow().is_empty(),
                 "{tool:?}"
@@ -2053,6 +2072,38 @@ mod tests {
         };
         assert!(matches!(
             type_user_command(&half, "7", &command).await,
+            Err(PaneWrite::Unknown(_))
+        ));
+    }
+
+    /// The web bridge's say is a refusal only while nothing of it ran: a
+    /// first write that never started, or one that may have, keeps its
+    /// class; any failure after the text was written is `Unknown`, even
+    /// one whose own write never started.
+    #[tokio::test(start_paused = true)]
+    async fn a_say_is_refused_only_before_its_first_write_ran() {
+        let say = |answer: fn(usize) -> Result<(), PaneWrite>| async move {
+            let term = Fake {
+                screen: idle(Tool::Claude),
+                answer,
+                written: RefCell::new(Vec::new()),
+            };
+            say_on(&term, "7", Tool::Claude, &Admitted::new("x")).await
+        };
+        assert!(matches!(
+            say(|_| Err(PaneWrite::NotStarted("no zellij".into()))).await,
+            Err(PaneWrite::NotStarted(_))
+        ));
+        assert!(matches!(
+            say(|_| Err(PaneWrite::Unknown("timed out".into()))).await,
+            Err(PaneWrite::Unknown(_))
+        ));
+        assert!(matches!(
+            say(|n| match n {
+                0 => Ok(()),
+                _ => Err(PaneWrite::NotStarted("gone".into())),
+            })
+            .await,
             Err(PaneWrite::Unknown(_))
         ));
     }

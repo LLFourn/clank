@@ -460,7 +460,7 @@ impl Registry {
             });
             if output.send(Output { value, written }).is_err() {
                 return reply(
-                    502,
+                    clank_web::request::OUTCOME_UNKNOWN,
                     "unknown",
                     "The Claude hook stopped. Delivery is unconfirmed; check Terminal.",
                 );
@@ -489,7 +489,7 @@ impl Registry {
             )
         } else {
             reply(
-                502,
+                clank_web::request::OUTCOME_UNKNOWN,
                 "unknown",
                 "Answer delivery is unconfirmed. Check Terminal before trying again.",
             )

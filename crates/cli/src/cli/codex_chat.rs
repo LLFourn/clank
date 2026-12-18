@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
+
+use super::open_zellij::PaneWrite;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{Message, WebSocket, client};
 
@@ -128,16 +130,39 @@ fn route(last: Option<&Value>) -> anyhow::Result<Route> {
 
 /// True when the app-server accepted the message. False when this
 /// Codex installation has no reachable local app-server, so the
-/// caller should use the terminal fallback. Once a mutation is sent,
-/// an error is reported instead of risking a duplicate fallback send.
-pub(crate) fn send(thread: &str, text: &super::pane_input::Admitted) -> anyhow::Result<bool> {
-    let _permit = crate::upgrade::writing()?;
+/// caller should use the terminal fallback. A failure before the first
+/// mutation is `NotStarted`; from it on, `Unknown`, never a fallback that
+/// could send the message twice.
+pub(crate) fn send(thread: &str, text: &super::pane_input::Admitted) -> Result<bool, PaneWrite> {
+    send_on(thread, text, reach, mutate)
+}
+
+fn send_on<C>(
+    thread: &str,
+    text: &super::pane_input::Admitted,
+    reach: impl FnOnce(&str) -> anyhow::Result<Option<(C, Route)>>,
+    mutate: impl FnOnce(&mut C, &str, &str, Route) -> anyhow::Result<()>,
+) -> Result<bool, PaneWrite> {
+    let _permit =
+        crate::upgrade::writing().map_err(|stale| PaneWrite::NotStarted(stale.to_string()))?;
     let text = text.as_str();
     if text.is_empty() {
         return Ok(true);
     }
-    let Some(socket) = connect() else {
+    let Some((mut rpc, route)) =
+        reach(thread).map_err(|e| PaneWrite::NotStarted(format!("{e:#}")))?
+    else {
         return Ok(false);
+    };
+    mutate(&mut rpc, thread, text, route).map_err(|e| PaneWrite::Unknown(format!("{e:#}")))?;
+    Ok(true)
+}
+
+/// The thread's app-server and the route a message takes there, read
+/// without changing anything; `None` when it cannot take the message.
+fn reach(thread: &str) -> anyhow::Result<Option<(Rpc, Route)>> {
+    let Some(socket) = connect() else {
+        return Ok(None);
     };
     let mut rpc = Rpc { socket, next_id: 1 };
     if rpc
@@ -150,28 +175,33 @@ pub(crate) fn send(thread: &str, text: &super::pane_input::Admitted) -> anyhow::
         )
         .is_err()
     {
-        return Ok(false);
+        return Ok(None);
     }
     rpc.notify("initialized", json!({}))?;
     // A control socket can belong to a different app-server than the
     // pane's TUI. Never load a persisted thread into that other server.
     let loaded = match rpc.call("thread/loaded/list", json!({})) {
         Ok(loaded) => loaded,
-        Err(_) => return Ok(false),
+        Err(_) => return Ok(None),
     };
     if !loaded
         .get("data")
         .and_then(Value::as_array)
         .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(thread)))
     {
-        return Ok(false);
+        return Ok(None);
     }
     let last = match rpc.latest_turn(thread) {
         Ok(last) => last,
-        Err(_) => return Ok(false),
+        Err(_) => return Ok(None),
     };
+    let route = route(last.as_ref())?;
+    Ok(Some((rpc, route)))
+}
+
+fn mutate(rpc: &mut Rpc, thread: &str, text: &str, route: Route) -> anyhow::Result<()> {
     let input = json!([{"type": "text", "text": text}]);
-    match route(last.as_ref())? {
+    match route {
         Route::Start => {
             rpc.call("turn/start", json!({"threadId": thread, "input": input}))?;
         }
@@ -207,12 +237,58 @@ pub(crate) fn send(thread: &str, text: &super::pane_input::Admitted) -> anyhow::
             rpc.call("turn/start", json!({"threadId": thread, "input": input}))?;
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nothing was sent while only reads failed, so the remote may say so;
+    /// once a mutation was asked for, its failure leaves the message's fate
+    /// unknown and nothing falls back to typing it again.
+    #[test]
+    fn a_failure_is_a_refusal_only_before_the_first_mutation() {
+        let text = super::super::pane_input::Admitted::new("hello");
+        let unreached = send_on(
+            "t",
+            &text,
+            |_| -> anyhow::Result<Option<((), Route)>> { bail!("Codex active turn has no id") },
+            |_, _, _, _| panic!("nothing is mutated after a failed read"),
+        );
+        assert!(
+            matches!(&unreached, Err(PaneWrite::NotStarted(why)) if why.contains("no id")),
+            "{unreached:?}"
+        );
+        assert!(matches!(
+            send_on(
+                "t",
+                &text,
+                |_| Ok(None::<((), Route)>),
+                |_, _, _, _| panic!("unreached")
+            ),
+            Ok(false)
+        ));
+        let lost = send_on(
+            "t",
+            &text,
+            |_| Ok(Some(((), Route::Start))),
+            |_, _, _, _| bail!("reading Codex turn/start: timed out"),
+        );
+        assert!(
+            matches!(&lost, Err(PaneWrite::Unknown(why)) if why.contains("turn/start")),
+            "{lost:?}"
+        );
+        assert!(matches!(
+            send_on(
+                "t",
+                &text,
+                |_| Ok(Some(((), Route::Start))),
+                |_, _, _, _| Ok(())
+            ),
+            Ok(true)
+        ));
+    }
 
     #[test]
     fn a_final_answer_in_an_active_turn_is_safe_to_release() {

@@ -89,12 +89,13 @@ const intersects = (a, b) => a && b && a.x < b.x + b.width && b.x < a.x + a.widt
          && await page.inputValue('#text') === '', s);
       await dismissAll();
     }
-    await reply(() => new Response('{"code":"outcome_unknown","why":"outcome unknown after dispatch; check the agent before retrying"}', { status: 502, headers: { 'content-type': 'application/json' } }));
+    await reply(() => new Response('{"code":"outcome_unknown","why":"outcome unknown after dispatch; check the agent before retrying"}', { status: 500, headers: { 'content-type': 'application/json' } }));
     await send('clank lost track');
     await settle();
     ok('clank\'s outcome_unknown says clank\'s reason',
        (await page.textContent('#sent')).includes('outcome unknown after dispatch')
-       && await page.locator('.turn.outgoing.uncertain').count() === 1);
+       && !(await page.textContent('#sent')).includes('the connection answered')
+       && await page.locator('.turn.outgoing.uncertain').count() === 1, await page.textContent('#sent'));
     await dismissAll();
 
     // ---- clank's own JSON refusal is "Not sent", and gives the words back
@@ -199,7 +200,7 @@ const intersects = (a, b) => a && b && a.x < b.x + b.width && b.x < a.x + a.widt
     await dismissAll();
     await page.fill('#text', '');
 
-    await reply(() => new Response(JSON.stringify({ code: 'outcome_unknown', why: window.__why }), { status: 502, headers: { 'content-type': 'application/json' } }));
+    await reply(() => new Response(JSON.stringify({ code: 'outcome_unknown', why: window.__why }), { status: 500, headers: { 'content-type': 'application/json' } }));
     await send(longDraft);
     await page.fill('#text', longDraft);
     await settle();
