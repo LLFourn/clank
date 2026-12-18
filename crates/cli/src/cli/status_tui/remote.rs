@@ -992,10 +992,10 @@ mod tests {
         fn subscribe(&self, _ids: &[String]) -> Option<SubscribeChild> {
             None
         }
-        fn say(&self, _pane: &str, _text: &str) -> anyhow::Result<()> {
+        fn say(&self, _pane: &str, _text: &str) -> Result<(), crate::cli::open_zellij::PaneWrite> {
             Ok(())
         }
-        fn stop(&self, _pane: &str) -> anyhow::Result<()> {
+        fn stop(&self, _pane: &str) -> Result<(), crate::cli::open_zellij::PaneWrite> {
             Ok(())
         }
     }
@@ -1305,10 +1305,10 @@ mod tests {
         fn subscribe(&self, _: &[String]) -> Option<SubscribeChild> {
             None
         }
-        fn say(&self, _: &str, _: &str) -> anyhow::Result<()> {
+        fn say(&self, _: &str, _: &str) -> Result<(), crate::cli::open_zellij::PaneWrite> {
             Ok(())
         }
-        fn stop(&self, _: &str) -> anyhow::Result<()> {
+        fn stop(&self, _: &str) -> Result<(), crate::cli::open_zellij::PaneWrite> {
             Ok(())
         }
     }

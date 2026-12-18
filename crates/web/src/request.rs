@@ -139,6 +139,20 @@ impl BrowserRequest {
     }
 }
 
+/// The status of clank's own refusal: nothing was done, and the JSON
+/// body's `why` says why.
+///
+/// Both of clank's error statuses are ones a Cloudflare quick tunnel
+/// passes through with the body intact; it replaces the body of a 502 or
+/// 504 with its own page, and clank's reason with it. Checked live by
+/// `which_error_statuses_keep_their_body_through_a_quick_tunnel`.
+pub const REFUSED: u16 = 409;
+
+/// The status of clank's own answer that a request was dispatched and its
+/// outcome is unknown: the JSON body carries `code: outcome_unknown` and a
+/// `why`. Never a refusal, since retrying it may do the thing twice.
+pub const OUTCOME_UNKNOWN: u16 = 500;
+
 /// The repo's HTTP result. The browser service preserves status and body
 /// instead of treating a successful bridge delivery as an agent receipt.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -169,6 +183,24 @@ impl Content {
 }
 
 impl BrowserReply {
+    /// Clank's refusal: nothing was done, for `why`.
+    pub fn refused(why: impl Into<String>) -> Self {
+        Self {
+            status: REFUSED,
+            content: Content::Json,
+            body: serde_json::json!({ "why": why.into() }).to_string(),
+        }
+    }
+
+    /// Clank's answer that the request may or may not have taken effect.
+    pub fn outcome_unknown(why: impl Into<String>) -> Self {
+        Self {
+            status: OUTCOME_UNKNOWN,
+            content: Content::Json,
+            body: serde_json::json!({ "code": "outcome_unknown", "why": why.into() }).to_string(),
+        }
+    }
+
     pub fn into_value(self) -> serde_json::Value {
         serde_json::to_value(self).expect("browser reply serializes")
     }

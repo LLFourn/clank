@@ -353,14 +353,10 @@ impl WebService {
         };
         match outcome {
             Ok(ActionResult::Completed { value }) => match BrowserReply::from_value(value) {
-                Ok(answer) => reply(
-                    StatusCode::from_u16(answer.status).expect("validated status"),
-                    answer.body,
-                    answer.content.mime(),
-                ),
+                Ok(reply) => answer(reply),
                 Err(_) => unknown_outcome(),
             },
-            Ok(ActionResult::Refused { why }) => json_why(StatusCode::CONFLICT, &why),
+            Ok(ActionResult::Refused { why }) => refused(&why),
             Err(CallError::Disconnected) => json_why(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "repo connector is disconnected",
@@ -407,14 +403,10 @@ impl WebService {
         };
         match outcome {
             Ok(ActionResult::Completed { value }) => match BrowserReply::from_value(value) {
-                Ok(answer) => reply(
-                    StatusCode::from_u16(answer.status).expect("validated status"),
-                    answer.body,
-                    answer.content.mime(),
-                ),
+                Ok(reply) => answer(reply),
                 Err(_) => unknown_outcome(),
             },
-            Ok(ActionResult::Refused { why }) => json_why(StatusCode::CONFLICT, &why),
+            Ok(ActionResult::Refused { why }) => refused(&why),
             Err(CallError::Disconnected) => json_why(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "repo connector is disconnected",
@@ -530,14 +522,20 @@ fn json_why(status: StatusCode, why: &str) -> Reply {
 }
 
 fn unknown_outcome() -> Reply {
+    answer(BrowserReply::outcome_unknown(
+        "outcome unknown after dispatch; check the agent before retrying",
+    ))
+}
+
+fn refused(why: &str) -> Reply {
+    answer(BrowserReply::refused(why))
+}
+
+fn answer(answer: BrowserReply) -> Reply {
     reply(
-        StatusCode::BAD_GATEWAY,
-        serde_json::json!({
-            "code": "outcome_unknown",
-            "why": "outcome unknown after dispatch; check the agent before retrying"
-        })
-        .to_string(),
-        "application/json",
+        StatusCode::from_u16(answer.status).expect("validated status"),
+        answer.body,
+        answer.content.mime(),
     )
 }
 
@@ -1357,7 +1355,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let response = String::from_utf8(response).unwrap();
-        assert!(response.starts_with("HTTP/1.1 502"), "{response}");
+        assert!(response.starts_with("HTTP/1.1 500"), "{response}");
         assert!(response.contains("outcome_unknown"), "{response}");
 
         let hanging_body = r#"{"pane":"terminal_1","label":"agent","session":"s1","text":"hang"}"#;
@@ -1384,7 +1382,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(unknown.starts_with("HTTP/1.1 502"), "{unknown}");
+        assert!(unknown.starts_with("HTTP/1.1 500"), "{unknown}");
         assert!(unknown.contains("outcome_unknown"), "{unknown}");
         let closed = tokio::time::timeout(Duration::from_secs(3), next_page_frame(&mut browser))
             .await

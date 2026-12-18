@@ -47,9 +47,11 @@ the clamped status and failure reason never overlap the input or the
 transcript text.
 
 `actions.js` drives the block answer, queue add, stash restore and pane
-reopen handlers with a proxy's HTML 502, clank's JSON refusal, a request that
-never got an answer and a successful answer whose body was lost: only the
-refusal reads as one, each unknown names what to check before retrying, the
+reopen handlers with a proxy's HTML 502, clank's JSON refusal, clank's JSON
+`outcome_unknown` (block answers and reopen), a request that never got an
+answer and a successful answer whose body was lost: only the refusal reads as
+one, clank's unknown shows clank's why, each unknown names what to check
+before retrying, the
 form keeps its input and exactly one request goes.
 
 `messages.js` checks the real page's event timeline against synthetic custody

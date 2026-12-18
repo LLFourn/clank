@@ -24,6 +24,7 @@ const STUB = (edge) => {
     switch (window.__mode) {
       case 'edge': return new Response(window.__edge, { status: 502, headers: { 'content-type': 'text/html; charset=UTF-8' } });
       case 'refuse': return window.__refuse(window.__why);
+      case 'unknown': return json({ code: 'outcome_unknown', why: window.__why }, 500);
       case 'reject': throw new TypeError('Load failed');
       case 'lost': return new Response('{"message": "pane re', { status: 200, headers: { 'content-type': 'application/json' } });
     }
@@ -40,6 +41,7 @@ const UNKNOWN = {
 const judge = (label, said, mode, check, why) => {
   ok(`${label}: no markup`, !/[<>]|DOCTYPE|cf-wrapper/i.test(said), said);
   if (mode === 'refuse') ok(`${label}: clank's refusal is its why`, said === why, said);
+  else if (mode === 'unknown') ok(`${label}: clank's unknown is its why`, said === `Outcome unknown: ${why} — check ${check} before retrying`, said);
   else ok(`${label}: an honest unknown`, said === `Outcome unknown: ${UNKNOWN[mode]} — check ${check} before retrying`, said);
 };
 
@@ -54,7 +56,7 @@ const judge = (label, said, mode, check, why) => {
           blocks: [{ agent: 'claude', name: 'which-option', question: 'Which option?' }], rows: [] },
       });
       await page.evaluate((d) => window.__send('status', d), frame);
-      for (const mode of ['edge', 'refuse', 'reject']) {
+      for (const mode of ['edge', 'refuse', 'unknown', 'reject']) {
         await page.evaluate(([m, w]) => { window.__mode = m; window.__why = w; }, [mode, 'the question changed']);
         await page.evaluate(() => { document.querySelector('#strip .block-error').textContent = ''; });
         const before = await attempts(page, '/blocks/answer');
@@ -141,7 +143,7 @@ const judge = (label, said, mode, check, why) => {
       await page.click('#who');
       await page.click('.picker .opt[data-key="pin:grok"]');
       await page.click('#mode-settings');
-      for (const mode of ['edge', 'refuse', 'reject', 'lost']) {
+      for (const mode of ['edge', 'refuse', 'unknown', 'reject', 'lost']) {
         await page.evaluate(([m, w]) => { window.__mode = m; window.__why = w; }, [mode, 'zellij refused to create a pane']);
         const before = await attempts(page, '/agents/reopen');
         await page.click('#settings-rows .member[data-label="grok"] button[data-do="reopen"]');

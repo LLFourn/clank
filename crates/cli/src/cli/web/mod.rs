@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::cli::codex_chat;
-use crate::cli::open_zellij::{self, PaneMeta, SubscribeChild};
+use crate::cli::open_zellij::{self, PaneMeta, PaneWrite, SubscribeChild};
 use crate::cli::zellij_endpoint::Session;
 pub(crate) use bridge_instance::AdminState;
 pub(crate) use bridge_instance::BridgeInstance;
@@ -43,9 +43,9 @@ pub(crate) trait Panes: Send + Sync + 'static {
     /// when zellij does not answer.
     fn table(&self) -> Option<Vec<PaneMeta>>;
     fn subscribe(&self, ids: &[String]) -> Option<SubscribeChild>;
-    fn say(&self, pane: &str, text: &str) -> anyhow::Result<()>;
+    fn say(&self, pane: &str, text: &str) -> Result<(), PaneWrite>;
     /// Interrupt the pane — Escape, the way its own user would.
-    fn stop(&self, pane: &str) -> anyhow::Result<()>;
+    fn stop(&self, pane: &str) -> Result<(), PaneWrite>;
     /// An independent read of these panes' current viewports, taken by
     /// a subscription of its own and given up at `deadline`. `None` when
     /// it could not be taken.
@@ -113,17 +113,18 @@ fn say_with(
     table: &[PaneMeta],
     pane: &str,
     text: &str,
-    native: impl FnOnce(&str, &crate::cli::pane_input::Admitted) -> anyhow::Result<bool>,
+    native: impl FnOnce(&str, &crate::cli::pane_input::Admitted) -> Result<bool, PaneWrite>,
     terminal: impl FnOnce(
         clank_core::vocab::Tool,
         &crate::cli::pane_input::Admitted,
-    ) -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
+    ) -> Result<(), PaneWrite>,
+) -> Result<(), PaneWrite> {
     use clank_core::vocab::Tool;
     // Before either route: a host on a replaced build says nothing to an
     // agent, natively or typed.
-    let _permit = crate::upgrade::writing()?;
-    let tool = pane_tool(repo, table, pane)?;
+    let _permit =
+        crate::upgrade::writing().map_err(|stale| PaneWrite::NotStarted(stale.to_string()))?;
+    let tool = pane_tool(repo, table, pane).map_err(not_started)?;
     let admitted = crate::cli::pane_input::Admitted::new(text);
     if tool == Tool::Codex {
         let label = table
@@ -140,6 +141,10 @@ fn say_with(
         }
     }
     terminal(tool, &admitted)
+}
+
+fn not_started(error: anyhow::Error) -> PaneWrite {
+    PaneWrite::NotStarted(format!("{error:#}"))
 }
 
 impl Zellij {
@@ -198,9 +203,12 @@ impl Panes for Zellij {
             deadline,
         )
     }
-    fn say(&self, pane: &str, text: &str) -> anyhow::Result<()> {
+    fn say(&self, pane: &str, text: &str) -> Result<(), PaneWrite> {
         let panes = open_zellij::snapshot_panes(self.session.endpoint()).ok_or_else(|| {
-            anyhow::anyhow!("zellij did not answer for session `{}`", self.session)
+            PaneWrite::NotStarted(format!(
+                "zellij did not answer for session `{}`",
+                self.session
+            ))
         })?;
         let table = self.scoped_table(&panes);
         say_with(
@@ -219,12 +227,15 @@ impl Panes for Zellij {
             },
         )
     }
-    fn stop(&self, pane: &str) -> anyhow::Result<()> {
+    fn stop(&self, pane: &str) -> Result<(), PaneWrite> {
         let panes = open_zellij::snapshot_panes(self.session.endpoint()).ok_or_else(|| {
-            anyhow::anyhow!("zellij did not answer for session `{}`", self.session)
+            PaneWrite::NotStarted(format!(
+                "zellij did not answer for session `{}`",
+                self.session
+            ))
         })?;
         let table = self.scoped_table(&panes);
-        let tool = pane_tool(&self.repo, &table, pane)?;
+        let tool = pane_tool(&self.repo, &table, pane).map_err(not_started)?;
         crate::cli::pane_input::stop_pane(self.session.endpoint(), pane, tool)
     }
 }
@@ -1634,18 +1645,29 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                format!("{refused:#}").contains(crate::upgrade::STALE_BADGE),
-                "{refused:#}"
+                matches!(&refused, PaneWrite::NotStarted(why) if why.contains(crate::upgrade::STALE_BADGE)),
+                "{refused:?}"
             );
         }
         assert_eq!((natively, by_typing), (0, 0));
         let endpoint = crate::cli::zellij_endpoint::Endpoint::fixture_here("/nowhere");
-        let stopped =
-            crate::cli::pane_input::stop_pane(&endpoint, "terminal_1", Tool::Claude).unwrap_err();
-        assert!(
-            format!("{stopped:#}").contains(crate::upgrade::STALE_BADGE),
-            "{stopped:#}"
-        );
+        let admitted = crate::cli::pane_input::Admitted::new("carry on");
+        for refused in [
+            crate::cli::pane_input::stop_pane(&endpoint, "terminal_1", Tool::Claude).unwrap_err(),
+            crate::cli::pane_input::say_to_pane_for_tool(
+                &endpoint,
+                "terminal_1",
+                Tool::Claude,
+                &admitted,
+            )
+            .unwrap_err(),
+            crate::cli::codex_chat::send("thread-0001", &admitted).unwrap_err(),
+        ] {
+            assert!(
+                matches!(&refused, PaneWrite::NotStarted(why) if why.contains(crate::upgrade::STALE_BADGE)),
+                "{refused:?}"
+            );
+        }
     }
 
     /// The tail reading its transcript is not a change to it, and a
@@ -1861,10 +1883,10 @@ mod tests {
                 .ok()?;
                 Some(SubscribeChild::from_child(child))
             }
-            fn say(&self, _: &str, _: &str) -> anyhow::Result<()> {
+            fn say(&self, _: &str, _: &str) -> Result<(), PaneWrite> {
                 Ok(())
             }
-            fn stop(&self, _: &str) -> anyhow::Result<()> {
+            fn stop(&self, _: &str) -> Result<(), PaneWrite> {
                 Ok(())
             }
             fn sample(&self, _: &[String], _: Duration) -> Option<BTreeMap<String, Vec<String>>> {
