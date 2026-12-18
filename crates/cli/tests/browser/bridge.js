@@ -27,5 +27,23 @@ const { open, done, facts, agent, panes, turns, text } = require('./harness');
     assert.equal(errors.length, 0, errors.join('; '));
     console.log('PASS large browser frames, full display, stale/live connection notices, same-socket recovery');
     await browser.close();
+
+    // A first visit: uncached assets put `pageshow` after the socket
+    // opened, so the page closes it with the replay still in flight.
+    // The stub plays the browser (nothing more is delivered on a socket
+    // the page closed) and the tunnel (whose edge never reports it closed).
+    const fresh = await open();
+    await fresh.page.waitForFunction(() => document.querySelector('#doing').textContent.includes('waiting'));
+    await fresh.page.evaluate(() => {
+      const first = window.__sock;
+      first.readyState = 1;
+      first.close = () => { first.readyState = 2; first.onmessage = () => {}; };
+      dispatchEvent(new Event('pageshow'));
+    });
+    await fresh.page.evaluate(d => window.__send('status', d), facts([agent('grok', 'master')]));
+    assert.notEqual(await fresh.page.locator('#empty').textContent(), 'Waiting for this session…');
+    assert.equal(fresh.errors.length, 0, fresh.errors.join('; '));
+    console.log('PASS a page that closes its own socket hears its session without that socket closing');
+    await fresh.browser.close();
   } finally { await done(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1945,7 +1945,7 @@
   // and this page catches up on what it missed, then ask at once.
   function resync() {
     if (document.visibilityState !== 'visible') { verifyTick(); return; }
-    if (socket && socket.readyState === 1) { retry = -1; socket.close(); }
+    if (socket && socket.readyState === 1) reconnect();
     verifyTick(true);
   }
   document.addEventListener('visibilitychange', resync);
@@ -2616,6 +2616,18 @@
     const handler = handlers[event];
     if (!handler || !data) return;
     try { handler(JSON.parse(data)); } catch (err) { console.error(event, err); }
+  }
+
+  // A socket this page ends itself is let go of at once: through a
+  // Cloudflare tunnel that close never completes, and waiting for its
+  // `onclose` left a first visit, whose `pageshow` comes after the
+  // socket opened, never hearing its session.
+  function reconnect() {
+    const old = socket;
+    old.onopen = old.onmessage = old.onclose = old.onerror = null;
+    try { old.close(); } catch (err) {}
+    live = false; paintHeader();
+    if (!door.sealed) connect();
   }
 
   function connect() {
