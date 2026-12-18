@@ -2970,6 +2970,51 @@ pub(crate) fn rename_tab(ep: &Endpoint, id: u32, name: &str) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
+/// `action new-pane` for a floating pane titled `title`, running
+/// `command` from `cwd` and closing when it exits. `command` follows
+/// `--`, so zellij takes every word of it literally.
+pub(crate) fn floating_pane_argv(title: &str, cwd: &Path, command: &[String]) -> Vec<String> {
+    let mut argv: Vec<String> = [
+        "action",
+        "new-pane",
+        "--floating",
+        "--close-on-exit",
+        "--name",
+        title,
+        "--cwd",
+    ]
+    .map(String::from)
+    .into();
+    argv.push(cwd.to_string_lossy().into_owned());
+    argv.push("--".to_string());
+    argv.extend(command.iter().cloned());
+    argv
+}
+
+/// Open [`floating_pane_argv`] in `ep`'s session; `Err` is zellij's
+/// reason it did not.
+pub(crate) fn open_floating_pane(
+    ep: &Endpoint,
+    title: &str,
+    cwd: &Path,
+    command: &[String],
+) -> Result<(), String> {
+    let argv = floating_pane_argv(title, cwd, command);
+    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    match zellij_sync(ep, &refs) {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(if err.is_empty() {
+                format!("zellij {}", out.status)
+            } else {
+                err
+            })
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// This session's tabs by stable id, with their names; `None` when the
 /// listing fails or does not parse.
 pub(crate) fn list_tabs(ep: &Endpoint) -> Option<Vec<(u32, String)>> {
@@ -5165,6 +5210,37 @@ ttys004   zellij attach clank-foo
         assert!(
             !argv.iter().any(|a| a == "--stacked"),
             "placement is the layout's, applied after: {argv:?}"
+        );
+    }
+
+    /// A file's pane floats, is titled, closes with its program, and
+    /// runs every word of the command after `--` as given.
+    #[test]
+    fn a_floating_pane_runs_its_command_literally_and_closes_on_exit() {
+        let command = [
+            "my-ed".to_string(),
+            "--title".to_string(),
+            "a b".to_string(),
+            "/repo dir/src/a b.rs".to_string(),
+        ];
+        let argv = floating_pane_argv("a b.rs", Path::new("/repo dir"), &command);
+        assert_eq!(
+            argv,
+            [
+                "action",
+                "new-pane",
+                "--floating",
+                "--close-on-exit",
+                "--name",
+                "a b.rs",
+                "--cwd",
+                "/repo dir",
+                "--",
+                "my-ed",
+                "--title",
+                "a b",
+                "/repo dir/src/a b.rs",
+            ]
         );
     }
 

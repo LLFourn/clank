@@ -19,6 +19,10 @@ pub struct Config {
     pub finish: FinishConfig,
     /// The monitor's recovery of agents nothing is waking.
     pub recovery: RecoveryConfig,
+    /// The program `clank tui` opens a commit's file in, by lowercase
+    /// extension without its dot (`md`, `rs`): an argv word list the
+    /// file's path is appended to. Layered per extension.
+    pub open: BTreeMap<String, Vec<String>>,
 }
 
 /// Recovery config, from `.clank/config.json#/recovery`. Each duration is
@@ -139,6 +143,8 @@ struct ConfigFile {
     finish: Option<FinishFile>,
     #[serde(default)]
     recovery: Option<RecoveryFile>,
+    #[serde(default)]
+    open: Option<BTreeMap<String, Vec<String>>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -542,6 +548,17 @@ fn apply_layer(
     {
         cfg.finish.autosquash = v;
         present.insert("finish.autosquash".to_string());
+    }
+    for (ext, argv) in parsed.open.unwrap_or_default() {
+        if argv.first().is_none_or(|program| program.is_empty()) {
+            return Err(clank_user_config::versioned::Refusal::malformed(
+                &path,
+                format!("open.{ext}: names no program"),
+            ));
+        }
+        let key = ext.trim_start_matches('.').to_ascii_lowercase();
+        present.insert(format!("open.{key}"));
+        cfg.open.insert(key, argv);
     }
     let recovery = parsed.recovery.unwrap_or_default();
     for (key, raw) in [
@@ -1854,6 +1871,42 @@ mod tests {
                 .stall(),
             None
         );
+    }
+
+    /// `open.<ext>` is an argv list per extension, keyed without case or
+    /// a leading dot; the repo's entry replaces the user's for that
+    /// extension only, and an entry naming no program is refused.
+    #[test]
+    fn open_programs_layer_per_extension() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        assert!(load_isolated(tmp.path()).open.is_empty());
+        write(
+            &home.path().join(".clank/config.json"),
+            r#"{"open":{"md":["glow","-p"],"rs":["hx"]}}"#,
+        );
+        write(
+            &tmp.path().join(".clank/config.json"),
+            r#"{"open":{".RS":["nvim","-c","set ro"]}}"#,
+        );
+        let cfg = load_with_home(tmp.path(), Some(home.path())).unwrap();
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            cfg.open,
+            BTreeMap::from([
+                ("md".to_string(), words(&["glow", "-p"])),
+                ("rs".to_string(), words(&["nvim", "-c", "set ro"])),
+            ])
+        );
+        write(
+            &tmp.path().join(".clank/config.json"),
+            r#"{"open":{"rs":[]}}"#,
+        );
+        let err = format!(
+            "{:#}",
+            load_with_home(tmp.path(), Some(home.path())).unwrap_err()
+        );
+        assert!(err.contains("open.rs: names no program"), "{err}");
     }
 
     #[test]

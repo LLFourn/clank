@@ -1604,6 +1604,31 @@ the monitor moves none of them.
 Set these with `clank config <key> <value>` for the repo, or with `--global`
 for every repo (`~/.clank/config.json`); a repo value shadows the global one.
 
+## Opening a commit's files
+
+On a commit's page in `clank tui`, ↓ past the buttons walks the files the
+commit changed, then the message beneath them; Enter on a file opens it in a
+floating zellij pane that closes when its program exits. It opens the file as
+it is in the worktree. A file gone from the worktree opens as a read-only copy
+of the commit's version, named `<name>@<short sha>.<ext>`; one the commit
+itself deleted has no version there, and the page says so. A path that leads
+out of the repo, through a link or otherwise, is refused.
+
+Markdown opens in `glow -p` or `mdcat --paging`, or, with neither installed,
+as a page clank renders and hands to your browser. Anything else opens in
+`$VISUAL`, then `$EDITOR` (split into words as git does, never run by a
+shell), then the first of `nvim`, `vim`, `nano` and `vi` installed. To choose
+per extension, write `open` in `~/.clank/config.json` or the repo's
+`.clank/config.json` by hand; each value is the program's words, and the
+file's path is added last:
+
+```json
+{ "open": { "md": ["nvim", "-R"], "rs": ["hx"] } }
+```
+
+A program named here or in `$VISUAL`/`$EDITOR` that is not installed is
+reported, not replaced. Outside zellij the page says it cannot open a pane.
+
 ## Extra wake sources
 
 Standing wake sources are managed with `clank events watch`. By default they

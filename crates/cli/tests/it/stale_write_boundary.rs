@@ -254,6 +254,11 @@ const UNGATED: &[(&str, &str, &str)] = &[
         "OWN: the TUI's lease on its repo",
     ),
     (
+        "cli/status_tui/open_file.rs",
+        "write_whole",
+        "OWN: a copy or rendered page of a file the person opened, in the runtime directory, for the editor or browser it was handed to; no clank process reads it",
+    ),
+    (
         "cli/status_tui/remote_owner.rs",
         "sweep",
         "OWN: requests left for TUIs that are gone",

@@ -3533,6 +3533,7 @@ pub(super) struct CommitLayout {
     pub(super) lines: Vec<String>,
     /// First content line (the verdict-mark row) of each reviewer's block.
     pub(super) review_line: std::collections::BTreeMap<String, usize>,
+    pub(super) file_line: std::collections::BTreeMap<String, usize>,
 }
 
 /// Everything the commit document renders, borrowed from a
@@ -3558,10 +3559,16 @@ pub(super) fn commit_doc(d: &CommitDetail) -> CommitDoc<'_> {
 
 /// The commit document (the SINGLE layout source): hash, subject,
 /// stats, message, then each reviewer's verdict mark + full feedback
-/// body. Records the first line of each reviewer's block by author so
-/// the review-focus scroll lands on the SAME lines the page windows (no
-/// second function re-deriving positions that could drift).
-pub(super) fn build_commit_lines(doc: &CommitDoc<'_>, cols: usize) -> CommitLayout {
+/// body, with the row of the file at `selected` wearing the selection
+/// band. Records the first line of each reviewer's block by author, and
+/// each file's row by path, so the review focus and the file cursor
+/// land on the SAME lines the page windows (no second function
+/// re-deriving positions that could drift).
+pub(super) fn build_commit_lines(
+    doc: &CommitDoc<'_>,
+    selected: Option<&str>,
+    cols: usize,
+) -> CommitLayout {
     let CommitDoc {
         short_sha,
         subject,
@@ -3571,6 +3578,7 @@ pub(super) fn build_commit_lines(doc: &CommitDoc<'_>, cols: usize) -> CommitLayo
     } = *doc;
     let mut lines: Vec<String> = Vec::new();
     let mut review_line = std::collections::BTreeMap::new();
+    let mut file_line = std::collections::BTreeMap::new();
     // The hash is IDENTITY, not content: its own dim line, so the title
     // wraps flush-left at full width instead of hanging in a sha-wide
     // gutter (tui-commit-overlay-stats, lloyd).
@@ -3607,7 +3615,13 @@ pub(super) fn build_commit_lines(doc: &CommitDoc<'_>, cols: usize) -> CommitLayo
             let path = middle_truncate_path(&st.path, cols.saturating_sub(count_width + 3).max(8));
             let mut spans = vec![plain(format!("  {path}  "))];
             spans.extend(counts);
-            lines.push(emit(&spans, "", cols));
+            file_line.insert(st.path.clone(), lines.len());
+            lines.push(row_line(
+                &spans,
+                selected == Some(st.path.as_str()),
+                "",
+                cols,
+            ));
         }
         lines.push(emit(
             &[dim(format!(
@@ -3641,7 +3655,11 @@ pub(super) fn build_commit_lines(doc: &CommitDoc<'_>, cols: usize) -> CommitLayo
             lines.push(emit(&[dim(line)], "", cols));
         }
     }
-    CommitLayout { lines, review_line }
+    CommitLayout {
+        lines,
+        review_line,
+        file_line,
+    }
 }
 
 /// A commit's page: its rows over its document
@@ -3687,19 +3705,47 @@ pub(super) fn render_commit_page(
             danger: false,
         })
         .collect();
+    let file = cp.file().filter(|_| sel == document_focus(actions));
+    let said = cp.said.as_deref().map(|s| format!("  {s}"));
     let document = Document {
-        lines: build_commit_lines(&commit_doc(&cp.detail), cols).lines,
+        lines: build_commit_lines(&commit_doc(&cp.detail), file, cols).lines,
         scroll: cp.scroll,
+        keys: match file {
+            Some(_) => DocKeys {
+                rule: "↑↓ select · ⏎ open",
+                footer: said.clone().unwrap_or_else(|| FILE_FOOTER.to_string()),
+            },
+            None => DocKeys::prose(said.clone()),
+        },
     };
-    menu_over_document(
-        head,
-        &menu,
-        sel,
-        document,
-        "  ↑↓ move · ⏎ select · esc back",
-        rows,
-        cols,
-    )
+    let hint = said.unwrap_or_else(|| "  ↑↓ move · ⏎ select · esc back".to_string());
+    menu_over_document(head, &menu, sel, document, &hint, rows, cols)
+}
+
+const FILE_FOOTER: &str = "  ↑↓ move · ⏎ open · esc back";
+
+/// The scroll that keeps `path`'s row in view of a focused document
+/// `rows` tall, moving `scroll` as little as it can.
+pub(super) fn commit_file_scroll(
+    doc: &CommitDoc<'_>,
+    path: &str,
+    scroll: usize,
+    rows: usize,
+    cols: usize,
+) -> usize {
+    let layout = build_commit_lines(doc, None, cols);
+    let Some(&line) = layout.file_line.get(path) else {
+        return scroll;
+    };
+    let viewport = rows.saturating_sub(2).max(1);
+    let shown = scroll.min(layout.lines.len().saturating_sub(viewport));
+    if line < shown {
+        line
+    } else if line >= shown + viewport {
+        line + 1 - viewport
+    } else {
+        shown
+    }
 }
 
 /// The scroll offset that brings reviewer `author`'s feedback to the top
@@ -3707,7 +3753,7 @@ pub(super) fn render_commit_page(
 /// topmost reviewer block, then 0. Derived from the SAME layout the
 /// page windows, so the focus can't drift from what's drawn.
 pub(super) fn commit_review_offset(doc: &CommitDoc<'_>, author: &str, cols: usize) -> usize {
-    let layout = build_commit_lines(doc, cols);
+    let layout = build_commit_lines(doc, None, cols);
     layout
         .review_line
         .get(author)
@@ -4342,14 +4388,34 @@ pub(super) fn render_plan_detail(
     let document = Document {
         lines: body_lines,
         scroll: pp.scroll,
+        keys: DocKeys::prose(None),
     };
     menu_over_document(out, &menu, sel, document, hint, rows, cols)
 }
 
-/// The document beneath a page's menu, and how far it is scrolled.
+/// The document beneath a page's menu, how far it is scrolled, and the
+/// keys it shows while it has focus.
 struct Document {
     lines: Vec<String>,
     scroll: usize,
+    keys: DocKeys,
+}
+
+/// A focused document's key hints: on its rule, and pinned beneath it.
+struct DocKeys {
+    rule: &'static str,
+    footer: String,
+}
+
+impl DocKeys {
+    /// A document that only scrolls; `said` replaces the footer.
+    fn prose(said: Option<String>) -> Self {
+        Self {
+            rule: DOC_HINT,
+            footer: said
+                .unwrap_or_else(|| "  ↑↓ scroll · ↑ at the top returns · esc back".to_string()),
+        }
+    }
 }
 
 /// A page that is a menu over a document: `out` (its title lines), then
@@ -4369,6 +4435,7 @@ fn menu_over_document(
     let Document {
         lines: body_lines,
         scroll,
+        keys,
     } = document;
     let doc_focused = sel >= menu.len();
     // FOCUSED: the document takes the whole pane. Sharing it with the
@@ -4377,8 +4444,8 @@ fn menu_over_document(
     // you walked down there (one-menu-not-five).
     if doc_focused {
         let mut doc = vec![match scroll > 0 {
-            true => region_rule_elevated("document", DOC_HINT, true, cols),
-            false => region_rule("document", DOC_HINT, true, cols),
+            true => region_rule_elevated("document", keys.rule, true, cols),
+            false => region_rule("document", keys.rule, true, cols),
         }];
         let viewport = rows.saturating_sub(2);
         let total = 1 + body_lines.len() + 1;
@@ -4388,13 +4455,7 @@ fn menu_over_document(
             doc.push(String::new());
         }
         doc.truncate(rows.saturating_sub(1));
-        doc.push(emit(
-            &[dim(
-                "  ↑↓ scroll · ↑ at the top returns · esc back".to_string()
-            )],
-            "",
-            cols,
-        ));
+        doc.push(emit(&[dim(keys.footer)], "", cols));
         return (doc, total);
     }
 
@@ -13699,6 +13760,7 @@ mod tests {
                 &[],
                 &reviews,
             ),
+            None,
             60,
         )
         .lines;
@@ -13747,6 +13809,7 @@ mod tests {
                 &stats,
                 &reviews,
             ),
+            None,
             80,
         );
         let vis: Vec<String> = layout.lines.iter().map(|l| visible(l)).collect();
@@ -13807,7 +13870,7 @@ mod tests {
         let subject =
             "[a-really-long-plan-name] make the thing work end to end without going off the screen";
         let cols = 40;
-        let lines = build_commit_lines(&doc("abc1234", subject, "", &[], &[]), cols).lines;
+        let lines = build_commit_lines(&doc("abc1234", subject, "", &[], &[]), None, cols).lines;
         let visibles: Vec<String> = lines.iter().map(|l| visible(l)).collect();
         let joined = visibles.join("\n");
         // Every word of the subject survives (nothing dropped to an
@@ -13869,6 +13932,8 @@ mod tests {
             },
             plan: plan.map(|s| crate::lifecycle::PlanKey::parse(s).unwrap()),
             scroll: 0,
+            file: None,
+            said: None,
             left_at: 0,
         }
     }
@@ -13923,7 +13988,7 @@ mod tests {
             let (key, label) = commit_action_key(&actions, i).expect("every action has a key");
             shown.push(label);
             assert_eq!(
-                commit_page_nav(0, &actions, key, 10, 0),
+                commit_page_nav(0, &actions, &[], None, key, 10, 0),
                 CommitNav::Act(a.clone()),
                 "{a:?} shows `{label}`"
             );
@@ -13969,32 +14034,32 @@ mod tests {
         let actions = commit_actions(&cp.plan);
         let doc = document_focus(&actions);
         assert_eq!(
-            commit_page_nav(doc - 1, &actions, Key::Down, 10, 0),
+            commit_page_nav(doc - 1, &actions, &[], None, Key::Down, 10, 0),
             CommitNav::Sel(doc)
         );
         assert_eq!(
-            commit_page_nav(doc, &actions, Key::Down, 10, 0),
+            commit_page_nav(doc, &actions, &[], None, Key::Down, 10, 0),
             CommitNav::Scroll(1)
         );
         assert_eq!(
-            commit_page_nav(doc, &actions, Key::Up, 10, 4),
+            commit_page_nav(doc, &actions, &[], None, Key::Up, 10, 4),
             CommitNav::Scroll(-1)
         );
         assert_eq!(
-            commit_page_nav(doc, &actions, Key::Up, 10, 0),
+            commit_page_nav(doc, &actions, &[], None, Key::Up, 10, 0),
             CommitNav::Sel(doc - 1)
         );
         assert_eq!(
-            commit_page_nav(doc, &actions, Key::Enter, 10, 0),
+            commit_page_nav(doc, &actions, &[], None, Key::Enter, 10, 0),
             CommitNav::None
         );
         assert_eq!(
-            commit_page_nav(doc, &actions, Key::Quit, 10, 0),
+            commit_page_nav(doc, &actions, &[], None, Key::Quit, 10, 0),
             CommitNav::Act(CommitAction::Back),
             "q leaves the page, not the TUI"
         );
         assert_eq!(
-            commit_page_nav(1, &actions, Key::Enter, 10, 0),
+            commit_page_nav(1, &actions, &[], None, Key::Enter, 10, 0),
             CommitNav::Act(CommitAction::OpenPlan(key("foo")))
         );
 
@@ -14004,6 +14069,185 @@ mod tests {
                 .iter()
                 .any(|l| visible(l).contains("open in browser")),
             "focused, the document has the pane"
+        );
+    }
+
+    fn stat(path: &str) -> crate::git_io::FileStat {
+        crate::git_io::FileStat {
+            path: path.to_string(),
+            added: Some(1),
+            removed: Some(0),
+        }
+    }
+
+    fn commit_page_with_files(paths: &[&str]) -> CommitPage {
+        let mut cp = commit_page(Some("foo"));
+        cp.detail.stats = paths.iter().map(|p| stat(p)).collect();
+        cp
+    }
+
+    /// The document's cursor walks the file rows between the buttons
+    /// and the prose, and every key the page had still does what it
+    /// did: the hotkeys fire, Esc and q leave, PgDn scrolls.
+    #[test]
+    fn the_commit_files_take_the_cursor_between_the_buttons_and_the_prose() {
+        let cp = commit_page_with_files(&["a.rs", "b.rs", "c.rs"]);
+        let files = &cp.detail.stats;
+        let actions = commit_actions(&cp.plan);
+        let doc = document_focus(&actions);
+        let nav =
+            |sel, file, key, scroll| commit_page_nav(sel, &actions, files, file, key, 10, scroll);
+        let file = |p: &str| CommitNav::File(p.to_string());
+        assert_eq!(nav(doc - 1, None, Key::Down, 0), file("a.rs"));
+        assert_eq!(nav(doc, Some("a.rs"), Key::Down, 0), file("b.rs"));
+        assert_eq!(
+            nav(doc, Some("c.rs"), Key::Down, 0),
+            CommitNav::Prose,
+            "past the last file is the prose, never the summary line"
+        );
+        assert_eq!(nav(doc, None, Key::Down, 0), CommitNav::Scroll(1));
+        assert_eq!(nav(doc, None, Key::Up, 3), CommitNav::Scroll(-1));
+        assert_eq!(nav(doc, None, Key::Up, 0), file("c.rs"));
+        assert_eq!(nav(doc, Some("b.rs"), Key::Up, 0), file("a.rs"));
+        assert_eq!(nav(doc, Some("a.rs"), Key::Up, 0), CommitNav::Sel(doc - 1));
+        assert_eq!(
+            nav(doc, Some("b.rs"), Key::Enter, 0),
+            CommitNav::Open("b.rs".to_string())
+        );
+        assert_eq!(nav(doc, None, Key::Enter, 0), CommitNav::None);
+        assert_eq!(
+            nav(doc, Some("b.rs"), Key::PageDown, 0),
+            CommitNav::Scroll(10)
+        );
+        assert_eq!(
+            nav(doc, Some("b.rs"), Key::Html, 0),
+            CommitNav::Act(CommitAction::OpenHtml)
+        );
+        assert_eq!(
+            nav(doc, Some("b.rs"), Key::Escape, 0),
+            CommitNav::Act(CommitAction::Back)
+        );
+        assert_eq!(
+            nav(doc, Some("b.rs"), Key::Quit, 0),
+            CommitNav::Act(CommitAction::Back)
+        );
+        assert_eq!(
+            nav(doc, Some("gone.rs"), Key::Enter, 0),
+            CommitNav::None,
+            "a file the commit no longer lists is no target"
+        );
+        assert_eq!(
+            nav(0, Some("b.rs"), Key::Enter, 0),
+            CommitNav::Act(CommitAction::OpenHtml),
+            "on a button, Enter is the button's"
+        );
+    }
+
+    /// The selected row is found by the file's PATH, not its text: two
+    /// paths that truncate to the same row still band only the one the
+    /// cursor is on. The rule names the open key while a file has the
+    /// cursor, and the summary line never takes the band.
+    #[test]
+    fn the_selected_file_row_wears_the_band_and_the_rule_names_open() {
+        let a = "crates/cli/src/long/path/one/mod.rs";
+        let b = "crates/cli/src/long/path/two/mod.rs";
+        let mut cp = commit_page_with_files(&[a, b]);
+        let actions = commit_actions(&cp.plan);
+        let doc = document_focus(&actions);
+        let cols = 40;
+        let layout = build_commit_lines(&commit_doc(&cp.detail), None, cols);
+        assert_eq!(
+            visible(&layout.lines[layout.file_line[a]]),
+            visible(&layout.lines[layout.file_line[b]]),
+            "the two rows read the same"
+        );
+        cp.file = Some(b.to_string());
+        let (lines, _) = render_commit_page(&cp, &actions, doc, 20, cols);
+        let banded: Vec<usize> = (0..lines.len())
+            .filter(|&i| lines[i].contains("\x1b[7m"))
+            .collect();
+        let laid_out = build_commit_lines(&commit_doc(&cp.detail), Some(b), cols);
+        assert_eq!(banded.len(), 1, "{lines:#?}");
+        assert_eq!(
+            lines[banded[0]], laid_out.lines[laid_out.file_line[b]],
+            "b's row is the banded one"
+        );
+        assert!(
+            !lines[banded[0]].contains("2 files"),
+            "the summary is not a row"
+        );
+        let rule = lines.iter().find(|l| l.contains("DOCUMENT")).unwrap();
+        assert!(visible(rule).contains("⏎ open"), "{rule:?}");
+        assert!(visible(lines.last().unwrap()).contains("⏎ open"));
+
+        cp.file = None;
+        let (prose, _) = render_commit_page(&cp, &actions, doc, 20, cols);
+        assert!(
+            !prose.iter().any(|l| l.contains("\x1b[7m")),
+            "no band in the prose"
+        );
+        let rule = prose.iter().find(|l| l.contains("DOCUMENT")).unwrap();
+        assert!(!visible(rule).contains("open"), "{rule:?}");
+
+        cp.file = Some(b.to_string());
+        let (on_button, _) = render_commit_page(&cp, &actions, 0, 20, cols);
+        assert!(
+            !on_button
+                .iter()
+                .any(|l| l.contains("\x1b[7m") && visible(l).contains("mod.rs")),
+            "on a button no file row is lit: {on_button:#?}"
+        );
+    }
+
+    /// What an open said replaces the key hint, in the prose and on a
+    /// file row alike.
+    #[test]
+    fn what_an_open_said_is_the_pages_status_line() {
+        let mut cp = commit_page_with_files(&["a.rs"]);
+        let actions = commit_actions(&cp.plan);
+        let doc = document_focus(&actions);
+        cp.said = Some("opened a.rs in nvim (PATH)".to_string());
+        for file in [Some("a.rs".to_string()), None] {
+            cp.file = file;
+            let (lines, _) = render_commit_page(&cp, &actions, doc, 20, 80);
+            assert_eq!(
+                visible(lines.last().unwrap()),
+                "  opened a.rs in nvim (PATH)"
+            );
+        }
+    }
+
+    /// Moving onto a file below the window scrolls just far enough to
+    /// show its row; moving back above it scrolls up to it.
+    #[test]
+    fn the_file_list_scrolls_to_keep_the_cursor_in_view() {
+        let paths: Vec<String> = (0..30).map(|i| format!("f{i:02}.rs")).collect();
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let cp = commit_page_with_files(&refs);
+        let d = commit_doc(&cp.detail);
+        let (rows, cols) = (12, 80);
+        let viewport = rows - 2;
+        let line = build_commit_lines(&d, None, cols).file_line["f29.rs"];
+        let down = commit_file_scroll(&d, "f29.rs", 0, rows, cols);
+        assert_eq!(down, line + 1 - viewport, "the row is the window's last");
+        assert_eq!(
+            commit_file_scroll(&d, "f28.rs", down, rows, cols),
+            down,
+            "a row already in view does not move it"
+        );
+        let first = build_commit_lines(&d, None, cols).file_line["f00.rs"];
+        assert_eq!(commit_file_scroll(&d, "f00.rs", down, rows, cols), first);
+
+        let actions = commit_actions(&cp.plan);
+        let mut cp = cp;
+        cp.file = Some("f29.rs".to_string());
+        cp.scroll = down;
+        let (lines, _) = render_commit_page(&cp, &actions, document_focus(&actions), rows, cols);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("\x1b[7m") && visible(l).contains("f29.rs")),
+            "{lines:#?}"
         );
     }
 
@@ -14025,6 +14269,7 @@ mod tests {
         let cols = 60;
         let layout = build_commit_lines(
             &doc("abc1234", "subject", "the message body", &[], &reviews),
+            None,
             cols,
         );
         // Each recorded line is that reviewer's header (verdict-mark) row —

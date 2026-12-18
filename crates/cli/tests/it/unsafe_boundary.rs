@@ -90,6 +90,11 @@ const RESIDUAL: &[Residual] = &[
         why: "kevent, which registers the child's NOTE_EXIT, has no safe form",
     },
     Residual {
+        file: "cli/src/cli/status_tui/open_file.rs",
+        item: "tests::make_fifo",
+        why: "a named pipe is the fixture, and neither std nor rustix makes one on macOS",
+    },
+    Residual {
         file: "cli/src/proc_run_tests.rs",
         item: "concurrent_forks_never_make_a_run_incomplete",
         why: "only a pre_exec hook takes std's spawn off posix_spawn onto fork",

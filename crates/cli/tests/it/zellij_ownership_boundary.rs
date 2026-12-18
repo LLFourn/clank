@@ -53,6 +53,7 @@ const PANE_MUTATIONS: &[&str] = &[
     "remove_reviewer_panes",
     "relocate_for_promote",
     "close_pane_checked",
+    "open_floating_pane",
 ];
 
 /// Whether a line starts a zellij process or reads its environment —
