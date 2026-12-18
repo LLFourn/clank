@@ -5,7 +5,9 @@
 //! where replacing itself loses nothing. They are one question. Work that
 //! must be finished holds a [`Permit`]; a different build being installed
 //! refuses every new permit; and the process is replaceable exactly when a
-//! different build is installed and no permit is out.
+//! different build is installed and no permit is out. The one exception
+//! is a person's input from a remote that keeps a stale process up: see
+//! [`Authority::remote_input`].
 //!
 //! A process that never arms its authority is a one-shot command: it is
 //! always current, and nothing here costs it a system call.
@@ -80,6 +82,8 @@ struct Inner {
     installed: Option<Build>,
     in_flight: usize,
     refused: u64,
+    /// What the last [`Mover`] pass found this process hosting.
+    hosting: Hosting,
     /// Changes heard at the installation by any subscription's watch.
     heard: Arc<AtomicU64>,
     subscribers: Vec<(u64, Wake)>,
@@ -94,6 +98,7 @@ impl std::fmt::Debug for Inner {
             .field("installed", &self.installed)
             .field("in_flight", &self.in_flight)
             .field("refused", &self.refused)
+            .field("hosting", &self.hosting)
             .field("subscribers", &self.subscribers.len())
             .finish()
     }
@@ -111,6 +116,17 @@ impl Inner {
             Install::Unavailable(_) => {}
         }
         self.seen = Some(install);
+    }
+
+    /// Why a person's input from the remote is refused: a different build
+    /// is installed and no remote holds this process on its own.
+    fn remote_input_refused(&self) -> Option<Stale> {
+        match (&self.installed, self.hosting) {
+            (Some(installed), hosting) if hosting != Hosting::Remote => Some(Stale {
+                installed: installed.clone(),
+            }),
+            _ => None,
+        }
     }
 
     fn standing(&self) -> Standing {
@@ -140,6 +156,7 @@ impl Authority {
             installed: None,
             in_flight: 0,
             refused: 0,
+            hosting: Hosting::Nothing,
             heard: Arc::default(),
             subscribers: Vec::new(),
             next_subscriber: 0,
@@ -271,6 +288,63 @@ impl Authority {
         inner.in_flight += 1;
         Ok(Permit(self.0.clone()))
     }
+
+    /// Look, then begin carrying a person's input from the remote this
+    /// process hosts to an agent's pane: their words, or their stop. On a
+    /// replaced build it is granted only while the last [`Mover`] pass kept
+    /// this process for that remote, since the person it was kept for
+    /// would otherwise be left on a page that cannot talk. It is held like
+    /// any [`Permit`]; it lets nothing else write.
+    pub fn remote_input(&self) -> Result<RemoteInput, Stale> {
+        let mut inner = self.inner();
+        inner.look();
+        if let Some(stale) = inner.remote_input_refused() {
+            inner.refused += 1;
+            return Err(stale);
+        }
+        inner.in_flight += 1;
+        Ok(RemoteInput {
+            _held: Permit(self.0.clone()),
+        })
+    }
+
+    /// What a remote this process hosts can still have done, as the last
+    /// look left it.
+    pub fn remote_reach(&self) -> RemoteReach {
+        let inner = self.inner();
+        match (&inner.installed, inner.remote_input_refused()) {
+            (None, _) => RemoteReach::Everything,
+            (Some(_), None) => RemoteReach::InputOnly,
+            (Some(_), Some(_)) => RemoteReach::Nothing,
+        }
+    }
+
+    fn hosts(&self, hosting: Hosting) {
+        self.inner().hosting = hosting;
+    }
+}
+
+/// What a remote this process hosts can still have done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteReach {
+    /// This process runs the installed build: everything it is asked.
+    Everything,
+    /// A newer build is installed and a remote keeps this process up: a
+    /// person's words and stops still reach agents, and nothing else is
+    /// done until it is restarted.
+    InputOnly,
+    /// A newer build is installed and no remote keeps this process up:
+    /// nothing is done.
+    Nothing,
+}
+
+/// The right to carry one person's input from the remote to an agent's
+/// pane, and the mark of that delivery in flight while it is held. Only
+/// [`Authority::remote_input`] makes one, so a pane writer that demands it
+/// cannot be reached by any other kind of write.
+#[derive(Debug)]
+pub struct RemoteInput {
+    _held: Permit,
 }
 
 impl Authority {
@@ -394,9 +468,17 @@ pub fn process() -> Authority {
 /// every writer of it goes through, shut to a process that has seen a
 /// newer clank installed. A one-shot command watches nothing and is
 /// never refused. The only way round it is a [`Permit`] already held for
-/// a delivery in flight, passed to the writer that settles it.
+/// a delivery in flight, passed to the writer that settles it. A person's
+/// input from a hosted remote to a pane is not shared state, and goes
+/// through [`remote_input`] instead.
 pub fn writing() -> Result<Permit, Stale> {
     process().permit()
+}
+
+/// Begin carrying a person's input from this process's remote to an
+/// agent's pane. See [`Authority::remote_input`].
+pub fn remote_input() -> Result<RemoteInput, Stale> {
+    process().remote_input()
 }
 
 /// Watch this process's own installation. For the entry point of a
@@ -442,9 +524,12 @@ impl Pass {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hosting {
     Nothing,
-    /// A live remote session or tunnel, or a person mid-input: a restart
-    /// drops their connection or their words.
-    Someone,
+    /// A person mid-input on this process's own screen: a restart drops
+    /// their words.
+    Typing,
+    /// A live remote session or tunnel: a restart drops the person's
+    /// connection, and a quick tunnel's address with it.
+    Remote,
 }
 
 /// A process that replaces itself with the installed build at its safe
@@ -480,8 +565,11 @@ impl Mover {
     /// installed there through `exec`, which returns only if it failed.
     /// After a failure nothing is tried until another build is installed
     /// or a watch hears the installation change, so a pass on any other
-    /// wake costs no attempt.
+    /// wake costs no attempt. What `hosting` says stands for this
+    /// process's authority until the next pass: it is what
+    /// [`Authority::remote_input`] grants by.
     pub fn pass(&mut self, hosting: Hosting, exec: impl FnOnce(&Build) -> std::io::Error) -> Pass {
+        self.authority.hosts(hosting);
         // Read before the look: a change landing between the two is then
         // counted as after the attempt, and earns one more.
         let heard = self.authority.installs_heard();
@@ -493,7 +581,7 @@ impl Mover {
             Standing::Quiescing { .. } => return Pass::Deferred,
             Standing::Replaceable { installed } => installed,
         };
-        if hosting == Hosting::Someone {
+        if hosting != Hosting::Nothing {
             return Pass::Held;
         }
         if self
@@ -962,10 +1050,53 @@ pub(crate) mod tests {
         let authority = installed.authority();
         let mut mover = Mover::new(authority.clone());
         installed.replace(1);
-        let pass = mover.pass(Hosting::Someone, never);
+        let pass = mover.pass(Hosting::Remote, never);
         assert_eq!(pass, Pass::Held);
         assert!(pass.stale());
         assert!(authority.permit().is_err());
+    }
+
+    /// A stale process kept up for its remote is granted that remote's
+    /// input and nothing more: no write while the input is held, and the
+    /// input counts as work in flight. Kept up for nothing, or for words
+    /// typed on its own screen, it is refused the input too.
+    #[test]
+    fn a_remote_keeps_its_persons_input_and_nothing_else() {
+        let installed = Installed::current();
+        let authority = installed.authority();
+        let mut mover = Mover::new(authority.clone());
+        assert_eq!(mover.pass(Hosting::Nothing, never), Pass::Current);
+        assert!(authority.remote_input().is_ok());
+        assert_eq!(authority.remote_reach(), RemoteReach::Everything);
+
+        installed.replace(1);
+        assert_eq!(mover.pass(Hosting::Remote, never), Pass::Held);
+        assert_eq!(authority.remote_reach(), RemoteReach::InputOnly);
+        let input = authority.remote_input().expect("the person's input");
+        assert!(
+            authority.permit().is_err(),
+            "holding input let a write through"
+        );
+        assert_eq!(mover.pass(Hosting::Remote, never), Pass::Deferred);
+        drop(input);
+        assert!(matches!(authority.standing(), Standing::Replaceable { .. }));
+
+        let refused = authority.refusals();
+        assert_eq!(mover.pass(Hosting::Typing, never), Pass::Held);
+        assert!(authority.remote_input().is_err());
+        assert_eq!(authority.remote_reach(), RemoteReach::Nothing);
+        assert!(matches!(
+            mover.pass(Hosting::Nothing, |_| std::io::Error::other("no exec")),
+            Pass::Failed { .. }
+        ));
+        assert!(authority.remote_input().is_err());
+        assert_eq!(authority.refusals(), refused + 2);
+
+        mover.pass(Hosting::Remote, never);
+        assert!(authority.remote_input().is_ok(), "kept up for it again");
+        installed.install(crate::build_stamp::running());
+        mover.pass(Hosting::Nothing, never);
+        assert!(authority.remote_input().is_ok());
     }
 
     /// Every kind of shared durable state sits behind the one authority:

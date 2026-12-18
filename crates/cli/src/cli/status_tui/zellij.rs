@@ -2169,12 +2169,14 @@ mod tests {
     /// converged steady state from zero zellij calls into one per
     /// batch (codex on d855068). This pins the count.
     /// The worker of a TUI on a replaced build opens, closes and names
-    /// nothing: a roster change moves no pane, a reopen is answered with
+    /// nothing, even kept up for a remote that may still carry a person's
+    /// input: a roster change moves no pane, a reopen is answered with
     /// why not, and it still lists, which is all the display needs. On
     /// its own build again the same roster is acted on.
     #[test]
     fn a_stale_tuis_worker_drives_no_pane() {
         use crate::upgrade::tests::{AsProcess, Installed};
+        use crate::upgrade::{Hosting, Mover};
         let installed = Installed::current();
         let authority = installed.authority();
         let _as = AsProcess::of(&authority);
@@ -2183,6 +2185,8 @@ mod tests {
         let roster = view(&["claude"], Some("claude"));
 
         installed.replace(1);
+        Mover::new(authority.clone()).pass(Hosting::Remote, |_| panic!("it was replaced"));
+        assert!(authority.remote_input().is_ok());
         let mut renamed = 0;
         let reports = state.handle(
             WorkerBatch {

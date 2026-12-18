@@ -25,7 +25,10 @@ const STUB = `
   };
 `;
 
+// A current TUI's frame: one that says nothing of its build is an older
+// TUI's, which the page warns about.
 const facts = (agents, extra = {}) => ({
+  upgrade: { reach: 'everything' },
   facts: {
     project: 'the-repo', lamp: 'lamp', plan: 'foo', hue: '#5f5fff', correction: null,
     agents, ledger: { plan: 'foo', gate: 'unreviewed', dirty: null, queue: 0, stash: 0, blocks: [], rows: [] },

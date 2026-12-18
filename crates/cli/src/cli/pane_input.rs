@@ -85,11 +85,15 @@ pub(crate) fn stop_argv(pane: &str, tool: clank_core::vocab::Tool) -> Vec<String
         .collect()
 }
 
-/// Interrupt `pane`'s turn with its tool's key, under the pane's lock.
-/// Writes no text, so it needs no reading of the input.
-pub(crate) fn stop_pane(session: &Endpoint, pane: &str, tool: Tool) -> Result<(), PaneWrite> {
-    let _permit =
-        crate::upgrade::writing().map_err(|stale| PaneWrite::NotStarted(stale.to_string()))?;
+/// Interrupt `pane`'s turn with its tool's key, under the pane's lock,
+/// for the person at the remote whose stop `input` carries. Writes no
+/// text, so it needs no reading of the input.
+pub(crate) fn stop_pane(
+    session: &Endpoint,
+    pane: &str,
+    tool: Tool,
+    _input: &crate::upgrade::RemoteInput,
+) -> Result<(), PaneWrite> {
     run_sync(async {
         let _lock =
             lock_pane(session, pane).map_err(|e| PaneWrite::NotStarted(format!("{e:#}")))?;
@@ -875,7 +879,8 @@ impl std::fmt::Display for Unconfirmed {
 impl std::error::Error for Unconfirmed {}
 
 /// Type `text` into `pane` and submit it the way `tool` expects, with no
-/// interrupt, from synchronous code off the executor.
+/// interrupt, from synchronous code off the executor, for the person at
+/// the remote whose words `input` carries.
 ///
 /// PANE ONLY: nothing here reads a stored session binding. The web bridge
 /// wraps this with the app-server attempt it is willing to trust; the
@@ -886,9 +891,8 @@ pub(crate) fn say_to_pane_for_tool(
     pane: &str,
     tool: Tool,
     text: &Admitted,
+    _input: &crate::upgrade::RemoteInput,
 ) -> Result<(), PaneWrite> {
-    let _permit =
-        crate::upgrade::writing().map_err(|stale| PaneWrite::NotStarted(stale.to_string()))?;
     run_sync(async {
         let _lock =
             lock_pane(session, pane).map_err(|e| PaneWrite::NotStarted(format!("{e:#}")))?;
