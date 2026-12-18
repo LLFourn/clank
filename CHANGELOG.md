@@ -7,8 +7,56 @@ All notable changes to clank are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0]
+
+Released 2026-12-18.
+
+Google's Antigravity CLI, `agy`, joins Claude Code, Codex, Grok and OpenCode
+as an agent tool, and a master can now start, attend and tear down child
+teams of its own. The monitor protocol moves from 25 to 31, so a monitor and
+its clients must run the same build; long-lived processes move to the new
+build by themselves. No stored state changed shape, so no agent needs
+rebinding. On macOS, the remote signs every browser out once. Read Breaking
+and Upgrading before installing.
+
+### Breaking
+
+- The monitor protocol is 31 (0.4.0 speaks 25), so a monitor and its
+  clients from different releases do not serve each other: a client of this
+  build replaces a 0.4.0 monitor, and a 0.4.0 client is declined by a 0.5.0
+  monitor.
+- `clank feedback write --author <agent>` from a session bound to a
+  different agent is refused as a mistake, naming both labels. `--author`
+  may now be left out (see Changed).
+- A `clank wait` run inside an agy or Grok session is that session's
+  automatic wait, whoever typed it. With auto mode off it exits at once
+  instead of waiting manually; run a manual wait outside the session, or use
+  `--peek`, `--for` or `--die-with-owner`. The hidden `--automatic` flag is
+  accepted and ignored for this release, since live conversations still ask
+  for it, and goes in the next.
+
 ### Added
 
+- agy (Google's Antigravity CLI) is an agent tool: `clank agent add --tool
+  agy`, `clank agent start` and `clank open` launch it, under a launch
+  profile like any other tool's. `clank setup` installs a hook named `clank` in
+  `~/.gemini/config/hooks.json`, beside any of yours, and the skills under
+  `~/.gemini/config`. Its SessionStart binds the conversation
+  (`ANTIGRAVITY_CONVERSATION_ID`); its Stop hands off at once, asking the
+  agent for a background `clank wait` run outside agy's sandbox, whose exit
+  wakes the agent in a fresh execution, so review rounds do not spend agy's
+  ten-continuation cap. A wake fits agy's output limit; an item too long for
+  one is hinted with the `clank block read` or `clank events read` that
+  delivers it. clank reads agy's transcript for its turns (`INTERRUPTED`
+  after Esc on a running command), its last model, and the web remote's
+  conversation view. It reads agy's input line, so an unreachable agy is
+  nudged by typing into an empty prompt and confirmed from its record, never
+  over a draft or `!` shell mode. A Stop past the continuation cap is left
+  alone and `clank status` says `waiting for you · agy's continuation cap`.
+  `clank agent clone` and `clank fork create` fork an agy conversation
+  through `agy acp`, keeping its history. agy is listed as not yet tested;
+  what was observed, on agy 1.5.25 to 1.5.31, is in
+  `docs/harness-support.toml`.
 - `clank attend --child <dir> [--until commit|reply|finished]` attends
   another clank repository, so an agent orchestrating child teams waits
   on all of them with its one wait instead of a background
@@ -19,8 +67,60 @@ All notable changes to clank are recorded here. The format follows
   the child's agents ends a `reply` attendance by itself. Each stall the
   child shows (an agent past its deadline or unreachable, its monitor not
   running, a block waiting for a person) is told once while the
-  attendance stands. A monitor and its clients must be upgraded together
-  (wire protocol 31).
+  attendance stands.
+- `clank spawn <dir> (--agent <name> | --tool <tool>) --seed <file>…
+  --brief <file>` creates a clean-room team repository in one command:
+  it checks everything first, commits only the seed files as the baseline,
+  rosters one fresh master (`--model`/`--effort` pin it), queues the brief
+  with a route for its reply, attends the new team (`--until reply` by
+  default) and opens it. Rerunning it finishes a spawn that stopped part
+  way, without a second brief.
+- `clank close --repo <dir>` stops a repository's team through what clank
+  owns: its TUI, the panes clank launched for it, then its monitor. What it
+  cannot prove gone keeps the monitor running and refuses removal. Sessions
+  stay bound, so `clank open` resumes them. `--rm` then deletes a fork that
+  `clank fork create` recorded making, or any other repository with
+  `--yes`; it refuses symlinks, `/`, your home and the caller's own tree.
+  `clank fork create` now records worktree forks too.
+- `clank agent bind <agent> --session <id>` binds an agent to a session
+  found in the store its launch uses, without a pane and without reading the
+  caller's own session variables (`--force` for OpenCode's unreadable
+  store).
+- `clank agent clone <from> <name> [--review <tier>] [--fresh]` copies an
+  agent into a new roster entry with its launch profile, pins and
+  description, and a fork of its session that is told it is `<name>` (and,
+  for a master's clone, not the master). It is a standby unless `--review`
+  says otherwise. The TUI's agent page has a Clone action.
+- `--model` and `--effort` pin an agent's model and reasoning effort on
+  `clank agent add`, `clank agent config` (`--clear-model`, `--clear-effort`)
+  and `clank team agent add`, passed in each tool's own flag on fresh,
+  resumed and forked starts. OpenCode takes neither, and a pin beside tool
+  arguments that already choose the same setting is refused. `clank agent
+  list` (a MODEL column), `clank status` and the TUI show the pin beside the
+  model the bound session last recorded, and act on neither.
+
+### Changed
+
+- `clank feedback write` attributes a verdict to the calling session's
+  bound agent when `--author` is left out (or to `CLANK_AGENT` outside a
+  session). With no session, an unbound one, or a binding that cannot be
+  read, it is refused rather than guessed.
+- Enter on an agent's row in `clank tui` opens the agent's page even while
+  it asks a question; the question is answered from its line in the
+  timeline.
+- Every OpenCode process clank starts disables OpenCode 2.1.4's
+  `location_idle_timeout`, merged into the profile's or inherited
+  `OPENCODE_CONFIG_CONTENT`, so an OpenCode agent idle for an hour no longer
+  unloads clank's plugin and goes deaf. `clank agent start --print` and
+  `clank doctor` say whether a launch disables it.
+- An OpenCode agent whose profile uses `--standalone` or `--server` can be
+  forked. A pending fork that failed is shown on the agent's status row,
+  and the TUI's Clear session discards it as well as a binding.
+- The remote token is kept in `~/.clank/remote-token` (mode 0600) on
+  macOS too; the login keychain is no longer read or written. A keychain
+  read by a newly installed clank waited on a macOS prompt, and the
+  remote stopped answering until someone at the Mac answered it. The
+  remote server also does all its store work off its request threads.
 
 ### Fixed
 
@@ -32,25 +132,55 @@ All notable changes to clank are recorded here. The format follows
   due while the agent idles on it, and reports back to the monitor what of
   each wake it printed: work or check-ins agy's output limit left out stay
   owed to the next wait. A manual wait in such a session (`--die-with-owner`,
-  `--peek`, `--for`) is served its items as before. A monitor and its waits
-  must be upgraded together (wire protocol 30).
+  `--peek`, `--for`) is served its items as before.
+- A Codex session whose rollout Codex has compressed (`.jsonl.zst`) is
+  found: `clank agent bind` refused it, and fork and clone started fresh
+  instead of forking it. Its model reads `unknown`, with the reason.
+- clank looks for a Codex agent's sessions in the store its launch uses:
+  `CODEX_HOME` from its launch profile, a relative one resolved in the
+  repository rather than the caller's directory, and an empty one ignored,
+  as Codex ignores it. Binding, forking, cloning and the model shown no
+  longer disagree about where the session is.
+- A command source's reply handler or `receipt_command` that exits non-zero
+  without reading its request is reported with its exit status and stderr,
+  not as `Broken pipe`.
 
-### Changed
+### Upgrading from v0.4.0
 
-- The remote token is kept in `~/.clank/remote-token` (mode 0600) on
-  macOS too; the login keychain is no longer read or written. A keychain
-  read by a newly installed clank waited on a macOS prompt, and the
-  remote stopped answering until someone at the Mac answered it. The
-  remote server also does all its store work off its request threads.
-
-### Upgrading
-
+- Run `clank setup` to install agy's hook if you use agy, and to refresh the
+  skills and the OpenCode plugin for every tool. An OpenCode process already
+  running, a shared server included, keeps the plugin it loaded and
+  OpenCode's 60-minute idle unload until it is restarted: quit OpenCode
+  agents and start them again so they do not go deaf when idle. A shared
+  server keeps the setting of whatever started it; `clank agent start
+  --print` and `clank doctor` say which applies.
+- Monitors, background `clank wait`s, hooks and `clank status --watch` move
+  to the new build by themselves once it is installed: a 0.4.0 monitor
+  retires on the replacement or at the first 0.5.0 client, and a running
+  wait re-executes as the installed build. So does a TUI, unless it is
+  hosting a remote session or you are typing in it: then it shows `newer
+  clank installed · restart to upgrade` and does nothing until you quit it
+  and run `clank tui` again. Install one build for every agent of a
+  repository: a second, older `clank` on some agent's `PATH` is declined by
+  the new monitor.
+- No agent needs rebinding. Agent config, the roster, bindings and agent
+  state, the inbox, and fork records read as written by 0.4.0: the new
+  fields (model and effort pins, child attendances, the fork request) are
+  optional, and a pending OpenCode fork recorded by 0.4.0 is still read.
 - On macOS, the first remote start finds no token file, makes a new
   token and signs every browser out. The TUI's remote row and
   `clank remote status` say so; `clank remote link` signs a browser
   back in, or paste the new token from the TUI's remote page. The old
   keychain item (`clank-remote`) is left in place; delete it with
   Keychain Access if you like.
+
+### Platform and verification notes
+
+- Platforms, packaging and licence are as in 0.4.0: macOS and Linux, arm64
+  and x86_64; Linux binaries are static musl and need Linux 5.3 or newer;
+  macOS binaries are unsigned and not notarized.
+- Clean-account, installed-harness acceptance walks are still not recorded
+  as passed for any harness, agy included.
 
 ## [0.4.0]
 
@@ -412,7 +542,8 @@ review each other's commits, and hand work over through their harness's Stop hoo
   from tested versions; automated fixture tests do not establish those claims.
 - Clank is licensed under 0BSD. `clank licenses` prints bundled licence notices.
 
-[Unreleased]: https://github.com/LLFourn/clank/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/LLFourn/clank/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/LLFourn/clank/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/LLFourn/clank/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/LLFourn/clank/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/LLFourn/clank/releases/tag/v0.2.0

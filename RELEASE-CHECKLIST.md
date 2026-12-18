@@ -1,8 +1,8 @@
 # Release checklist
 
-Current preparation: **v0.4.0**, 2026-12-02. v0.3.0 was published 2026-11-19;
-v0.2.0 (2026-11-12) was the first published release; 0.1.0 was a development
-version, not a published tag. Earlier planning details and implementation
+Current preparation: **v0.5.0**, 2026-12-18. v0.4.0 was published 2026-12-02,
+v0.3.0 2026-11-19; v0.2.0 (2026-11-12) was the first published release; 0.1.0
+was a development version, not a published tag. Earlier planning details and implementation
 evidence remain in `.clank/finished/`.
 
 ## Release policy
@@ -27,21 +27,24 @@ evidence remain in `.clank/finished/`.
   fixture-based tests, maintenance tests, workflow linting and licence checks.
   Each test run isolates its runtime and clears inherited session identities.
   A separate job checks the release validator from a production-only Cargo cache.
-- [x] **Versions and changelog.** Workspace and internal dependencies use 0.4.0.
+- [x] **Versions and changelog.** Workspace and internal dependencies use 0.5.0.
   `scripts/release-check.sh` requires matching tag, Cargo version, binary version
   and changelog section. The release notes come from `CHANGELOG.md`.
 - [x] **Durable configuration and upgrades.** Versioned config boundaries reject
   malformed or unsupported documents instead of silently applying defaults.
   Monitors and other long-lived processes retire on build replacement. Durable
-  state changes are breaking, not migrated: v0.4.0 never types a user-command
-  request an older clank filed, and no longer reads the `user_command` keys in
-  the user config. Agent state and the monitor protocol are as in v0.3.0, so
-  no agent is unbound. `CHANGELOG.md` says what to do on upgrade.
+  state changes are breaking, not migrated. v0.5.0 changes no stored shape:
+  model and effort pins, child attendances and the fork request are optional
+  fields, and a 0.4.0 pending OpenCode fork still reads, so no agent is
+  unbound. The monitor protocol moves from 25 to 31, and on macOS the remote
+  token moves off the keychain, signing browsers out once. `CHANGELOG.md`
+  says what to do on upgrade.
 - [x] **Post-rewrite hooks.** Init and doctor share Git's effective hook location;
   plain hooks can be chained, managed/symlinked hooks are left alone.
 - [x] **Security work.** `SECURITY.md` documents the threat model and residual
-  risks. Remote tokens use the macOS keychain or a private Linux file, with
-  conflict-aware migration; the remote remains opt-in. Same-user processes are
+  risks. The remote token is a private file on every platform; the macOS
+  keychain is no longer read, so a former keychain install is signed out once
+  rather than prompted. The remote remains opt-in. Same-user processes are
   not a security boundary, and external event text remains untrusted input.
 - [x] **Website and reference.** The Pages workflow publishes `book/`, including
   the installer. Generated CLI reference freshness is checked by tests.
@@ -59,20 +62,23 @@ evidence remain in `.clank/finished/`.
 - [ ] **Clean first run per harness.** The procedure is
   `docs/first-run-walk.md`; results live in `docs/harness-support.toml`.
   No clean-account walk or complete native acceptance set is recorded as passed
-  for Claude Code, Codex, Grok or OpenCode. OpenCode has no native acceptance test
-  yet. The README therefore says "not yet tested" for each harness.
+  for Claude Code, Codex, Grok, OpenCode or agy (Antigravity CLI). OpenCode and
+  agy have no native acceptance test yet; agy's behaviour is recorded from scratch
+  probes of agy 1.5.25 to 1.5.31, not a walk. The README therefore says "not yet
+  tested" for each harness.
 - [ ] **Full macOS CI matrix.** Routine automated CI runs on Linux. macOS is used
   for development and local checks; release runners build and smoke-test the
   executables, rather than running the full suite on all four targets.
 - [ ] **macOS signing/notarization.** Not provided for this release.
-- [ ] **Real keychain reinstall prompt behavior.** Tests use isolated stores;
-  whether macOS asks again after a reinstall remains unverified.
+- [ ] **macOS remote sign-out on upgrade.** Tests use isolated stores; a real
+  former keychain install being signed out once, with no keychain prompt, is
+  not observed.
 
 Ignored live tunnel and installed-harness tests are reported as not run, never
 counted as passes. These limitations remain documented in the release notes and
 support record; they do not become successful checks merely because a tag exists.
 
-## v0.4.0 publication run
+## v0.5.0 publication run
 
 These operations follow review/finalization of the preparation commit. Record
 actual results in the release handoff, rather than checking them off in advance.
@@ -81,16 +87,16 @@ actual results in the release handoff, rather than checking them off in advance.
   master. Once its CI passes, land it with `gh pr merge --rebase`, never a merge
   commit, and move local master onto `origin/master`.
 - [ ] Require successful CI for that exact `origin/master` commit before pushing
-  `v0.4.0`.
+  `v0.5.0`.
 - [ ] Confirm the Release workflow built all four archives and published the
   release with the expected changelog notes and `SHA256SUMS`.
-- [ ] Verify asset checksums and exercise the v0.4.0 installer with a temporary
+- [ ] Verify asset checksums and exercise the v0.5.0 installer with a temporary
   destination, leaving the developer's installed binaries untouched.
 - [ ] Report the GitHub release URL and the observed build/install results.
 
 ## Follow-up work
 
 - Record real clean-account harness walks and native acceptance results.
-- Add native OpenCode acceptance coverage and, if practical, a scheduled harness
+- Add native OpenCode and agy acceptance coverage and, if practical, a scheduled harness
   acceptance job with pinned versions.
 - Revisit macOS signing/notarization and additional routine platform CI.
