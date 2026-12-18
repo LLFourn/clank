@@ -313,13 +313,17 @@ impl RepoSession {
         match tokio::time::timeout(std::time::Duration::from_secs(30), reopen(label)).await {
             Ok(Ok(Ok(message))) => json(200, serde_json::json!({"message":message}).to_string()),
             Ok(Ok(Err(why))) => json(409, serde_json::json!({"why":why}).to_string()),
+            // The reconciler had the request by then and may still
+            // open the pane, so neither is a refusal.
             Ok(Err(_)) => json(
                 503,
-                serde_json::json!({"why":"the TUI pane reconciler stopped"}).to_string(),
+                serde_json::json!({"code":"outcome_unknown","why":"the TUI pane reconciler stopped"})
+                    .to_string(),
             ),
             Err(_) => json(
                 504,
-                serde_json::json!({"why":"the TUI pane reconciler did not answer"}).to_string(),
+                serde_json::json!({"code":"outcome_unknown","why":"the TUI pane reconciler did not answer"})
+                    .to_string(),
             ),
         }
     }
@@ -931,6 +935,77 @@ mod tests {
             503,
             "an unavailable TUI reconciler must be explicit"
         );
+    }
+
+    fn reopen_backend(dir: &Path, reopen: super::Reopener) -> RepoSession {
+        std::fs::create_dir_all(dir.join(".clank")).unwrap();
+        std::fs::write(
+            dir.join(".clank/config.json"),
+            r#"{"agents":{"grok":{"tool":"grok","role":"master"}}}"#,
+        )
+        .unwrap();
+        let (_cancel, cancelled) = tokio::sync::watch::channel(false);
+        RepoSession::new(
+            dir.to_path_buf(),
+            None,
+            Arc::new(FakePanes {
+                table: Mutex::new(Vec::new()),
+                sent: Mutex::new(Vec::new()),
+            }),
+            Feed::new(),
+            Some(reopen),
+            Arc::new(Blocking::default()),
+            cancelled,
+        )
+    }
+
+    async fn reopen_grok(backend: &RepoSession) -> BrowserReply {
+        reply(
+            backend
+                .dispatch(
+                    BrowserRequest::Reopen {
+                        label: "grok".into(),
+                    }
+                    .into_action(),
+                )
+                .await,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_reconciler_that_drops_a_reopen_leaves_its_outcome_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = reopen_backend(dir.path(), Arc::new(|_| tokio::sync::oneshot::channel().1));
+        let answer = reopen_grok(&backend).await;
+        assert_eq!(answer.status, 503);
+        assert!(
+            answer.body.contains(r#""code":"outcome_unknown""#),
+            "{}",
+            answer.body
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reconciler_that_never_answers_a_reopen_leaves_its_outcome_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let keep = held.clone();
+        let backend = reopen_backend(
+            dir.path(),
+            Arc::new(move |_| {
+                let (sender, receiver) = tokio::sync::oneshot::channel();
+                keep.lock().unwrap().push(sender);
+                receiver
+            }),
+        );
+        let answer = reopen_grok(&backend).await;
+        assert_eq!(answer.status, 504);
+        assert!(
+            answer.body.contains(r#""code":"outcome_unknown""#),
+            "{}",
+            answer.body
+        );
+        assert_eq!(held.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

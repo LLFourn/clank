@@ -550,8 +550,8 @@
   // proves only its status. Calling that a refusal invites a duplicate
   // send, so it is an unknown outcome, and its body (often a page of
   // markup) goes to the console, never the screen.
+  const unknown = (why) => Object.assign(new Error(why), { outcomeUnknown: true });
   async function actionFailure(reply) {
-    const unknown = (why) => Object.assign(new Error(why), { outcomeUnknown: true });
     const answered = `the connection answered ${reply.status} ${reply.statusText || REASON[reply.status] || ''}`.trim();
     let body;
     try { body = await reply.text(); } catch (err) {
@@ -568,6 +568,25 @@
     console.error(`unrecognised ${reply.status} response`, body);
     return unknown(answered);
   }
+  // A request that never got an answer, or whose successful answer was
+  // lost, cannot show that the change did not happen.
+  async function act(path, ask, read = (r) => r.status === 200 ? r.json() : {}) {
+    let r;
+    try {
+      r = await fetch(route(path), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(ask) });
+    } catch (err) {
+      console.error(err);
+      throw unknown('no response arrived');
+    }
+    if (!r.ok) throw await actionFailure(r);
+    try { return await read(r); } catch (err) {
+      console.error(err);
+      throw unknown(`the connection answered ${r.status}, then its body was lost`);
+    }
+  }
+  const nothing = () => ({});
+  const unsure = (err, check) => err.outcomeUnknown
+    ? `Outcome unknown: ${err.message} — check ${check} before retrying` : err.message;
   // The credential this browser signs itself back in with. A store
   // that throws — private browsing, storage off — is a browser that
   // pastes the token again, not a page that breaks.
@@ -1055,16 +1074,12 @@
     const button = form.querySelector('button'); button.disabled = true;
     error.textContent = '';
     try {
-      const reply = await fetch(route('/blocks/answer'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, occurrence: block.occurrence, question: block.question, answer }) });
-      if (!reply.ok) {
-        const body = await reply.json().catch(() => ({}));
-        throw new Error(body.why || `Answer refused (${reply.status})`);
-      }
+      await act('/blocks/answer', { name, occurrence: block.occurrence, question: block.question, answer }, nothing);
       facts.ledger.blocks = facts.ledger.blocks.filter((b) => !asked(b));
       stripDrawn = null;
       paintStrip();
     } catch (err) {
-      error.textContent = err.message || 'Could not answer the block.';
+      error.textContent = unsure(err, 'the block list');
       button.disabled = false;
     }
   });
@@ -1948,22 +1963,12 @@
     }
     if (finished) $('queue-result-title').textContent = queuePage.result;
   }
+  // Only `preview` is silent: it changes nothing, and its failure
+  // already reads as "Preview unavailable" where the preview goes.
   async function askQueue(body, silent = false) {
     if (!silent) queueWhy('');
-    try {
-      const r = await fetch(route('/queue'), {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      if (r.ok) return r.status === 200 ? await r.json() : {};
-      // A refusal is the repo's answer — the queue moved under the
-      // phone, a draft of that name is already there — and saying it
-      // is the whole difference from nothing happening.
-      const said = await r.json().catch(() => null);
-      if (!silent) queueWhy((said && said.why) || 'the queue refused that');
-    } catch (err) {
-      if (!silent) queueWhy('could not reach clank');
+    try { return await act('/queue', body); } catch (err) {
+      if (!silent) queueWhy(body.do === 'open' ? `Could not open it: ${err.message}` : unsure(err, 'the queue'));
     }
     return null;
   }
@@ -2183,14 +2188,9 @@
   }
   async function askStash(body) {
     stashWhy('');
-    try {
-      const r = await fetch(route('/stash'), {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-      });
-      if (r.ok) return r.status === 200 ? await r.json() : {};
-      const said = await r.json().catch(() => null);
-      stashWhy((said && said.why) || 'the stash refused that');
-    } catch (err) { stashWhy('could not reach clank'); }
+    try { return await act('/stash', body); } catch (err) {
+      stashWhy(body.do === 'open' ? `Could not open it: ${err.message}` : unsure(err, 'the stash list'));
+    }
     return null;
   }
   async function loadStashSource(selected, refresh = false) {
@@ -2366,18 +2366,11 @@
   async function askAgent(ask, why = teamWhy) {
     why('');
     try {
-      const r = await fetch(route('/agents'), {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(ask),
-      });
-      if (!r.ok) {
-        const failure = await actionFailure(r);
-        if (failure.outcomeUnknown) failure.message = `Outcome unknown: ${failure.message} — check the team before retrying`;
-        throw failure;
-      }
+      await act('/agents', ask, nothing);
       why(ask.do === 'clear_session' ? 'Saved. Session cleared; status will update shortly.' : 'Saved. The team will update shortly.');
       return true;
     } catch (err) {
-      why(err.message || String(err));
+      why(unsure(err, 'the team'));
       return false;
     }
   }
@@ -2461,12 +2454,9 @@
   async function askReopen(label, why = teamWhy) {
     why('');
     try {
-      const r = await fetch(route('/agents/reopen'), {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label }),
-      });
-      const answer = await r.json();
-      why(r.ok ? `Saved. ${answer.message}` : answer.why || 'the pane could not be reopened');
-    } catch (err) { why('could not reach the pane reconciler'); }
+      const answer = await act('/agents/reopen', { label }, (r) => r.json());
+      why(`Saved. ${answer.message}`);
+    } catch (err) { why(unsure(err, `${label}'s row`)); }
   }
 
   // ---- the ledger ----

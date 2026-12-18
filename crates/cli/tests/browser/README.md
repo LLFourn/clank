@@ -16,6 +16,7 @@ node colors.js
 node questions.js
 node messages.js
 node send.js
+node actions.js
 ```
 
 `check.js` covers the header, the picker and the draft; `bridge.js` covers multi-megabyte frames, full retained transcript display,
@@ -44,6 +45,12 @@ malformed or unrecognised JSON, or an unreadable body is "Delivery unknown"
 and re-queues nothing; transcript proof outranks a late error; and at 390px
 the clamped status and failure reason never overlap the input or the
 transcript text.
+
+`actions.js` drives the block answer, queue add, stash restore and pane
+reopen handlers with a proxy's HTML 502, clank's JSON refusal, a request that
+never got an answer and a successful answer whose body was lost: only the
+refusal reads as one, each unknown names what to check before retrying, the
+form keeps its input and exactly one request goes.
 
 `messages.js` checks the real page's event timeline against synthetic custody
 rows: the mail badge, an external reply's sent marker and destination, escaped

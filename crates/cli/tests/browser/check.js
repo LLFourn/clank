@@ -203,7 +203,7 @@ const clickUnavailableChat = async (page) => {
       window.fetch = async (url, opts) => {
         window.__frames.push([url, opts && opts.body]);
         if (url === '/blocks/answer' && window.__rejectBlock)
-          return { ok: false, status: 409, json: async () => ({ why: 'the question changed' }) };
+          return window.__refuse('the question changed');
         return { ok: true, status: 204 };
       };
     });
@@ -494,7 +494,7 @@ const clickUnavailableChat = async (page) => {
           handle: ask.handle, name: 'later', priority: 500, body: '# later\nFirst draft\n', revision: 'r1',
         }) };
         if (ask.do === 'save' && ask.body.includes('refused'))
-          return { ok: false, status: 409, json: async () => ({ why: 'changed since it was opened' }) };
+          return window.__refuse('changed since it was opened');
         if (ask.do === 'add') return { ok: true, status: 200, json: async () => ({ handle: '500-later', page: 'queue/500-later.html' }) };
         if (ask.do === 'priority') return { ok: true, status: 200, json: async () => ({ handle: '100-later', page: 'queue/100-later.html' }) };
         return { ok: true, status: 204 };
@@ -584,9 +584,7 @@ const clickUnavailableChat = async (page) => {
           body: '# same\n' + 'A long section.\n'.repeat(120), revision: 'r1',
         }) };
         if (ask.do === 'preview') return { ok: true, status: 200, json: async () => ({ html: '<h1>same</h1>' }) };
-        if (ask.do === 'promote' && window.__refusePromote) return { ok: false, status: 409, json: async () => ({
-          why: 'ambiguous queue item; candidates: 100-same.md, 200-same.md',
-        }) };
+        if (ask.do === 'promote' && window.__refusePromote) return window.__refuse('ambiguous queue item; candidates: 100-same.md, 200-same.md');
         return { ok: true, status: 204 };
       };
     });
@@ -628,6 +626,7 @@ const clickUnavailableChat = async (page) => {
     ok('promotion asks for confirmation on the plan page', await page.textContent('#queue-promote') === 'Promote?'
        && !(await asks()).some((a) => a.do === 'promote'));
     await page.click('#queue-promote');
+    await page.waitForFunction(() => document.querySelector('#qwhy').textContent.includes('ambiguous'), null, { timeout: 2000 }).catch(() => {});
     ok('ambiguous refusal stays on the selected page and names both stems', await page.isVisible('#plan-frame')
        && (await page.textContent('#qwhy')).includes('100-same.md, 200-same.md')
        && (await asks()).filter((a) => a.do === 'promote').every((a) => a.handle === '100-same'));
@@ -668,9 +667,7 @@ const clickUnavailableChat = async (page) => {
           ok: true, status: 200, json: async () => ({ stem: ask.stem, revision: 'stash-r1',
             body: `# ${ask.stem}\n\nthe stashed plan\n`, commits: 2, waiting_for: 'dependency' }),
         };
-        if (url === '/stash' && window.__rejectStash) return {
-          ok: false, status: 409, json: async () => ({ why: 'stashed plan changed since it was opened' }),
-        };
+        if (url === '/stash' && window.__rejectStash) return window.__refuse('stashed plan changed since it was opened');
         return { ok: true, status: 204 };
       };
     });
@@ -938,7 +935,7 @@ const clickUnavailableChat = async (page) => {
         window.__frames.push([url, opts?.body]);
         if (url === '/agents/candidates') return { ok: true, json: async () => [] };
         if (url === '/agents/reopen') return window.__refuseReopen
-          ? { ok: false, status: 409, json: async () => ({ why: 'zellij refused to create a pane' }) }
+          ? window.__refuse('zellij refused to create a pane')
           : { ok: true, status: 200, json: async () => ({ message: 'pane reopened' }) };
         return { ok: true, status: 204 };
       };
