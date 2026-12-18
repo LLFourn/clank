@@ -35,12 +35,15 @@ use crate::cli::status::StatusSnapshot;
 /// 6: run boundaries and recorded durations change finished-plan markup;
 /// rebuild older pages once rather than retaining stale partial projections.
 ///
+/// 7: markdown math renders as MathML, so prose holding `$…$` or `\(…\)`
+/// changes markup.
+///
 /// 3: markdown destinations are checked against an allow-list and
 /// raw HTML is escaped rather than dropped. Without the bump, a page
 /// already on disk keeps the rendering it was built with — including
 /// live `javascript:` links — because only missing pages and the top
 /// ten commits are rewritten (codex on 2709ac1).
-const BUILDER_VERSION: &str = "6";
+const BUILDER_VERSION: &str = "7";
 const TOP_N_FEEDBACK_RECHECK: usize = 10;
 
 pub async fn run(args: HtmlArgs) -> anyhow::Result<()> {
@@ -2293,11 +2296,12 @@ pub(crate) fn render_markdown_lines(md: &str) -> String {
 }
 
 fn render_markdown_with(md: &str, hard_breaks: bool) -> String {
-    use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
+    use pulldown_cmark::{CodeBlockKind, Event, Options, Tag, TagEnd, html};
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
     opts.insert(Options::ENABLE_STRIKETHROUGH);
     opts.insert(Options::ENABLE_TASKLISTS);
+    opts.insert(Options::ENABLE_MATH);
     // Raw HTML is shown, not obeyed: a `<div>` in the source becomes
     // the CHARACTERS `<div>`. Dropping the event instead — which this
     // did — keeps the tag's text content, so `<script>alert(1)</script>`
@@ -2320,7 +2324,8 @@ fn render_markdown_with(md: &str, hard_breaks: bool) -> String {
     // One entry per open link/image: whether its start was dropped,
     // so its end can be dropped with it and no other.
     let mut nested: Vec<bool> = Vec::new();
-    for ev in Parser::new_ext(md, opts) {
+    let (shield, shielded) = Shield::new(md, opts);
+    for piece in shield.pieces(&shielded, opts) {
         // An unsafe destination loses its tag, not its words: the
         // link text (or the image's alt) stays as prose, so the
         // sentence still reads and nothing is clickable. A blanked
@@ -2331,25 +2336,30 @@ fn render_markdown_with(md: &str, hard_breaks: bool) -> String {
         // `</img>` be eaten by the rejected link around it, folding
         // the link's visible words into the image's alt text (codex
         // on 2709ac1). A stack pairs them.
-        let ev = match ev {
-            Event::Html(raw) | Event::InlineHtml(raw) => Event::Text(raw),
-            Event::SoftBreak if hard_breaks => Event::HardBreak,
-            Event::Start(Tag::Link { ref dest_url, .. })
-            | Event::Start(Tag::Image { ref dest_url, .. }) => {
-                let drop = !safe_destination(dest_url);
-                nested.push(drop);
-                if drop {
-                    continue;
+        let ev = match piece {
+            // The only HTML that reaches `push_html` unescaped, and it
+            // is built by `Math::to_html`, never taken from the source.
+            Piece::Math(math) => Event::InlineHtml(math.to_html().into()),
+            Piece::Md(ev) => match ev {
+                Event::Html(raw) | Event::InlineHtml(raw) => Event::Text(raw),
+                Event::SoftBreak if hard_breaks => Event::HardBreak,
+                Event::Start(Tag::Link { ref dest_url, .. })
+                | Event::Start(Tag::Image { ref dest_url, .. }) => {
+                    let drop = !safe_destination(dest_url);
+                    nested.push(drop);
+                    if drop {
+                        continue;
+                    }
+                    ev
                 }
-                ev
-            }
-            Event::End(TagEnd::Link | TagEnd::Image) => {
-                if nested.pop().unwrap_or(false) {
-                    continue;
+                Event::End(TagEnd::Link | TagEnd::Image) => {
+                    if nested.pop().unwrap_or(false) {
+                        continue;
+                    }
+                    ev
                 }
-                ev
-            }
-            other => other,
+                other => other,
+            },
         };
         match (&in_fenced, &ev) {
             (None, Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))) => {
@@ -2392,6 +2402,418 @@ fn render_markdown_with(md: &str, hard_breaks: bool) -> String {
         html::push_html(&mut out, buffer.drain(..));
     }
     out
+}
+
+/// A markdown event, or a span of TeX math lifted out of the text.
+enum Piece<'a> {
+    Md(pulldown_cmark::Event<'a>),
+    Math(Math<'a>),
+}
+
+/// TeX source together with the delimiters it was written between, so a
+/// formula the converter rejects can be shown exactly as written.
+#[derive(Clone)]
+struct Math<'a> {
+    tex: pulldown_cmark::CowStr<'a>,
+    display: bool,
+    open: &'static str,
+    close: &'static str,
+}
+
+impl Math<'_> {
+    fn source(&self) -> String {
+        format!("{}{}{}", self.open, self.tex, self.close)
+    }
+
+    fn to_html(&self) -> String {
+        use math_core::{LatexToMathML, MathCoreConfig, MathDisplay};
+        static CONVERTER: std::sync::LazyLock<LatexToMathML> = std::sync::LazyLock::new(|| {
+            let config = MathCoreConfig {
+                // A `\label` becomes an `id`; prefixed, it cannot take
+                // the name of an element the page's own script looks up.
+                id_prefix: "math-".to_owned(),
+                // Otherwise an unknown command renders as red text in
+                // place of the formula rather than falling back to it.
+                ignore_unknown_commands: false,
+                ..MathCoreConfig::default()
+            };
+            LatexToMathML::new(config, Vec::new()).expect("an empty macro list always parses")
+        });
+        let display = if self.display {
+            MathDisplay::Block
+        } else {
+            MathDisplay::Inline
+        };
+        // The converter is the safety boundary here: it escapes every
+        // string it takes from the TeX, and refuses an `\href` or `\url`
+        // whose scheme is not http, https or mailto. The tests below pin
+        // both, so an upgrade that loosens either fails them.
+        match CONVERTER.convert_with_local_state(&self.tex, display) {
+            // A `<math>` cannot scroll by itself in every browser; the
+            // span is what keeps a wide formula from widening the page.
+            Ok(converted) => {
+                if self.display {
+                    format!("<span class=\"math-block\">{}</span>", converted.mathml)
+                } else {
+                    converted.mathml
+                }
+            }
+            Err(_) => {
+                let class = if self.display {
+                    "math-src math-block"
+                } else {
+                    "math-src"
+                };
+                format!("<code class=\"{class}\">{}</code>", esc(&self.source()))
+            }
+        }
+    }
+}
+
+/// Where math may be found in a markdown source, read from a first parse
+/// whose inline interpretation is otherwise thrown away.
+struct InlineLayout {
+    /// Each block's inline content: a formula opens and closes in one.
+    blocks: Vec<std::ops::Range<usize>>,
+    /// Code spans, inline HTML, `$` math, images, autolinks and link
+    /// destinations, sorted by start. A formula cannot open inside one,
+    /// but one that opens inside a formula is TeX.
+    exclusions: Vec<std::ops::Range<usize>>,
+    /// From just past a line break to where the next line's content
+    /// starts, so a formula's continuation lines lose exactly their
+    /// container prefix (`> `, list indentation). A line whose start the
+    /// parse does not reveal has no entry, and no formula crosses it.
+    line_starts: std::collections::HashMap<usize, usize>,
+}
+
+impl InlineLayout {
+    fn read(md: &str, opts: pulldown_cmark::Options) -> Self {
+        use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
+        let inline_tag = |tag: &Tag<'_>| {
+            matches!(
+                tag,
+                Tag::Emphasis
+                    | Tag::Strong
+                    | Tag::Strikethrough
+                    | Tag::Superscript
+                    | Tag::Subscript
+                    | Tag::Link { .. }
+                    | Tag::Image { .. }
+            )
+        };
+        let inline_end = |end: &TagEnd| {
+            matches!(
+                end,
+                TagEnd::Emphasis
+                    | TagEnd::Strong
+                    | TagEnd::Strikethrough
+                    | TagEnd::Superscript
+                    | TagEnd::Subscript
+                    | TagEnd::Link
+                    | TagEnd::Image
+            )
+        };
+        let mut layout = InlineLayout {
+            blocks: Vec::new(),
+            exclusions: Vec::new(),
+            line_starts: std::collections::HashMap::new(),
+        };
+        let mut block: Option<std::ops::Range<usize>> = None;
+        let mut in_code_block = false;
+        let mut cursor = 0;
+        let mut after_break: Option<usize> = None;
+        // Per open link: where its text ends so far, so the rest of its
+        // source — `](dest "title")` — can be excluded.
+        let mut links: Vec<usize> = Vec::new();
+        for (ev, range) in Parser::new_ext(md, opts).into_offset_iter() {
+            if let Some(after) = after_break.take() {
+                // An end tag's range starts at its opening, before the
+                // break; taking it would send the formula scan backwards.
+                if range.start >= after {
+                    let escape = range.start > after && md.as_bytes()[range.start - 1] == b'\\';
+                    let start = if escape { range.start - 1 } else { range.start };
+                    layout.line_starts.insert(after, start);
+                }
+            }
+            if let Event::End(TagEnd::Link) = ev
+                && let Some(text_end) = links.pop()
+            {
+                layout.exclusions.push(text_end..range.end);
+            }
+            if let Some(text_end) = links.last_mut() {
+                *text_end = (*text_end).max(range.end);
+            }
+            match ev {
+                Event::Start(Tag::CodeBlock(_)) => in_code_block = true,
+                Event::End(TagEnd::CodeBlock) => in_code_block = false,
+                _ => {}
+            }
+            let inline = !in_code_block
+                && match &ev {
+                    Event::Start(tag) => inline_tag(tag),
+                    Event::End(end) => inline_end(end),
+                    Event::Html(_) | Event::Rule => false,
+                    _ => true,
+                };
+            if inline {
+                let b = block.get_or_insert(cursor..range.end);
+                b.end = b.end.max(range.end);
+            } else if let Some(b) = block.take() {
+                layout.blocks.push(b);
+            }
+            match &ev {
+                Event::Code(_)
+                | Event::InlineHtml(_)
+                | Event::InlineMath(_)
+                | Event::DisplayMath(_) => layout.exclusions.push(range.clone()),
+                Event::Start(Tag::Image { .. })
+                | Event::Start(Tag::Link {
+                    link_type: LinkType::Autolink | LinkType::Email,
+                    ..
+                }) => layout.exclusions.push(range.clone()),
+                Event::Start(Tag::Link { .. }) => links.push(range.start + 1),
+                Event::SoftBreak | Event::HardBreak => after_break = Some(range.end),
+                _ => {}
+            }
+            cursor = match ev {
+                Event::Start(_) => range.start,
+                _ => range.end,
+            };
+        }
+        layout.blocks.extend(block);
+        layout.exclusions.sort_by_key(|r| r.start);
+        layout
+    }
+
+    /// Every `\(…\)` and `\[…\]` in the source, with its TeX.
+    ///
+    /// The scan reads the source as CommonMark does: `\` before ASCII
+    /// punctuation is an escape pair, so `\\(` is an escaped backslash
+    /// and then a `(`. Inside a formula it reads it as TeX does: `\`
+    /// and the next character are one token, so `\\)` does not close.
+    fn formulas(&self, md: &str) -> Vec<(std::ops::Range<usize>, Math<'static>)> {
+        let bytes = md.as_bytes();
+        let mut found = Vec::new();
+        let mut exclusions = self.exclusions.iter().peekable();
+        for block in &self.blocks {
+            let mut i = block.start;
+            while i < block.end {
+                while exclusions.next_if(|r| r.start < i).is_some() {}
+                if let Some(r) = exclusions.next_if(|r| r.start == i) {
+                    i = r.end;
+                    continue;
+                }
+                if bytes[i] != b'\\' {
+                    i += 1;
+                    continue;
+                }
+                let (close, display, open, close_str) = match bytes.get(i + 1) {
+                    Some(b'(') => (b')', false, "\\(", "\\)"),
+                    Some(b'[') => (b']', true, "\\[", "\\]"),
+                    Some(b) if b.is_ascii_punctuation() => {
+                        i += 2;
+                        continue;
+                    }
+                    _ => {
+                        i += 1;
+                        continue;
+                    }
+                };
+                match self.tex_until(md, i + 2, block.end, close) {
+                    Some((end, tex)) => {
+                        found.push((
+                            i..end,
+                            Math {
+                                tex: tex.into(),
+                                display,
+                                open,
+                                close: close_str,
+                            },
+                        ));
+                        i = end;
+                    }
+                    None => i += 2,
+                }
+            }
+        }
+        found
+    }
+
+    /// The TeX from `from` to the `\` + `close` that ends it, and the
+    /// offset past that delimiter.
+    fn tex_until(&self, md: &str, from: usize, limit: usize, close: u8) -> Option<(usize, String)> {
+        let bytes = md.as_bytes();
+        let mut tex = String::new();
+        let mut segment = from;
+        let mut j = from;
+        while j < limit {
+            match (bytes[j], bytes.get(j + 1)) {
+                (b'\\', Some(&next)) if next == close => {
+                    tex.push_str(&md[segment..j]);
+                    return Some((j + 2, tex));
+                }
+                (b'\\', Some(&next)) if next != b'\n' => j += 2,
+                (b'\n', _) => {
+                    tex.push_str(&md[segment..=j]);
+                    j = *self.line_starts.get(&(j + 1))?;
+                    segment = j;
+                }
+                _ => j += 1,
+            }
+        }
+        None
+    }
+}
+
+/// A markdown source with each `\(…\)` / `\[…\]` formula swapped for a
+/// token markdown reads as one plain word, so no markdown rule can reach
+/// into the TeX: the formula's bytes are not in what the second parse
+/// sees. The token is built from a private-use character absent from the
+/// source, so the source cannot forge one.
+///
+/// A formula lies within one block's lines, so the swap changes no block
+/// structure and a token lands in prose text. Where the second parse
+/// pairs a backtick or bracket the first did not, it can land in a code
+/// span or link instead, and there it is put back as its source.
+struct Shield {
+    sentinel: char,
+    formulas: Vec<Math<'static>>,
+}
+
+impl Shield {
+    fn new(md: &str, opts: pulldown_cmark::Options) -> (Self, String) {
+        let sentinel = ('\u{E000}'..='\u{F8FF}').find(|c| !md.contains(*c));
+        let found = match sentinel {
+            Some(_) => InlineLayout::read(md, opts).formulas(md),
+            None => Vec::new(),
+        };
+        let mut shielded = String::with_capacity(md.len());
+        let mut formulas = Vec::with_capacity(found.len());
+        let mut copied = 0;
+        let sentinel = sentinel.unwrap_or('\u{E000}');
+        for (index, (range, math)) in found.into_iter().enumerate() {
+            shielded.push_str(&md[copied..range.start]);
+            shielded.push(sentinel);
+            shielded.push_str(&index.to_string());
+            shielded.push(sentinel);
+            copied = range.end;
+            formulas.push(math);
+        }
+        shielded.push_str(&md[copied..]);
+        (Shield { sentinel, formulas }, shielded)
+    }
+
+    /// The formula a token at the start of `s` stands for, and the rest.
+    fn token<'s>(&self, s: &'s str) -> Option<(&Math<'static>, &'s str)> {
+        let (index, rest) = s.strip_prefix(self.sentinel)?.split_once(self.sentinel)?;
+        Some((self.formulas.get(index.parse::<usize>().ok()?)?, rest))
+    }
+
+    /// `s` with every token put back as the formula's source: for a token
+    /// that lands where a formula cannot render, like a code span the
+    /// second parse found around it.
+    fn unshield<'a>(&self, s: pulldown_cmark::CowStr<'a>) -> pulldown_cmark::CowStr<'a> {
+        if !s.contains(self.sentinel) {
+            return s;
+        }
+        let mut out = String::with_capacity(s.len());
+        self.each_part(&s, |part| match part {
+            Ok(text) => out.push_str(text),
+            Err(math) => out.push_str(&math.source()),
+        });
+        out.into()
+    }
+
+    fn each_part(&self, mut s: &str, mut f: impl FnMut(Result<&str, &Math<'static>>)) {
+        while let Some(at) = s.find(self.sentinel) {
+            f(Ok(&s[..at]));
+            match self.token(&s[at..]) {
+                Some((math, rest)) => {
+                    f(Err(math));
+                    s = rest;
+                }
+                None => {
+                    f(Ok(&s[at..]));
+                    return;
+                }
+            }
+        }
+        f(Ok(s));
+    }
+
+    /// The shielded source's events with every formula as a
+    /// [`Piece::Math`]: the shielded ones, and pulldown-cmark's own
+    /// `$…$` / `$$…$$`, which it already keeps opaque.
+    fn pieces<'a>(&self, shielded: &'a str, opts: pulldown_cmark::Options) -> Vec<Piece<'a>> {
+        use pulldown_cmark::{Event, Parser, Tag};
+        let mut pieces = Vec::new();
+        for (ev, range) in Parser::new_ext(shielded, opts).into_offset_iter() {
+            let ev = match ev {
+                Event::Text(text) => {
+                    self.each_part(&text, |part| {
+                        pieces.push(match part {
+                            Ok(text) => Piece::Md(Event::Text(text.to_owned().into())),
+                            Err(math) => Piece::Math(math.clone()),
+                        })
+                    });
+                    continue;
+                }
+                // pulldown-cmark takes `$5-$10` as the formula `5-`; a closing
+                // `$` right before a digit is a price, as Pandoc rules too.
+                Event::InlineMath(tex)
+                    if shielded[range.end..].starts_with(|c: char| c.is_ascii_digit()) =>
+                {
+                    Event::Text(format!("${}$", self.unshield(tex)).into())
+                }
+                Event::InlineMath(tex) => {
+                    pieces.push(Piece::Math(Math {
+                        tex: self.unshield(tex),
+                        display: false,
+                        open: "$",
+                        close: "$",
+                    }));
+                    continue;
+                }
+                Event::DisplayMath(tex) => {
+                    pieces.push(Piece::Math(Math {
+                        tex: self.unshield(tex),
+                        display: true,
+                        open: "$$",
+                        close: "$$",
+                    }));
+                    continue;
+                }
+                Event::Code(code) => Event::Code(self.unshield(code)),
+                Event::Html(raw) => Event::Html(self.unshield(raw)),
+                Event::InlineHtml(raw) => Event::InlineHtml(self.unshield(raw)),
+                Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }) => Event::Start(Tag::Link {
+                    link_type,
+                    dest_url: self.unshield(dest_url),
+                    title: self.unshield(title),
+                    id: self.unshield(id),
+                }),
+                Event::Start(Tag::Image {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }) => Event::Start(Tag::Image {
+                    link_type,
+                    dest_url: self.unshield(dest_url),
+                    title: self.unshield(title),
+                    id: self.unshield(id),
+                }),
+                other => other,
+            };
+            pieces.push(Piece::Md(ev));
+        }
+        pieces
+    }
 }
 
 fn verdict_label(v: Verdict) -> &'static str {
@@ -2821,6 +3243,9 @@ section h3 { font-size: .9rem; text-transform: uppercase; letter-spacing: .05em;
 .md pre code { background: transparent; border: 0; padding: 0; }
 .md ul, .md ol { padding-left: 1.5rem; }
 .md blockquote { border-left: 3px solid var(--rule); margin: .5rem 0; padding: .1rem .75rem; color: var(--fg-dim); }
+.md math { font-size: 1.1em; }
+.md .math-block { display: block; margin: .65rem 0; overflow-x: auto; overflow-y: hidden; }
+.md code.math-block { padding: .5rem .75rem; white-space: pre-wrap; }
 .review { padding: .6rem 1rem; border: 1px solid var(--rule); border-left: 3px solid var(--rule); border-radius: 4px; margin-bottom: .75rem; background: rgba(255,255,255,.012); }
 .review.verdict-continue { border-left-color: var(--approve); }
 .review.verdict-finished { border-left-color: var(--finished); }
@@ -4077,6 +4502,311 @@ mod tests {
             html.contains("<pre><code class=\"hl\">"),
             "wrapper still applied; got: {html}"
         );
+    }
+
+    #[test]
+    fn math_in_every_delimiter_renders_to_mathml() {
+        let html = render_markdown(r"$x^2$ and $$y$$ and \(a_1\) and \[b\]");
+        assert_eq!(html.matches("<math").count(), 4, "{html}");
+        assert_eq!(
+            html.matches("<span class=\"math-block\"><math display=\"block\">")
+                .count(),
+            2,
+            "display math sits in the block that scrolls: {html}"
+        );
+        assert!(
+            html.contains("<msub><mi>a</mi><mn>1</mn></msub>"),
+            "`\\(` math is converted, not shown: {html}"
+        );
+        assert!(!html.contains(r"\("), "{html}");
+        assert!(
+            html.contains("</msub></math> and <span"),
+            "the prose after `\\)` stays: {html}"
+        );
+    }
+
+    /// `\\(` is an escaped backslash and then a `(`: CommonMark text, the
+    /// same characters a parser that only sees the text events would
+    /// take for a `\(` delimiter.
+    #[test]
+    fn an_escaped_backslash_opens_no_math() {
+        let html = render_markdown(r"a \\(x\\) and \\[y\\] b");
+        assert!(!html.contains("<math"), "{html}");
+        assert!(html.contains(r"a \(x\) and \[y\] b"), "{html}");
+
+        let html = render_markdown(r"a \\(x\) b");
+        assert!(!html.contains("<math"), "{html}");
+        assert!(html.contains(r"a \(x) b"), "{html}");
+
+        let html = render_markdown("plain (x) and [y] stay prose");
+        assert!(!html.contains("<math"), "{html}");
+    }
+
+    /// Markdown escapes inside `\(…\)` are TeX, not markdown: `\{` must
+    /// reach the converter as `\{`, and `\\` as a row break.
+    #[test]
+    fn bracket_math_keeps_the_tex_escapes_markdown_would_eat() {
+        let html = render_markdown(r"\(\{a\}\)");
+        assert!(html.contains("<mo stretchy=\"false\">{</mo>"), "{html}");
+
+        let quoted =
+            render_markdown("> \\[\n> \\begin{aligned} a &= b \\\\ c &= d \\end{aligned}\n> \\]");
+        assert_eq!(quoted.matches("<mtr>").count(), 2, "{quoted}");
+        assert!(!quoted.contains("math-src"), "{quoted}");
+    }
+
+    #[test]
+    fn math_in_a_table_cell_renders() {
+        let html = render_markdown("| a |\n|---|\n| \\(x\\) | \n");
+        assert!(html.contains("<td><math><mi>x</mi></math></td>"), "{html}");
+    }
+
+    #[test]
+    fn code_never_renders_math() {
+        for md in [
+            "a `$x$` and `\\(y\\)` b",
+            "```\n$x$ and \\(y\\) and \\[z\\] and $$w$$\n```",
+            "```rust\n$x$ and \\(y\\)\n```",
+            "para\n\n    $x$ and \\(y\\) and \\[z\\]\n",
+        ] {
+            let html = render_markdown(md);
+            assert!(!html.contains("<math"), "{md:?}: {html}");
+            assert!(html.contains("$x"), "{md:?}: {html}");
+            assert!(html.contains(r"y\"), "{md:?}: {html}");
+        }
+    }
+
+    #[test]
+    fn currency_stays_text() {
+        for md in [
+            "It costs $5 and $10.",
+            "between $5 and $10, or $20",
+            "from $5-$10 a month",
+            "$5/$10",
+        ] {
+            let html = render_markdown(md);
+            assert!(!html.contains("<math"), "{md:?}: {html}");
+            assert!(html.contains(md), "{md:?}: {html}");
+        }
+    }
+
+    /// A rejected formula shows exactly what was written, delimiters and
+    /// all, as escaped code; display math as a block.
+    #[test]
+    fn rejected_tex_falls_back_to_its_source() {
+        for (md, shown) in [
+            (
+                r"$\nope{<b>}$",
+                r#"<code class="math-src">$\nope{&lt;b&gt;}$</code>"#,
+            ),
+            (
+                r"\(\nope{x}\)",
+                r#"<code class="math-src">\(\nope{x}\)</code>"#,
+            ),
+            (
+                r"$$\nope$$",
+                r#"<code class="math-src math-block">$$\nope$$</code>"#,
+            ),
+            (
+                r"\[\nope\]",
+                r#"<code class="math-src math-block">\[\nope\]</code>"#,
+            ),
+        ] {
+            let html = render_markdown(md);
+            assert!(html.contains(shown), "{md:?}: {html}");
+            assert!(!html.contains("<math"), "{md:?}: {html}");
+        }
+    }
+
+    /// Characters from the TeX that land in the MathML are escaped, so
+    /// no formula closes the `<math>` or opens an element of its own.
+    #[test]
+    fn tex_never_yields_live_markup() {
+        for md in [
+            r"$\text{<script>alert(1)</script>}$",
+            r"$\text{</math><img src=x onerror=alert(1)>}$",
+            r"$\mathrm{</math><script>alert(1)</script>}$",
+            r"\(\text{</math> <b>}\)",
+            r"$\operatorname{<script>}$",
+            r"$a<b>c$",
+            r#"$\text{" onclick="alert(1)}$"#,
+        ] {
+            let html = render_markdown(md);
+            assert!(html.contains("<math>"), "{md:?} renders: {html}");
+            for live in ["<script", "<img", "<b>", "\" onclick"] {
+                assert!(!html.contains(live), "{md:?}: {html}");
+            }
+            assert_eq!(html.matches("<math").count(), 1, "{md:?}: {html}");
+            assert_eq!(html.matches("</math>").count(), 1, "{md:?}: {html}");
+        }
+    }
+
+    /// `\href` and `\url` are links in math-core. Only an allowed
+    /// destination stays a link; anything else falls back to the source.
+    #[test]
+    fn a_tex_link_is_never_a_script_link() {
+        for md in [
+            r"$\text{\href{javascript:alert(1)}{x}}$",
+            r"$\text{\href{JaVaScRiPt:alert(1)}{x}}$",
+            r"$\text{\url{javascript:alert(1)}}$",
+            r"$\text{\href{ javascript:alert(1)}{x}}$",
+            "$\\text{\\href{java\tscript:alert(1)}{x}}$",
+            r"$\text{\href{data:text/html,<script>alert(1)</script>}{x}}$",
+        ] {
+            let html = render_markdown(md);
+            assert!(!html.contains("<a "), "{md:?}: {html}");
+            assert!(html.contains("<code class=\"math-src\">"), "{md:?}: {html}");
+        }
+        let html = render_markdown(r"$\text{\href{https://example.com}{x}}$");
+        assert!(
+            html.contains(r#"<a href="https://example.com">x</a>"#),
+            "{html}"
+        );
+    }
+
+    /// The raw-markup commands some TeX renderers offer are not commands
+    /// here: each is refused and its source shown.
+    #[test]
+    fn tex_raw_markup_commands_fall_back() {
+        for md in [
+            r"$\htmlStyle{color:red}{x}$",
+            r"$\htmlClass{x}{y}$",
+            r"$\htmlId{x}{y}$",
+            r"$\htmlData{x=y}{z}$",
+            r"$\class{x}{y}$",
+            r"$\style{color:red}{y}$",
+            r"$\cssId{x}{y}$",
+            r"$\includegraphics{x.png}$",
+        ] {
+            let html = render_markdown(md);
+            assert!(!html.contains("<math"), "{md:?}: {html}");
+            assert!(html.contains("<code class=\"math-src\">"), "{md:?}: {html}");
+        }
+    }
+
+    /// Markdown never reads inside a formula: `*`, `_`, backticks and
+    /// link syntax between `\(` and `\)` are TeX.
+    #[test]
+    fn markdown_never_reads_inside_bracket_math() {
+        for (md, inner) in [
+            (r"\(a^{*} + b^{*}\)", "<msup>"),
+            (r"\[a^{*} + b^{*}\]", "<msup>"),
+            (r"\(a_1 + b_2\)", "<msub>"),
+            (r"\(x_a + y_a\)", "<msub>"),
+            (r"\(f[x](y)\)", "<mi>f</mi>"),
+            (r"\(\text{`a` and `b`}\)", "<mtext>"),
+        ] {
+            let html = render_markdown(md);
+            assert!(html.contains("<math"), "{md:?}: {html}");
+            assert!(html.contains(inner), "{md:?}: {html}");
+            for markdown in ["<em>", "<a ", "<code"] {
+                assert!(!html.contains(markdown), "{md:?}: {html}");
+            }
+        }
+    }
+
+    /// The fallback shows the bytes that were written, not what markdown
+    /// would have decoded them to.
+    #[test]
+    fn the_fallback_is_the_source_bytes() {
+        for source in [
+            r"\(\nope{&amp;}\)",
+            r"\[\nope{&amp;}\]",
+            r"$\nope{&amp;}$",
+            r"$$\nope{&amp;}$$",
+            r"\(\nope{*a* `b`}\)",
+        ] {
+            let html = render_markdown(source);
+            assert!(html.contains(&esc(source)), "{source:?}: {html}");
+        }
+    }
+
+    /// A display formula's continuation lines lose exactly their
+    /// container prefix: none of `>` reaches the TeX, and nothing the
+    /// parse put there is read as markdown.
+    #[test]
+    fn container_prefixes_never_reach_the_tex() {
+        for md in [
+            "> \\[a *b\n> c* d\\]",
+            "- \\[\n  a *b\n  c* d\n  \\]",
+            "> - \\[a *b\n>   c* d\n>   \\]",
+        ] {
+            let html = render_markdown(md);
+            assert!(html.contains("<math display=\"block\">"), "{md:?}: {html}");
+            assert!(!html.contains("<em>"), "{md:?}: {html}");
+            assert!(!html.contains("&gt;"), "{md:?}: {html}");
+        }
+        let html = render_markdown("> \\[\\nope{a\n> b}\\]");
+        assert!(
+            html.contains(&esc("\\[\\nope{a\nb}\\]")),
+            "the fallback keeps the line, drops the prefix: {html}"
+        );
+    }
+
+    /// Whichever starts first wins, as between code spans and links: a
+    /// formula never opens inside a code span, a link destination, an
+    /// image or an autolink.
+    #[test]
+    fn a_formula_never_opens_inside_other_syntax() {
+        for (md, shown) in [
+            (r"`a \(` b \)", r"<code>a \(</code> b )"),
+            (r"[t](\(x\))", r#"<a href="(x)">t</a>"#),
+            (r"![\(x\)](y)", r#"alt="(x)""#),
+            (r"<http://a/\(x\)>", r"http://a/\(x\)</a>"),
+        ] {
+            let html = render_markdown(md);
+            assert!(html.contains(shown), "{md:?}: {html}");
+            assert!(!html.contains("<math"), "{md:?}: {html}");
+        }
+    }
+
+    /// The first parse can see a code span the second one does not, so a
+    /// later `\(` it left unexcluded can land inside a code span once the
+    /// formula before it is shielded. That token goes back to its source.
+    #[test]
+    fn a_token_the_second_parse_puts_in_code_is_its_source_again() {
+        let html = render_markdown(r"\(a `\) b `\(x\)`");
+        assert!(html.contains(r"<code>\(x\)</code>"), "{html}");
+        assert!(
+            !html.contains(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)),
+            "no token reaches the page: {html}"
+        );
+    }
+
+    /// Inside a formula `\` and the next character are one TeX token,
+    /// so the row break `\\` before a `]` does not end `\[`.
+    #[test]
+    fn a_tex_row_break_never_closes_a_formula() {
+        let html = render_markdown(r"\[a \\]b\]");
+        assert_eq!(html.matches("<math").count(), 1, "{html}");
+        assert!(html.contains("<mi>b</mi></math>"), "{html}");
+    }
+
+    /// A line whose content start the parse does not reveal — here the
+    /// break inside a link's text, followed by the link's end — is one
+    /// no formula crosses, rather than one whose prefix is guessed.
+    #[test]
+    fn a_formula_never_crosses_a_line_the_parse_cannot_place() {
+        let html = render_markdown("\\[ [a\n](x) \\]");
+        assert!(!html.contains("<math"), "{html}");
+        assert!(html.contains("<a href=\"x\">a"), "{html}");
+    }
+
+    /// The token that stands in for a formula cannot be forged by text
+    /// that already holds its characters.
+    #[test]
+    fn source_text_cannot_forge_a_formula_token() {
+        let md = "\u{E000}0\u{E000} and \\(x\\)";
+        let html = render_markdown(md);
+        assert!(html.contains("\u{E000}0\u{E000} and <math>"), "{html}");
+        assert_eq!(html.matches("<math").count(), 1, "{html}");
+    }
+
+    #[test]
+    fn a_tex_label_cannot_take_a_page_id() {
+        let html = render_markdown(r"$$\begin{equation}x\label{composer}\end{equation}$$");
+        assert!(html.contains("id=\"math-composer\""), "{html}");
+        assert!(!html.contains("id=\"composer\""), "{html}");
     }
 }
 

@@ -11,7 +11,7 @@ dependencies) built for:
   x86_64-unknown-linux-gnu
   aarch64-unknown-linux-gnu
 
-371 packages. Each entry gives the licence the crate declares,
+382 packages. Each entry gives the licence the crate declares,
 the licence clank uses it under (the chosen branch of an OR, every part
 of an AND), and the numbered licence texts below that apply to it, which
 carry the crate's own copyright lines where its licence files do.
@@ -24,7 +24,7 @@ adler2 2.0.1
   source:     https://crates.io/crates/adler2/2.0.1
   declared:   0BSD OR MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 ahash 0.8.12
   source:     https://crates.io/crates/ahash/0.8.12
@@ -36,13 +36,13 @@ aho-corasick 1.1.5
   source:     https://crates.io/crates/aho-corasick/1.1.5
   declared:   Unlicense OR MIT
   used under: MIT
-  texts:      [188] MIT
+  texts:      [191] MIT
 
 allocator-api2 0.2.21
   source:     https://crates.io/crates/allocator-api2/0.2.21
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [179] MIT
+  texts:      [181] MIT
 
 anstream 1.0.0
   source:     https://crates.io/crates/anstream/1.0.0
@@ -72,7 +72,7 @@ anyhow 1.0.104
   source:     https://crates.io/crates/anyhow/1.0.104
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 arc-swap 1.9.2
   source:     https://crates.io/crates/arc-swap/1.9.2
@@ -90,37 +90,37 @@ async-trait 0.1.92
   source:     https://crates.io/crates/async-trait/0.1.92
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 atomic-waker 1.1.2
   source:     https://crates.io/crates/atomic-waker/1.1.2
   declared:   Apache-2.0 OR MIT
   used under: MIT
-  texts:      [48] MIT, [178] MIT
+  texts:      [48] MIT, [180] MIT
 
 base64 0.21.7
   source:     https://crates.io/crates/base64/0.21.7
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [187] MIT
+  texts:      [190] MIT
 
 base64 0.22.1
   source:     https://crates.io/crates/base64/0.22.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [187] MIT
+  texts:      [190] MIT
 
 base64 0.23.1
   source:     https://crates.io/crates/base64/0.23.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [201] MIT
+  texts:      [204] MIT
 
 bincode 1.3.3
   source:     https://crates.io/crates/bincode/1.3.3
   declared:   MIT
   used under: MIT
-  texts:      [205] MIT
+  texts:      [208] MIT
 
 bit-set 0.8.0
   source:     https://crates.io/crates/bit-set/0.8.0
@@ -162,7 +162,7 @@ bstr 1.13.1
   source:     https://crates.io/crates/bstr/1.13.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [199] MIT
+  texts:      [202] MIT
 
 bytemuck 1.25.2
   source:     https://crates.io/crates/bytemuck/1.25.2
@@ -174,13 +174,13 @@ byteorder 1.5.0
   source:     https://crates.io/crates/byteorder/1.5.0
   declared:   Unlicense OR MIT
   used under: MIT
-  texts:      [188] MIT
+  texts:      [191] MIT
 
 byteorder-lite 0.1.0
   source:     https://crates.io/crates/byteorder-lite/0.1.0
   declared:   Unlicense OR MIT
   used under: MIT
-  texts:      [188] MIT
+  texts:      [191] MIT
 
 bytes 1.12.1
   source:     https://crates.io/crates/bytes/1.12.1
@@ -246,7 +246,7 @@ cloudflare-quick-tunnel 0.3.1
   source:     https://crates.io/crates/cloudflare-quick-tunnel/0.3.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [168] MIT
+  texts:      [169] MIT
   notice:     THIRD_PARTY_NOTICES.md (under Notices below)
 
 clru 0.6.3
@@ -259,7 +259,7 @@ color_quant 1.1.0
   source:     https://crates.io/crates/color_quant/1.1.0
   declared:   MIT
   used under: MIT
-  texts:      [197] MIT
+  texts:      [200] MIT
 
 colorchoice 1.0.5
   source:     https://crates.io/crates/colorchoice/1.0.5
@@ -319,25 +319,25 @@ crossbeam-channel 0.5.17
   source:     https://crates.io/crates/crossbeam-channel/0.5.17
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [200] MIT
+  texts:      [203] MIT
 
 crossbeam-deque 0.8.8
   source:     https://crates.io/crates/crossbeam-deque/0.8.8
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [200] MIT
+  texts:      [203] MIT
 
 crossbeam-epoch 0.9.21
   source:     https://crates.io/crates/crossbeam-epoch/0.9.21
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [200] MIT
+  texts:      [203] MIT
 
 crossbeam-utils 0.8.23
   source:     https://crates.io/crates/crossbeam-utils/0.8.23
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [200] MIT
+  texts:      [203] MIT
 
 crypto-common 0.1.7
   source:     https://crates.io/crates/crypto-common/0.1.7
@@ -379,7 +379,7 @@ data-encoding 2.11.1
   source:     https://crates.io/crates/data-encoding/2.11.1
   declared:   MIT
   used under: MIT
-  texts:      [195] MIT
+  texts:      [198] MIT
 
 deranged 0.5.8
   source:     https://crates.io/crates/deranged/0.5.8
@@ -403,7 +403,13 @@ displaydoc 0.2.7
   source:     https://crates.io/crates/displaydoc/0.2.7
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
+
+dtoa 1.0.11
+  source:     https://crates.io/crates/dtoa/1.0.11
+  declared:   MIT OR Apache-2.0
+  used under: MIT
+  texts:      [180] MIT
 
 dunce 1.0.5
   source:     https://crates.io/crates/dunce/1.0.5
@@ -427,7 +433,7 @@ endian-type 0.1.2
   source:     https://crates.io/crates/endian-type/0.1.2
   declared:   MIT
   used under: MIT
-  texts:      [186] MIT
+  texts:      [189] MIT
 
 enum-as-inner 0.6.1
   source:     https://crates.io/crates/enum-as-inner/0.6.1
@@ -439,7 +445,7 @@ env_home 0.1.0
   source:     https://crates.io/crates/env_home/0.1.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 equivalent 1.0.2
   source:     https://crates.io/crates/equivalent/1.0.2
@@ -469,7 +475,7 @@ fancy-regex 0.16.2
   source:     https://crates.io/crates/fancy-regex/0.16.2
   declared:   MIT
   used under: MIT
-  texts:      [183] MIT
+  texts:      [185] MIT
 
 faster-hex 0.10.0
   source:     https://crates.io/crates/faster-hex/0.10.0
@@ -481,13 +487,13 @@ fastrand 2.5.0
   source:     https://crates.io/crates/fastrand/2.5.0
   declared:   Apache-2.0 OR MIT
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 fdeflate 0.3.7
   source:     https://crates.io/crates/fdeflate/0.3.7
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [174] MIT
+  texts:      [176] MIT
 
 file-id 0.2.3
   source:     https://crates.io/crates/file-id/0.2.3
@@ -517,7 +523,7 @@ foldhash 0.2.0
   source:     https://crates.io/crates/foldhash/0.2.0
   declared:   Zlib
   used under: Zlib
-  texts:      [212] Zlib
+  texts:      [215] Zlib
 
 form_urlencoded 1.2.2
   source:     https://crates.io/crates/form_urlencoded/1.2.2
@@ -529,7 +535,7 @@ fsevent-sys 4.1.0
   source:     https://crates.io/crates/fsevent-sys/4.1.0
   declared:   MIT
   used under: MIT
-  texts:      [192] MIT
+  texts:      [195] MIT
 
 futures 0.3.34
   source:     https://crates.io/crates/futures/0.3.34
@@ -589,7 +595,7 @@ generic-array 0.14.7
   source:     https://crates.io/crates/generic-array/0.14.7
   declared:   MIT
   used under: MIT
-  texts:      [206] MIT
+  texts:      [209] MIT
 
 getrandom 0.2.17
   source:     https://crates.io/crates/getrandom/0.2.17
@@ -613,133 +619,133 @@ gif 0.14.2
   source:     https://crates.io/crates/gif/0.14.2
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [194] MIT
+  texts:      [197] MIT
 
 gix 0.84.0
   source:     https://crates.io/crates/gix/0.84.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-actor 0.41.2
   source:     https://crates.io/crates/gix-actor/0.41.2
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-attributes 0.33.2
   source:     https://crates.io/crates/gix-attributes/0.33.2
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-bitmap 0.3.3
   source:     https://crates.io/crates/gix-bitmap/0.3.3
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-chunk 0.7.3
   source:     https://crates.io/crates/gix-chunk/0.7.3
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-command 0.9.2
   source:     https://crates.io/crates/gix-command/0.9.2
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-commitgraph 0.37.1
   source:     https://crates.io/crates/gix-commitgraph/0.37.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-config 0.57.0
   source:     https://crates.io/crates/gix-config/0.57.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-config-value 0.18.1
   source:     https://crates.io/crates/gix-config-value/0.18.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-date 0.15.6
   source:     https://crates.io/crates/gix-date/0.15.6
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-diff 0.64.0
   source:     https://crates.io/crates/gix-diff/0.64.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-dir 0.26.0
   source:     https://crates.io/crates/gix-dir/0.26.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-discover 0.52.0
   source:     https://crates.io/crates/gix-discover/0.52.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-error 0.2.5
   source:     https://crates.io/crates/gix-error/0.2.5
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-features 0.48.1
   source:     https://crates.io/crates/gix-features/0.48.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-filter 0.31.0
   source:     https://crates.io/crates/gix-filter/0.31.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-fs 0.21.2
   source:     https://crates.io/crates/gix-fs/0.21.2
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-glob 0.26.1
   source:     https://crates.io/crates/gix-glob/0.26.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-hash 0.25.1
   source:     https://crates.io/crates/gix-hash/0.25.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-hashtable 0.15.2
   source:     https://crates.io/crates/gix-hashtable/0.15.2
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-ignore 0.21.1
   source:     https://crates.io/crates/gix-ignore/0.21.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-imara-diff 0.2.5
   source:     https://crates.io/crates/gix-imara-diff/0.2.5
@@ -751,169 +757,169 @@ gix-index 0.52.0
   source:     https://crates.io/crates/gix-index/0.52.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-lock 23.0.1
   source:     https://crates.io/crates/gix-lock/23.0.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-merge 0.17.0
   source:     https://crates.io/crates/gix-merge/0.17.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-object 0.61.0
   source:     https://crates.io/crates/gix-object/0.61.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-odb 0.81.0
   source:     https://crates.io/crates/gix-odb/0.81.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-pack 0.71.0
   source:     https://crates.io/crates/gix-pack/0.71.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-packetline 0.21.5
   source:     https://crates.io/crates/gix-packetline/0.21.5
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-path 0.12.6
   source:     https://crates.io/crates/gix-path/0.12.6
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-pathspec 0.18.1
   source:     https://crates.io/crates/gix-pathspec/0.18.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-protocol 0.62.0
   source:     https://crates.io/crates/gix-protocol/0.62.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-quote 0.7.2
   source:     https://crates.io/crates/gix-quote/0.7.2
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-ref 0.64.0
   source:     https://crates.io/crates/gix-ref/0.64.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-refspec 0.42.0
   source:     https://crates.io/crates/gix-refspec/0.42.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-revision 0.46.0
   source:     https://crates.io/crates/gix-revision/0.46.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-revwalk 0.32.0
   source:     https://crates.io/crates/gix-revwalk/0.32.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-sec 0.14.2
   source:     https://crates.io/crates/gix-sec/0.14.2
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-shallow 0.12.1
   source:     https://crates.io/crates/gix-shallow/0.12.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-status 0.31.0
   source:     https://crates.io/crates/gix-status/0.31.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-submodule 0.31.0
   source:     https://crates.io/crates/gix-submodule/0.31.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-tempfile 23.0.2
   source:     https://crates.io/crates/gix-tempfile/23.0.2
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-trace 0.1.21
   source:     https://crates.io/crates/gix-trace/0.1.21
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-transport 0.57.2
   source:     https://crates.io/crates/gix-transport/0.57.2
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-traverse 0.58.0
   source:     https://crates.io/crates/gix-traverse/0.58.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-url 0.36.2
   source:     https://crates.io/crates/gix-url/0.36.2
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-utils 0.3.6
   source:     https://crates.io/crates/gix-utils/0.3.6
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-validate 0.11.4
   source:     https://crates.io/crates/gix-validate/0.11.4
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 gix-worktree 0.53.0
   source:     https://crates.io/crates/gix-worktree/0.53.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [180] MIT
+  texts:      [182] MIT
 
 globset 0.4.20
   source:     https://crates.io/crates/globset/0.4.20
   declared:   Unlicense OR MIT
   used under: MIT
-  texts:      [188] MIT
+  texts:      [191] MIT
 
 hash32 0.3.1
   source:     https://crates.io/crates/hash32/0.3.1
@@ -943,7 +949,7 @@ hashlink 0.9.1
   source:     https://crates.io/crates/hashlink/0.9.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [207] MIT
+  texts:      [210] MIT
 
 heapless 0.8.0
   source:     https://crates.io/crates/heapless/0.8.0
@@ -1039,49 +1045,49 @@ icu_collections 2.3.0
   source:     https://crates.io/crates/icu_collections/2.3.0
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 icu_locale_core 2.3.0
   source:     https://crates.io/crates/icu_locale_core/2.3.0
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 icu_normalizer 2.3.0
   source:     https://crates.io/crates/icu_normalizer/2.3.0
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 icu_normalizer_data 2.3.0
   source:     https://crates.io/crates/icu_normalizer_data/2.3.0
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 icu_properties 2.3.0
   source:     https://crates.io/crates/icu_properties/2.3.0
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 icu_properties_data 2.3.0
   source:     https://crates.io/crates/icu_properties_data/2.3.0
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 icu_provider 2.3.1
   source:     https://crates.io/crates/icu_provider/2.3.1
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 ident_case 1.0.1
   source:     https://crates.io/crates/ident_case/1.0.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [176] MIT
+  texts:      [178] MIT
 
 idna 1.1.0
   source:     https://crates.io/crates/idna/1.1.0
@@ -1099,19 +1105,19 @@ ignore 0.4.33
   source:     https://crates.io/crates/ignore/0.4.33
   declared:   Unlicense OR MIT
   used under: MIT
-  texts:      [188] MIT
+  texts:      [191] MIT
 
 image 0.25.10
   source:     https://crates.io/crates/image/0.25.10
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [174] MIT
+  texts:      [176] MIT
 
 image-webp 0.2.4
   source:     https://crates.io/crates/image-webp/0.2.4
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [174] MIT
+  texts:      [176] MIT
 
 indexmap 2.14.2
   source:     https://crates.io/crates/indexmap/2.14.2
@@ -1147,19 +1153,19 @@ itoa 1.0.18
   source:     https://crates.io/crates/itoa/1.0.18
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 jiff 0.2.37
   source:     https://crates.io/crates/jiff/0.2.37
   declared:   Unlicense OR MIT
   used under: MIT
-  texts:      [188] MIT
+  texts:      [191] MIT
 
 jiff-core 0.1.1
   source:     https://crates.io/crates/jiff-core/0.1.1
   declared:   Unlicense OR MIT
   used under: MIT
-  texts:      [188] MIT
+  texts:      [191] MIT
 
 kdl 4.7.1
   source:     https://crates.io/crates/kdl/4.7.1
@@ -1201,13 +1207,13 @@ linux-raw-sys 0.12.1
   source:     https://crates.io/crates/linux-raw-sys/0.12.1
   declared:   Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 litemap 0.8.3
   source:     https://crates.io/crates/litemap/0.8.3
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 lock_api 0.4.14
   source:     https://crates.io/crates/lock_api/0.4.14
@@ -1239,6 +1245,18 @@ matchers 0.2.0
   used under: MIT
   texts:      [125] MIT
 
+math-core 0.9.1
+  source:     https://crates.io/crates/math-core/0.9.1
+  declared:   MIT
+  used under: MIT
+  texts:      [170] MIT
+
+math-core-renderer-internal 0.9.1
+  source:     https://crates.io/crates/math-core-renderer-internal/0.9.1
+  declared:   MIT
+  used under: MIT
+  texts:      [170] MIT
+
 maybe-async 0.2.11
   source:     https://crates.io/crates/maybe-async/0.2.11
   declared:   MIT
@@ -1249,7 +1267,7 @@ memchr 2.8.3
   source:     https://crates.io/crates/memchr/2.8.3
   declared:   Unlicense OR MIT
   used under: MIT
-  texts:      [188] MIT
+  texts:      [191] MIT
 
 memmap2 0.9.11
   source:     https://crates.io/crates/memmap2/0.9.11
@@ -1279,19 +1297,19 @@ minimal-lexical 0.2.1
   source:     https://crates.io/crates/minimal-lexical/0.2.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 miniz_oxide 0.8.9
   source:     https://crates.io/crates/miniz_oxide/0.8.9
   declared:   MIT OR Zlib OR Apache-2.0
   used under: MIT
-  texts:      [172] MIT, [173] MIT
+  texts:      [174] MIT, [175] MIT
 
 miniz_oxide 0.9.1
   source:     https://crates.io/crates/miniz_oxide/0.9.1
   declared:   MIT OR Zlib OR Apache-2.0
   used under: MIT
-  texts:      [172] MIT, [173] MIT
+  texts:      [174] MIT, [175] MIT
 
 mio 1.2.3
   source:     https://crates.io/crates/mio/1.2.3
@@ -1327,7 +1345,7 @@ nibble_vec 0.1.0
   source:     https://crates.io/crates/nibble_vec/0.1.0
   declared:   MIT
   used under: MIT
-  texts:      [191] MIT
+  texts:      [194] MIT
 
 nom 7.1.3
   source:     https://crates.io/crates/nom/7.1.3
@@ -1363,7 +1381,7 @@ nu-ansi-term 0.50.3
   source:     https://crates.io/crates/nu-ansi-term/0.50.3
   declared:   MIT
   used under: MIT
-  texts:      [204] MIT
+  texts:      [207] MIT
 
 num-conv 0.2.2
   source:     https://crates.io/crates/num-conv/0.2.2
@@ -1381,7 +1399,7 @@ once_cell 1.21.4
   source:     https://crates.io/crates/once_cell/1.21.4
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 openssl-probe 0.1.6
   source:     https://crates.io/crates/openssl-probe/0.1.6
@@ -1405,7 +1423,7 @@ pastey 0.2.3
   source:     https://crates.io/crates/pastey/0.2.3
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 percent-encoding 2.3.2
   source:     https://crates.io/crates/percent-encoding/2.3.2
@@ -1413,11 +1431,35 @@ percent-encoding 2.3.2
   used under: MIT
   texts:      [54] MIT
 
+phf 0.14.0
+  source:     https://crates.io/crates/phf/0.14.0
+  declared:   MIT
+  used under: MIT
+  texts:      [188] MIT
+
+phf_generator 0.14.0
+  source:     https://crates.io/crates/phf_generator/0.14.0
+  declared:   MIT
+  used under: MIT
+  texts:      [188] MIT
+
+phf_macros 0.14.0
+  source:     https://crates.io/crates/phf_macros/0.14.0
+  declared:   MIT
+  used under: MIT
+  texts:      [188] MIT
+
+phf_shared 0.14.0
+  source:     https://crates.io/crates/phf_shared/0.14.0
+  declared:   MIT
+  used under: MIT
+  texts:      [188] MIT
+
 pin-project-lite 0.2.17
   source:     https://crates.io/crates/pin-project-lite/0.2.17
   declared:   Apache-2.0 OR MIT
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 plist 1.10.1
   source:     https://crates.io/crates/plist/1.10.1
@@ -1435,7 +1477,7 @@ potential_utf 0.1.6
   source:     https://crates.io/crates/potential_utf/0.1.6
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 powerfmt 0.2.0
   source:     https://crates.io/crates/powerfmt/0.2.0
@@ -1453,25 +1495,25 @@ proc-macro2 1.0.107
   source:     https://crates.io/crates/proc-macro2/1.0.107
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 prodash 31.0.0
   source:     https://crates.io/crates/prodash/31.0.0
   declared:   MIT
   used under: MIT
-  texts:      [203] MIT
+  texts:      [206] MIT
 
 pulldown-cmark 0.13.4
   source:     https://crates.io/crates/pulldown-cmark/0.13.4
   declared:   MIT
   used under: MIT
-  texts:      [182] MIT
+  texts:      [184] MIT
 
 pulldown-cmark-escape 0.11.0
   source:     https://crates.io/crates/pulldown-cmark-escape/0.11.0
   declared:   MIT
   used under: MIT
-  texts:      [182] MIT
+  texts:      [184] MIT
 
 pxfm 0.1.30
   source:     https://crates.io/crates/pxfm/0.1.30
@@ -1495,7 +1537,7 @@ quick-xml 0.42.0
   source:     https://crates.io/crates/quick-xml/0.42.0
   declared:   MIT
   used under: MIT
-  texts:      [196] MIT
+  texts:      [199] MIT
 
 quinn 0.11.12
   source:     https://crates.io/crates/quinn/0.11.12
@@ -1519,13 +1561,13 @@ quote 1.0.47
   source:     https://crates.io/crates/quote/1.0.47
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 radix_trie 0.2.1
   source:     https://crates.io/crates/radix_trie/0.2.1
   declared:   MIT
   used under: MIT
-  texts:      [191] MIT
+  texts:      [194] MIT
 
 rand 0.10.3
   source:     https://crates.io/crates/rand/0.10.3
@@ -1606,13 +1648,13 @@ rustc-hash 2.1.3
   source:     https://crates.io/crates/rustc-hash/2.1.3
   declared:   Apache-2.0 OR MIT
   used under: MIT
-  texts:      [177] MIT
+  texts:      [179] MIT
 
 rustix 1.1.5
   source:     https://crates.io/crates/rustix/1.1.5
   declared:   Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 rustls 0.21.12
   source:     https://crates.io/crates/rustls/0.21.12
@@ -1666,7 +1708,7 @@ rustversion 1.0.23
   source:     https://crates.io/crates/rustversion/1.0.23
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 ryu 1.0.23
   source:     https://crates.io/crates/ryu/1.0.23
@@ -1678,7 +1720,7 @@ same-file 1.0.6
   source:     https://crates.io/crates/same-file/1.0.6
   declared:   Unlicense OR MIT
   used under: MIT
-  texts:      [198] MIT
+  texts:      [201] MIT
 
 scopeguard 1.2.0
   source:     https://crates.io/crates/scopeguard/1.2.0
@@ -1696,37 +1738,37 @@ security-framework 2.11.1
   source:     https://crates.io/crates/security-framework/2.11.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [193] MIT
+  texts:      [196] MIT
 
 security-framework-sys 2.17.0
   source:     https://crates.io/crates/security-framework-sys/2.17.0
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [193] MIT
+  texts:      [196] MIT
 
 serde 1.0.229
   source:     https://crates.io/crates/serde/1.0.229
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 serde_core 1.0.229
   source:     https://crates.io/crates/serde_core/1.0.229
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 serde_derive 1.0.229
   source:     https://crates.io/crates/serde_derive/1.0.229
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 serde_json 1.0.151
   source:     https://crates.io/crates/serde_json/1.0.151
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 serde_urlencoded 0.7.1
   source:     https://crates.io/crates/serde_urlencoded/0.7.1
@@ -1780,13 +1822,19 @@ simd-adler32 0.3.10
   source:     https://crates.io/crates/simd-adler32/0.3.10
   declared:   MIT
   used under: MIT
-  texts:      [170] MIT
+  texts:      [172] MIT
 
 simdutf8 0.1.5
   source:     https://crates.io/crates/simdutf8/0.1.5
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [175] MIT
+  texts:      [177] MIT
+
+siphasher 1.0.3
+  source:     https://crates.io/crates/siphasher/1.0.3
+  declared:   MIT OR Apache-2.0
+  used under: MIT
+  texts:      [170] MIT
 
 slab 0.4.12
   source:     https://crates.io/crates/slab/0.4.12
@@ -1806,6 +1854,12 @@ socket2 0.6.5
   used under: MIT
   texts:      [55] MIT
 
+stable-arena 0.3.0
+  source:     https://crates.io/crates/stable-arena/0.3.0
+  declared:   Apache-2.0 OR MIT
+  used under: MIT
+  texts:      [170] MIT
+
 stable_deref_trait 1.2.1
   source:     https://crates.io/crates/stable_deref_trait/1.2.1
   declared:   MIT OR Apache-2.0
@@ -1822,7 +1876,19 @@ strsim 0.11.1
   source:     https://crates.io/crates/strsim/0.11.1
   declared:   MIT
   used under: MIT
-  texts:      [190] MIT
+  texts:      [193] MIT
+
+strum 0.28.0
+  source:     https://crates.io/crates/strum/0.28.0
+  declared:   MIT
+  used under: MIT
+  texts:      [167] MIT
+
+strum_macros 0.28.0
+  source:     https://crates.io/crates/strum_macros/0.28.0
+  declared:   MIT
+  used under: MIT
+  texts:      [167] MIT
 
 subtle 2.6.1
   source:     https://crates.io/crates/subtle/2.6.1
@@ -1834,13 +1900,13 @@ syn 2.0.119
   source:     https://crates.io/crates/syn/2.0.119
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 syn 3.0.6
   source:     https://crates.io/crates/syn/3.0.6
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 sync_wrapper 1.0.2
   source:     https://crates.io/crates/sync_wrapper/1.0.2
@@ -1876,25 +1942,25 @@ thiserror 1.0.69
   source:     https://crates.io/crates/thiserror/1.0.69
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 thiserror 2.0.20
   source:     https://crates.io/crates/thiserror/2.0.20
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 thiserror-impl 1.0.69
   source:     https://crates.io/crates/thiserror-impl/1.0.69
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 thiserror-impl 2.0.20
   source:     https://crates.io/crates/thiserror-impl/2.0.20
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 thread_local 1.1.10
   source:     https://crates.io/crates/thread_local/1.1.10
@@ -1918,25 +1984,25 @@ tinystr 0.8.4
   source:     https://crates.io/crates/tinystr/0.8.4
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 tinyvec 1.13.3
   source:     https://crates.io/crates/tinyvec/1.13.3
   declared:   Zlib OR Apache-2.0 OR MIT
   used under: MIT
-  texts:      [181] MIT
+  texts:      [183] MIT
 
 tokio 1.53.1
   source:     https://crates.io/crates/tokio/1.53.1
   declared:   MIT
   used under: MIT
-  texts:      [169] MIT
+  texts:      [171] MIT
 
 tokio-macros 2.7.2
   source:     https://crates.io/crates/tokio-macros/2.7.2
   declared:   MIT
   used under: MIT
-  texts:      [167] MIT
+  texts:      [168] MIT
 
 tokio-rustls 0.24.1
   source:     https://crates.io/crates/tokio-rustls/0.24.1
@@ -1960,7 +2026,7 @@ tokio-util 0.7.19
   source:     https://crates.io/crates/tokio-util/0.7.19
   declared:   MIT
   used under: MIT
-  texts:      [169] MIT
+  texts:      [171] MIT
 
 tower 0.5.3
   source:     https://crates.io/crates/tower/0.5.3
@@ -2002,7 +2068,7 @@ tracing-core 0.1.36
   source:     https://crates.io/crates/tracing-core/0.1.36
   declared:   MIT
   used under: MIT
-  texts:      [127] MIT, [184] MIT
+  texts:      [127] MIT, [186] MIT
 
 tracing-log 0.2.0
   source:     https://crates.io/crates/tracing-log/0.2.0
@@ -2032,13 +2098,13 @@ typenum 1.20.1
   source:     https://crates.io/crates/typenum/1.20.1
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [185] MIT
+  texts:      [187] MIT
 
 uluru 3.1.0
   source:     https://crates.io/crates/uluru/3.1.0
   declared:   MPL-2.0
   used under: MPL-2.0
-  texts:      [208] MPL-2.0
+  texts:      [211] MPL-2.0
   Source Code Form (MPL-2.0 section 3.2): https://crates.io/api/v1/crates/uluru/3.1.0/download
 
 unicase 2.9.0
@@ -2057,7 +2123,7 @@ unicode-ident 1.0.26
   source:     https://crates.io/crates/unicode-ident/1.0.26
   declared:   (MIT OR Apache-2.0) AND Unicode-3.0
   used under: MIT AND Unicode-3.0
-  texts:      [178] MIT, [209] Unicode-3.0
+  texts:      [180] MIT, [212] Unicode-3.0
 
 unicode-normalization 0.1.25
   source:     https://crates.io/crates/unicode-normalization/0.1.25
@@ -2117,7 +2183,7 @@ walkdir 2.5.0
   source:     https://crates.io/crates/walkdir/2.5.0
   declared:   Unlicense OR MIT
   used under: MIT
-  texts:      [188] MIT
+  texts:      [191] MIT
 
 want 0.3.1
   source:     https://crates.io/crates/want/0.3.1
@@ -2141,7 +2207,7 @@ weezl 0.1.12
   source:     https://crates.io/crates/weezl/0.1.12
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [202] MIT
+  texts:      [205] MIT
 
 which 7.0.3
   source:     https://crates.io/crates/which/7.0.3
@@ -2165,25 +2231,25 @@ writeable 0.6.4
   source:     https://crates.io/crates/writeable/0.6.4
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 yaml-rust 0.4.5
   source:     https://crates.io/crates/yaml-rust/0.4.5
   declared:   MIT OR Apache-2.0
   used under: MIT
-  texts:      [189] MIT
+  texts:      [192] MIT
 
 yoke 0.8.3
   source:     https://crates.io/crates/yoke/0.8.3
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 yoke-derive 0.8.3
   source:     https://crates.io/crates/yoke-derive/0.8.3
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 zerocopy 0.8.57
   source:     https://crates.io/crates/zerocopy/0.8.57
@@ -2195,13 +2261,13 @@ zerofrom 0.1.8
   source:     https://crates.io/crates/zerofrom/0.1.8
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 zerofrom-derive 0.1.8
   source:     https://crates.io/crates/zerofrom-derive/0.1.8
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 zeroize 1.9.0
   source:     https://crates.io/crates/zeroize/1.9.0
@@ -2213,43 +2279,43 @@ zerotrie 0.2.5
   source:     https://crates.io/crates/zerotrie/0.2.5
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 zerovec 0.11.8
   source:     https://crates.io/crates/zerovec/0.11.8
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 zerovec-derive 0.11.6
   source:     https://crates.io/crates/zerovec-derive/0.11.6
   declared:   Unicode-3.0
   used under: Unicode-3.0
-  texts:      [210] Unicode-3.0
+  texts:      [213] Unicode-3.0
 
 zlib-rs 0.6.8
   source:     https://crates.io/crates/zlib-rs/0.6.8
   declared:   Zlib
   used under: Zlib
-  texts:      [211] Zlib
+  texts:      [214] Zlib
 
 zmij 1.0.23
   source:     https://crates.io/crates/zmij/1.0.23
   declared:   MIT
   used under: MIT
-  texts:      [178] MIT
+  texts:      [180] MIT
 
 zune-core 0.5.3
   source:     https://crates.io/crates/zune-core/0.5.3
   declared:   MIT OR Apache-2.0 OR Zlib
   used under: MIT
-  texts:      [171] MIT
+  texts:      [173] MIT
 
 zune-jpeg 0.5.15
   source:     https://crates.io/crates/zune-jpeg/0.5.15
   declared:   MIT OR Apache-2.0 OR Zlib
   used under: MIT
-  texts:      [171] MIT
+  texts:      [173] MIT
 
 
 Licence texts
@@ -8686,6 +8752,33 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ------------------------------------------------------------------------------
 
 [167] MIT: MIT License
+Used by: strum 0.28.0, strum_macros 0.28.0
+
+MIT License
+
+Copyright (c) 2019 Peter Glotfelty
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------------
+
+[168] MIT: MIT License
 Used by: tokio-macros 2.7.2
 
 MIT License
@@ -8713,7 +8806,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[168] MIT: MIT License
+[169] MIT: MIT License
 Used by: cloudflare-quick-tunnel 0.3.1
 
 MIT License
@@ -8740,7 +8833,32 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[169] MIT: MIT License
+[170] MIT: MIT License
+Used by: math-core 0.9.1, math-core-renderer-internal 0.9.1, siphasher 1.0.3,
+         stable-arena 0.3.0
+
+MIT License
+
+Copyright (c) <year> <copyright holders>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial
+portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+------------------------------------------------------------------------------
+
+[171] MIT: MIT License
 Used by: tokio 1.53.1, tokio-util 0.7.19
 
 MIT License
@@ -8767,7 +8885,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[170] MIT: MIT License
+[172] MIT: MIT License
 Used by: simd-adler32 0.3.10
 
 MIT License
@@ -8794,7 +8912,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[171] MIT: MIT License
+[173] MIT: MIT License
 Used by: zune-core 0.5.3, zune-jpeg 0.5.15
 
 MIT License
@@ -8821,68 +8939,68 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[172] MIT: MIT License
-Used by: miniz_oxide 0.8.9, miniz_oxide 0.9.1
-
-MIT License
-
-Copyright 2013-2014 RAD Game Tools and Valve Software
-Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
-Copyright (c) 2017 Frommi
-Copyright (c) 2017-2024 oyvindln
-
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-------------------------------------------------------------------------------
-
-[173] MIT: MIT License
-Used by: miniz_oxide 0.8.9, miniz_oxide 0.9.1
-
-MIT License
-
-Copyright 2013-2014 RAD Game Tools and Valve Software
-Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
-Copyright (c) 2017 Frommi
-Copyright (c) 2017-2024 oyvindln
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-------------------------------------------------------------------------------
-
 [174] MIT: MIT License
+Used by: miniz_oxide 0.8.9, miniz_oxide 0.9.1
+
+MIT License
+
+Copyright 2013-2014 RAD Game Tools and Valve Software
+Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+Copyright (c) 2017 Frommi
+Copyright (c) 2017-2024 oyvindln
+
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------------
+
+[175] MIT: MIT License
+Used by: miniz_oxide 0.8.9, miniz_oxide 0.9.1
+
+MIT License
+
+Copyright 2013-2014 RAD Game Tools and Valve Software
+Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+Copyright (c) 2017 Frommi
+Copyright (c) 2017-2024 oyvindln
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------------
+
+[176] MIT: MIT License
 Used by: fdeflate 0.3.7, image 0.25.10, image-webp 0.2.4
 
 MIT License
@@ -8913,7 +9031,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[175] MIT: MIT License
+[177] MIT: MIT License
 Used by: simdutf8 0.1.5
 
 MIT License
@@ -8938,7 +9056,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[176] MIT: MIT License
+[178] MIT: MIT License
 Used by: ident_case 1.0.1
 
 MIT License
@@ -8963,7 +9081,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[177] MIT: MIT License
+[179] MIT: MIT License
 Used by: rustc-hash 2.1.3
 
 Permission is hereby granted, free of charge, to any
@@ -8992,16 +9110,16 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[178] MIT: MIT License
+[180] MIT: MIT License
 Used by: adler2 2.0.1, anyhow 1.0.104, async-trait 0.1.92, atomic-waker 1.1.2,
-         displaydoc 0.2.7, env_home 0.1.0, fastrand 2.5.0, itoa 1.0.18,
-         linux-raw-sys 0.12.1, minimal-lexical 0.2.1, once_cell 1.21.4,
-         pastey 0.2.3, pin-project-lite 0.2.17, proc-macro2 1.0.107,
-         quote 1.0.47, rustix 1.1.5, rustversion 1.0.23, serde 1.0.229,
-         serde_core 1.0.229, serde_derive 1.0.229, serde_json 1.0.151,
-         syn 2.0.119, syn 3.0.6, thiserror 1.0.69, thiserror 2.0.20,
-         thiserror-impl 1.0.69, thiserror-impl 2.0.20, unicode-ident 1.0.26,
-         zmij 1.0.23
+         displaydoc 0.2.7, dtoa 1.0.11, env_home 0.1.0, fastrand 2.5.0,
+         itoa 1.0.18, linux-raw-sys 0.12.1, minimal-lexical 0.2.1,
+         once_cell 1.21.4, pastey 0.2.3, pin-project-lite 0.2.17,
+         proc-macro2 1.0.107, quote 1.0.47, rustix 1.1.5, rustversion 1.0.23,
+         serde 1.0.229, serde_core 1.0.229, serde_derive 1.0.229,
+         serde_json 1.0.151, syn 2.0.119, syn 3.0.6, thiserror 1.0.69,
+         thiserror 2.0.20, thiserror-impl 1.0.69, thiserror-impl 2.0.20,
+         unicode-ident 1.0.26, zmij 1.0.23
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -9029,7 +9147,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[179] MIT: MIT License
+[181] MIT: MIT License
 Used by: allocator-api2 0.2.21
 
 Permission is hereby granted, free of charge, to any
@@ -9058,7 +9176,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[180] MIT: MIT License
+[182] MIT: MIT License
 Used by: gix 0.84.0, gix-actor 0.41.2, gix-attributes 0.33.2,
          gix-bitmap 0.3.3, gix-chunk 0.7.3, gix-command 0.9.2,
          gix-commitgraph 0.37.1, gix-config 0.57.0, gix-config-value 0.18.1,
@@ -9096,7 +9214,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[181] MIT: MIT License
+[183] MIT: MIT License
 Used by: tinyvec 1.13.3
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
@@ -9107,7 +9225,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ------------------------------------------------------------------------------
 
-[182] MIT: MIT License
+[184] MIT: MIT License
 Used by: pulldown-cmark 0.13.4, pulldown-cmark-escape 0.11.0
 
 The MIT License
@@ -9134,7 +9252,7 @@ THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[183] MIT: MIT License
+[185] MIT: MIT License
 Used by: fancy-regex 0.16.2
 
 The MIT License
@@ -9161,7 +9279,7 @@ THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[184] MIT: MIT License
+[186] MIT: MIT License
 Used by: tracing-core 0.1.36
 
 The MIT License (MIT)
@@ -9188,7 +9306,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[185] MIT: MIT License
+[187] MIT: MIT License
 Used by: typenum 1.20.1
 
 The MIT License (MIT)
@@ -9215,7 +9333,34 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[186] MIT: MIT License
+[188] MIT: MIT License
+Used by: phf 0.14.0, phf_generator 0.14.0, phf_macros 0.14.0,
+         phf_shared 0.14.0
+
+The MIT License (MIT)
+
+Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+------------------------------------------------------------------------------
+
+[189] MIT: MIT License
 Used by: endian-type 0.1.2
 
 The MIT License (MIT)
@@ -9242,7 +9387,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[187] MIT: MIT License
+[190] MIT: MIT License
 Used by: base64 0.21.7, base64 0.22.1
 
 The MIT License (MIT)
@@ -9269,7 +9414,7 @@ THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[188] MIT: MIT License
+[191] MIT: MIT License
 Used by: aho-corasick 1.1.5, byteorder 1.5.0, byteorder-lite 0.1.0,
          globset 0.4.20, ignore 0.4.33, jiff 0.2.37, jiff-core 0.1.1,
          memchr 2.8.3, walkdir 2.5.0
@@ -9298,7 +9443,7 @@ THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[189] MIT: MIT License
+[192] MIT: MIT License
 Used by: yaml-rust 0.4.5
 
 The MIT License (MIT)
@@ -9325,7 +9470,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[190] MIT: MIT License
+[193] MIT: MIT License
 Used by: strsim 0.11.1
 
 The MIT License (MIT)
@@ -9354,7 +9499,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[191] MIT: MIT License
+[194] MIT: MIT License
 Used by: nibble_vec 0.1.0, radix_trie 0.2.1
 
 The MIT License (MIT)
@@ -9381,7 +9526,7 @@ THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[192] MIT: MIT License
+[195] MIT: MIT License
 Used by: fsevent-sys 4.1.0
 
 The MIT License (MIT)
@@ -9408,7 +9553,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[193] MIT: MIT License
+[196] MIT: MIT License
 Used by: security-framework 2.11.1, security-framework-sys 2.17.0
 
 The MIT License (MIT)
@@ -9434,7 +9579,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[194] MIT: MIT License
+[197] MIT: MIT License
 Used by: gif 0.14.2
 
 The MIT License (MIT)
@@ -9461,7 +9606,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[195] MIT: MIT License
+[198] MIT: MIT License
 Used by: data-encoding 2.11.1
 
 The MIT License (MIT)
@@ -9489,7 +9634,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[196] MIT: MIT License
+[199] MIT: MIT License
 Used by: quick-xml 0.42.0
 
 The MIT License (MIT)
@@ -9518,7 +9663,7 @@ THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[197] MIT: MIT License
+[200] MIT: MIT License
 Used by: color_quant 1.1.0
 
 The MIT License (MIT)
@@ -9545,7 +9690,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[198] MIT: MIT License
+[201] MIT: MIT License
 Used by: same-file 1.0.6
 
 The MIT License (MIT)
@@ -9572,7 +9717,7 @@ THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[199] MIT: MIT License
+[202] MIT: MIT License
 Used by: bstr 1.13.1
 
 The MIT License (MIT)
@@ -9599,7 +9744,7 @@ THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[200] MIT: MIT License
+[203] MIT: MIT License
 Used by: crossbeam-channel 0.5.17, crossbeam-deque 0.8.8,
          crossbeam-epoch 0.9.21, crossbeam-utils 0.8.23
 
@@ -9633,7 +9778,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[201] MIT: MIT License
+[204] MIT: MIT License
 Used by: base64 0.23.1
 
 The MIT License (MIT)
@@ -9660,7 +9805,7 @@ THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[202] MIT: MIT License
+[205] MIT: MIT License
 Used by: weezl 0.1.12
 
 The MIT License (MIT)
@@ -9687,7 +9832,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[203] MIT: MIT License
+[206] MIT: MIT License
 Used by: prodash 31.0.0
 
 The MIT License (MIT)
@@ -9718,7 +9863,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[204] MIT: MIT License
+[207] MIT: MIT License
 Used by: nu-ansi-term 0.50.3
 
 The MIT License (MIT)
@@ -9746,7 +9891,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[205] MIT: MIT License
+[208] MIT: MIT License
 Used by: bincode 1.3.3
 
 The MIT License (MIT)
@@ -9773,7 +9918,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[206] MIT: MIT License
+[209] MIT: MIT License
 Used by: generic-array 0.14.7
 
 The MIT License (MIT)
@@ -9800,7 +9945,7 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[207] MIT: MIT License
+[210] MIT: MIT License
 Used by: hashlink 0.9.1
 
 This work is derived in part from the `linked-hash-map` crate, Copyright (c)
@@ -9832,7 +9977,7 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-[208] MPL-2.0: Mozilla Public License 2.0
+[211] MPL-2.0: Mozilla Public License 2.0
 Used by: uluru 3.1.0
 
  Mozilla Public License Version 2.0
@@ -10211,7 +10356,7 @@ defined by the Mozilla Public License, v. 2.0.
 
 ------------------------------------------------------------------------------
 
-[209] Unicode-3.0: Unicode License v3
+[212] Unicode-3.0: Unicode License v3
 Used by: unicode-ident 1.0.26
 
 UNICODE LICENSE V3
@@ -10256,7 +10401,7 @@ authorization of the copyright holder.
 
 ------------------------------------------------------------------------------
 
-[210] Unicode-3.0: Unicode License v3
+[213] Unicode-3.0: Unicode License v3
 Used by: icu_collections 2.3.0, icu_locale_core 2.3.0, icu_normalizer 2.3.0,
          icu_normalizer_data 2.3.0, icu_properties 2.3.0,
          icu_properties_data 2.3.0, icu_provider 2.3.1, litemap 0.8.3,
@@ -10313,7 +10458,7 @@ ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation a
 
 ------------------------------------------------------------------------------
 
-[211] Zlib: zlib License
+[214] Zlib: zlib License
 Used by: zlib-rs 0.6.8
 
 (C) 2024 Trifecta Tech Foundation 
@@ -10338,7 +10483,7 @@ freely, subject to the following restrictions:
 
 ------------------------------------------------------------------------------
 
-[212] Zlib: zlib License
+[215] Zlib: zlib License
 Used by: foldhash 0.2.0
 
 Copyright (c) 2024 Orson Peters
