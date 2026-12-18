@@ -2325,9 +2325,28 @@ pub(super) struct CommitPage {
     pub(super) plan: Option<crate::lifecycle::PlanKey>,
     /// Scroll offset into the document beneath the rows.
     pub(super) scroll: usize,
+    /// With the document focused, the file row the cursor is on, by its
+    /// path; `None` is the prose. A path, never a row number, so the
+    /// cursor stays on its file when a refresh reshapes the list.
+    pub(super) file: Option<String>,
+    /// What the last open said, shown in place of the key hint until
+    /// the next key.
+    pub(super) said: Option<String>,
     /// The row a plan page was opened from, as indexed in the rows the
     /// page had then: where that page's Back returns.
     pub(super) left_at: usize,
+}
+
+impl CommitPage {
+    /// [`Self::file`] when it still names one of the commit's files.
+    pub(super) fn file(&self) -> Option<&str> {
+        let file = self.file.as_deref()?;
+        self.detail
+            .stats
+            .iter()
+            .any(|s| s.path == file)
+            .then_some(file)
+    }
 }
 
 /// One row of the commit page.
@@ -2360,15 +2379,29 @@ pub(super) fn commit_action_key(actions: &[CommitAction], i: usize) -> Option<(K
 /// One keypress on the commit page → what the loop should do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CommitNav {
+    /// Put the cursor on row `x` (or the document's prose), off any file.
     Sel(usize),
+    /// Scroll the document. A scroll is a move in the prose, so it
+    /// leaves any file row.
     Scroll(i32),
+    /// Focus the document on this file's row.
+    File(String),
+    /// Leave the file rows for the prose beneath them.
+    Prose,
+    Open(String),
     Act(CommitAction),
     None,
 }
 
+/// The document's focus walks the file rows before the prose: ↓ from
+/// the last button lands on the first file, ↓ past the last file
+/// enters the prose, which scrolls; ↑ comes back the same way. PgUp,
+/// PgDn and Space always scroll.
 pub(super) fn commit_page_nav(
     sel: usize,
     actions: &[CommitAction],
+    files: &[crate::git_io::FileStat],
+    file: Option<&str>,
     key: Key,
     page: usize,
     scroll: usize,
@@ -2378,7 +2411,24 @@ pub(super) fn commit_page_nav(
     {
         return CommitNav::Act(actions[i].clone());
     }
-    match page_move(sel, document_focus(actions), key, page, scroll) {
+    let doc = document_focus(actions);
+    let to_file = |i: usize| CommitNav::File(files[i].path.clone());
+    let at = file
+        .filter(|_| sel == doc)
+        .and_then(|f| files.iter().position(|s| s.path == f));
+    match (key, at) {
+        (Key::Down, None) if sel + 1 == doc && !files.is_empty() => return to_file(0),
+        (Key::Up, None) if sel == doc && scroll == 0 && !files.is_empty() => {
+            return to_file(files.len() - 1);
+        }
+        (Key::Up, Some(0)) => return CommitNav::Sel(doc - 1),
+        (Key::Up, Some(i)) => return to_file(i - 1),
+        (Key::Down, Some(i)) if i + 1 == files.len() => return CommitNav::Prose,
+        (Key::Down, Some(i)) => return to_file(i + 1),
+        (Key::Enter, Some(i)) => return CommitNav::Open(files[i].path.clone()),
+        _ => {}
+    }
+    match page_move(sel, doc, key, page, scroll) {
         Some(PageMove::Sel(x)) => CommitNav::Sel(x),
         Some(PageMove::Scroll(d)) => CommitNav::Scroll(d),
         None if key == Key::Enter => actions

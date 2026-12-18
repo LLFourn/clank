@@ -46,6 +46,7 @@ mod block_page;
 mod derive;
 
 mod markdown;
+mod open_file;
 
 pub(crate) mod input;
 use input::*;
@@ -2362,10 +2363,35 @@ fn open_commit_page(
             detail,
             plan,
             scroll,
+            file: None,
+            said: None,
             left_at: 0,
         },
         Mode::CommitPage { sel },
     ))
+}
+
+/// Open `path` of the commit `detail` shows, with the person's
+/// configured programs, from this TUI: what to say in the page's status
+/// line, success or not.
+fn open_commit_file(repo: &std::path::Path, detail: &CommitDetail, path: &str) -> String {
+    let said = crate::cli::config::load(repo)
+        .map_err(|e| format!("config: {e:#}"))
+        .and_then(|cfg| {
+            let scratch = open_file::scratch_dir(repo)?;
+            open_file::open(
+                &open_file::Request {
+                    repo,
+                    sha: &detail.sha,
+                    short: &detail.short,
+                    rel: path,
+                    overrides: &cfg.open,
+                    scratch: &scratch,
+                },
+                &mut open_file::Machine,
+            )
+        });
+    said.unwrap_or_else(|why| why)
 }
 
 /// Re-read the open commit page by its sha, keeping the reader's
@@ -2381,6 +2407,7 @@ fn refresh_commit_page(
     if let Some(detail) = fetch_commit_detail(repo, &cp.detail.sha) {
         cp.detail = detail;
     }
+    cp.file = cp.file().map(str::to_string);
     cp.plan = commit_plan(repo, &cp.detail.subject, snapshot);
     Mode::CommitPage {
         sel: rebind_page_sel(&before, sel, &commit_actions(&cp.plan)),
@@ -5347,14 +5374,45 @@ pub(crate) async fn run_tui(
                                 continue;
                             };
                             let actions = commit_actions(&cp.plan);
-                            match commit_page_nav(sel, &actions, k, page, cp.scroll) {
-                                CommitNav::Sel(x) => mode = Mode::CommitPage { sel: x },
+                            cp.said = None;
+                            let nav = commit_page_nav(
+                                sel,
+                                &actions,
+                                &cp.detail.stats,
+                                cp.file(),
+                                k,
+                                page,
+                                cp.scroll,
+                            );
+                            match nav {
+                                CommitNav::Sel(x) => {
+                                    cp.file = None;
+                                    mode = Mode::CommitPage { sel: x };
+                                }
                                 CommitNav::Scroll(delta) => {
+                                    cp.file = None;
                                     let max_off =
                                         screen_total.saturating_sub((rows as usize).max(1));
                                     cp.scroll = (cp.scroll as i64 + delta as i64)
                                         .clamp(0, max_off as i64)
                                         as usize;
+                                }
+                                CommitNav::File(path) => {
+                                    cp.scroll = commit_file_scroll(
+                                        &commit_doc(&cp.detail),
+                                        &path,
+                                        cp.scroll,
+                                        rows as usize,
+                                        cols as usize,
+                                    );
+                                    cp.file = Some(path);
+                                    mode = Mode::CommitPage {
+                                        sel: document_focus(&actions),
+                                    };
+                                }
+                                CommitNav::Prose => cp.file = None,
+                                CommitNav::Open(path) => {
+                                    cp.said = Some(open_commit_file(&repo, &cp.detail, &path));
                                 }
                                 CommitNav::Act(CommitAction::OpenHtml) => open_in_browser(
                                     &repo,
@@ -9900,6 +9958,37 @@ pub(crate) mod tests {
         );
     }
 
+    /// A refresh that reshapes the file list leaves the cursor on the
+    /// same FILE, wherever its row now is, and drops it when the file is
+    /// no longer listed.
+    #[test]
+    fn a_refresh_keeps_the_file_cursor_on_its_file() {
+        use crate::cli::status_tui::fixtures::{plan_state, snap};
+        use clank_core::plan_view::WaitingOn;
+        let repo = repo_with_tagged_commits();
+        let p = repo.path();
+        let s = snap(Some(plan_state("foo", WaitingOn::MasterToContinue)), vec![]);
+        let (mut cp, _) = open_commit_page(p, &sha_of(p, "[foo] intro"), None, &s, 80).unwrap();
+        let listed: Vec<String> = cp.detail.stats.iter().map(|f| f.path.clone()).collect();
+        assert!(
+            listed.len() > 1 && listed.last().unwrap() == "f0.rs",
+            "{listed:?}"
+        );
+        cp.detail.stats.retain(|f| f.path == "f0.rs");
+        cp.file = Some("f0.rs".to_string());
+        let doc = document_focus(&commit_actions(&cp.plan));
+        assert_eq!(
+            refresh_commit_page(p, &mut cp, doc, &s),
+            Mode::CommitPage { sel: doc }
+        );
+        assert_eq!(cp.detail.stats.len(), listed.len(), "the list reshaped");
+        assert_eq!(cp.file.as_deref(), Some("f0.rs"));
+
+        cp.file = Some("not-in-this-commit.rs".to_string());
+        refresh_commit_page(p, &mut cp, doc, &s);
+        assert_eq!(cp.file, None);
+    }
+
     /// A plan opened from a commit page returns to it, at its scroll
     /// and on the row that opened it — whatever the cursor — through
     /// Back and through the refresh that finds the plan gone, which
@@ -9986,7 +10075,7 @@ pub(crate) mod tests {
                 sel: document_focus(&actions)
             }
         );
-        let layout = build_commit_lines(&commit_doc(&cp.detail), 80);
+        let layout = build_commit_lines(&commit_doc(&cp.detail), None, 80);
         assert_eq!(cp.scroll, layout.review_line["ruthless"]);
         assert!(
             cp.scroll > layout.review_line["codex"],

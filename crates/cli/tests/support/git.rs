@@ -21,7 +21,8 @@ pub fn init(path: &Path) {
 }
 
 /// Commit exactly these worktree paths on top of HEAD, preserving the other
-/// tracked paths. Also install its index so the fixture starts clean.
+/// tracked paths; a path absent from the worktree is deleted. Also install
+/// its index so the fixture starts clean.
 /// This deliberately does not imitate `git add`'s ignore/filter semantics.
 pub fn commit_files(path: &Path, paths: &[&str], message: &str) -> String {
     let repo = gix::open(path).unwrap();
@@ -31,9 +32,15 @@ pub fn commit_files(path: &Path, paths: &[&str], message: &str) -> String {
         .unwrap_or_else(|| gix::hash::ObjectId::empty_tree(repo.object_hash()));
     let mut editor = repo.edit_tree(tree).unwrap();
     for name in paths {
-        let blob = repo
-            .write_blob(std::fs::read(path.join(name)).unwrap())
-            .unwrap();
+        let bytes = match std::fs::read(path.join(name)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                editor.remove(*name).unwrap();
+                continue;
+            }
+            Err(e) => panic!("read {name}: {e}"),
+        };
+        let blob = repo.write_blob(bytes).unwrap();
         editor
             .upsert(*name, gix::objs::tree::EntryKind::Blob, blob.detach())
             .unwrap();

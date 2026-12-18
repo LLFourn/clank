@@ -143,6 +143,16 @@ fn own_endpoint() -> Result<crate::cli::zellij_endpoint::Endpoint, String> {
     }
 }
 
+/// Open `command` in a floating pane of this TUI's own session; `Err`
+/// says why not, including that the TUI is not inside zellij at all.
+pub(super) fn open_floating(
+    title: &str,
+    cwd: &std::path::Path,
+    command: &[String],
+) -> Result<(), String> {
+    crate::cli::open_zellij::open_floating_pane(&own_endpoint()?, title, cwd, command)
+}
+
 /// No tabs at all: what the pane-only tests run against.
 #[cfg(test)]
 struct NoTabs;

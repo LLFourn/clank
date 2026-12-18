@@ -1876,6 +1876,41 @@ pub fn show_blob(repo: &Path, rev: &CommitSha, rel_path: &Path) -> Result<String
     Ok(String::from_utf8_lossy(&blob.data).into_owned())
 }
 
+/// The raw bytes of the file at `rel` in `sha`'s tree; `Ok(None)` when
+/// the tree has nothing at that path. A directory or submodule there is
+/// an error, never a file.
+pub fn commit_file_at(
+    repo: &Path,
+    sha: &CommitSha,
+    rel: &str,
+) -> Result<Option<Vec<u8>>, GitIoError> {
+    let context = format!("commit_file {}:{rel}", sha.as_str());
+    let r = open(repo)?;
+    let oid = gix::ObjectId::from_hex(sha.as_str().as_bytes()).map_err(|e| GitIoError::Parse {
+        context: context.clone(),
+        detail: format!("oid hex: {e}"),
+    })?;
+    let tree =
+        r.0.find_commit(oid)
+            .map_err(|e| gix_err(context.clone(), format!("find_commit: {e}")))?
+            .tree()
+            .map_err(|e| gix_err(context.clone(), format!("commit.tree: {e}")))?;
+    let Some(entry) = tree
+        .lookup_entry_by_path(rel)
+        .map_err(|e| gix_err(context.clone(), format!("lookup_entry_by_path: {e}")))?
+    else {
+        return Ok(None);
+    };
+    let mode = entry.mode();
+    if mode.is_tree() || mode.is_commit() {
+        return Err(gix_err(context, "not a file"));
+    }
+    let blob =
+        r.0.find_blob(entry.oid())
+            .map_err(|e| gix_err(context, format!("find_blob: {e}")))?;
+    Ok(Some(blob.data.clone()))
+}
+
 /// True iff `ancestor` is reachable from `head` along any parent
 /// chain. Used by Phase-2 incremental cache loading to find an
 /// ancestor cache to fold-forward from.
