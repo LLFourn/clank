@@ -150,16 +150,14 @@ fn diagnose(attempt: &StartAttempt, at: OffsetDateTime) -> Diagnosis {
         .filter(|record| {
             registration(record, attempt, process, since) == Some(Registration::Unproven)
         });
-    let changed = attempt
-        .resumes
-        .is_none()
-        .then(|| {
-            candidates(attempt)
-                .iter()
-                .filter_map(|store| changed_since(attempt, store, since))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let changed = if attempt.resumes.is_none() {
+        candidates(attempt)
+            .iter()
+            .filter_map(|store| changed_since(attempt, store, since))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let unowned: Vec<String> = unproven
         .chain(changed)
         .map(|p| p.display().to_string())
