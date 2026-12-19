@@ -62,7 +62,10 @@ under its TUI: kept up for the remote, Chat and Stop stay usable and the
 notice names what else waits for a restart and what a restart costs;
 refusing everything, Send and Stop are withdrawn and a keyboard submit
 sends nothing; a status frame that does not say is warned about rather
-than trusted; and the notice stays off the composer at 390px.
+than trusted; the notice stays off the composer at 390px; and its ×
+puts it away until its reach changes or it goes and comes back, across a
+reload and without storage, leaving typed and in-flight block answers in
+place and refused actions refused.
 
 `scroll.js` checks that the transcript moves only when its reader asks: turns
 that arrived while a view was hidden open at the bottom; a follower stays at
