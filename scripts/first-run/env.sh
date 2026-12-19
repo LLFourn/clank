@@ -60,7 +60,7 @@ echo "unset OPENCODE_CONFIG_DIR resolves to $home/.config/opencode"
 echo "unset XDG_CONFIG_HOME resolves to $home/.config"
 for name in CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID OPENCODE_SESSION_ID \
     GROK_AGENT GROK_SESSION_ID ANTIGRAVITY_CONVERSATION_ID CLANK_AGENT \
-    CLANK_BOOTSTRAP_SESSION_ID; do
+    CLANK_BOOTSTRAP_SESSION_ID CLANK_START_ATTEMPT; do
     echo "unset $name"
 done
 
