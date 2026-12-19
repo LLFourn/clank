@@ -199,6 +199,20 @@ mod tests {
         assert_eq!(record.outcome, Outcome::Submitted);
     }
 
+    /// A typed nudge refused by an older clank, which gave every no-send
+    /// one reason, still reads back and shows that reason.
+    #[test]
+    fn an_older_typed_refusal_reads_back_with_its_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = r#"{"at":1,"attempt":"clank-recovery-t1-1","trigger":{"kind":"idle","attempt":1,"of":2},"text":"x","outcome":{"kind":"refused","reason":"no typed was there to try"}}"#;
+        std::fs::write(path(dir.path()), format!("{line}\n")).unwrap();
+        let [record] = read(dir.path()).try_into().unwrap();
+        assert_eq!(
+            record.summary(),
+            "nudge refused: no typed was there to try · idle 1/2"
+        );
+    }
+
     /// A record torn inside a character costs only itself.
     #[test]
     fn a_record_torn_inside_a_character_costs_only_itself() {

@@ -1027,7 +1027,7 @@ async fn recovery_after_a_lost_park(later: Later) {
         };
         let mut sources = holding(pending.to_vec());
         let (last, _) = in_clients(clients, |clients| {
-            last_look(repo.path(), clients, &sources, turns, &ask).map(|(gate, _)| gate)
+            last_look(repo.path(), clients, &sources, turns, &ask).map(|(look, _)| Gate::of(look))
         });
         let (due, _) = in_clients(clients, |clients| {
             due_gate(
@@ -2414,7 +2414,7 @@ async fn the_loop_gives_up_a_presentation_its_carrier_never_answered_for() {
     round(&mut turns, expires - 1);
     assert!(turns.presenting(&author), "inside its bound");
     assert_eq!(
-        recovery_gate(
+        recovery_look(
             repo.path(),
             &Clients::new(),
             &mut turns,
@@ -2422,7 +2422,7 @@ async fn the_loop_gives_up_a_presentation_its_carrier_never_answered_for() {
             SESSION,
             &owed
         ),
-        Gate::Hold,
+        Err(crate::cli::recovery::Hold::Delivering),
         "being delivered"
     );
 
@@ -3753,7 +3753,7 @@ async fn a_held_event_log_holds_a_due_recovery_attempt() {
                 &mut turns,
                 &ask,
             )
-            .map(|(gate, _)| gate);
+            .map(|(look, _)| Gate::of(look));
             let due = due_gate(
                 &path,
                 &Clients::new(),

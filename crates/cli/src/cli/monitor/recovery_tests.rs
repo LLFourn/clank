@@ -1,6 +1,6 @@
 use super::*;
 use crate::cli::monitor::fixtures::*;
-use crate::cli::recovery::{Act, Answer, AttemptRef, Gate, Transport};
+use crate::cli::recovery::{Act, Answer, AttemptRef, Gate, Hold, Transport, Unsent};
 use crate::cli::watch_store::Producer;
 
 /// Each kind of operation contention leaves unsettled is seen so: a
@@ -272,7 +272,10 @@ impl Claimed {
     async fn ask(
         &self,
         screen: Option<(clank_core::Tool, Option<String>)>,
-    ) -> (Authorize, tokio::sync::oneshot::Receiver<bool>) {
+    ) -> (
+        Authorize,
+        tokio::sync::oneshot::Receiver<Result<(), Unsent>>,
+    ) {
         let (reply, answer) = tokio::sync::oneshot::channel();
         let a = Authorize {
             author: self.codex.clone(),
@@ -289,14 +292,18 @@ impl Claimed {
     }
 
     /// The loop's answer to a typed send that read `screen`.
-    async fn may_type(&mut self, clients: &mut Vec<Client>, screen: Option<&str>) -> bool {
+    async fn may_type(
+        &mut self,
+        clients: &mut Vec<Client>,
+        screen: Option<&str>,
+    ) -> Result<(), Unsent> {
         let typed = Some((clank_core::Tool::Codex, screen.map(str::to_string)));
         self.answer(clients, typed).await
     }
 
     /// The loop's answer to Codex's own `turn/start`, which reads no
     /// screen.
-    async fn may_start(&mut self, clients: &mut Vec<Client>) -> bool {
+    async fn may_start(&mut self, clients: &mut Vec<Client>) -> Result<(), Unsent> {
         self.answer(clients, None).await
     }
 
@@ -304,7 +311,7 @@ impl Claimed {
         &mut self,
         clients: &mut Vec<Client>,
         screen: Option<(clank_core::Tool, Option<String>)>,
-    ) -> bool {
+    ) -> Result<(), Unsent> {
         let (a, answer) = self.ask(screen).await;
         in_clients(clients, |clients| {
             authorize(
@@ -326,24 +333,28 @@ impl Claimed {
 /// acknowledged race.
 #[tokio::test(flavor = "multi_thread")]
 async fn any_change_before_the_last_look_vetoes_a_typed_send() {
-    assert!(
+    assert_eq!(
         Claimed::new()
             .may_type(&mut Vec::new(), Some(CODEX_EMPTY))
-            .await
+            .await,
+        Ok(())
     );
-    assert!(
+    assert_eq!(
         Claimed::with(Transport::CodexStart)
             .may_start(&mut Vec::new())
-            .await
+            .await,
+        Ok(())
     );
-    assert!(
-        !Claimed::new().may_start(&mut Vec::new()).await,
+    assert_eq!(
+        Claimed::new().may_start(&mut Vec::new()).await,
+        Err(Unsent::NotCurrent),
         "a typed claim is not sent by turn/start"
     );
-    assert!(
-        !Claimed::with(Transport::CodexStart)
+    assert_eq!(
+        Claimed::with(Transport::CodexStart)
             .may_type(&mut Vec::new(), Some(CODEX_EMPTY))
             .await,
+        Err(Unsent::NotCurrent),
         "nor a turn/start claim by typing"
     );
     for (route, change) in [Transport::Typed, Transport::CodexStart]
@@ -441,9 +452,17 @@ async fn any_change_before_the_last_look_vetoes_a_typed_send() {
             Transport::Typed => c.may_type(&mut clients, screen.as_deref()).await,
             _ => c.may_start(&mut clients).await,
         };
+        let why = match change {
+            "block" => Ok(()),
+            "draft" => Err(Unsent::InputNotEmpty),
+            "no screen" => Err(Unsent::InputUnreadable),
+            "auto off" => Err(Unsent::Held(Hold::AutoOff)),
+            "rebound" => Err(Unsent::Held(Hold::Binding)),
+            "off the roster" => Err(Unsent::NoRole),
+            _ => Err(Unsent::NotCurrent),
+        };
         assert_eq!(
-            allowed,
-            change == "block",
+            allowed, why,
             "{route:?}: {change}: a repo block never withholds a timer event"
         );
     }
@@ -579,7 +598,7 @@ fn whole() -> Submitted {
 }
 
 /// What typing comes to reaches recovery as its answer and the nudge
-/// history as its outcome: a known no-send as `Unavailable`, which
+/// history as its outcome: keys that never went as that reason, which
 /// recovery retries; a prompt that may have landed as `Indeterminate`,
 /// which it never replays; one recorded as `Submitted`.
 #[tokio::test(flavor = "multi_thread")]
@@ -590,8 +609,11 @@ async fn a_typed_sends_outcome_reaches_recovery_and_the_history() {
     let cases: [Case; 3] = [
         (
             || Err(PaneWrite::NotStarted("a draft was in the way".into())),
-            Answer::Unavailable,
-            |o| matches!(o, Outcome::Refused { .. }),
+            Answer::Unsent(Unsent::KeysNotSent),
+            |o| {
+                matches!(o, Outcome::Refused { reason }
+                    if reason == "the keys could not be sent to its pane")
+            },
         ),
         (
             || Err(PaneWrite::Unknown("no record in time".into())),
@@ -697,19 +719,87 @@ async fn a_draft_in_the_input_is_never_written_over() {
         screen(&["› ", "  draft", ""]),
     ] {
         let mut c = Claimed::new();
-        assert!(
-            !c.may_type(&mut Vec::new(), Some(&draft)).await,
+        assert_eq!(
+            c.may_type(&mut Vec::new(), Some(&draft)).await,
+            Err(Unsent::InputNotEmpty),
             "{draft:?}"
         );
     }
 }
 
-/// A transport may mutate only on the loop's yes: a no, or a loop that
-/// is gone, is a refusal.
+/// An input in shell mode, or a screen the composer reader cannot place,
+/// is not typed into, each refused for what it was, not as a draft.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_input_that_is_not_an_empty_prompt_is_refused_for_what_it_is() {
+    let shell = CODEX_EMPTY.replace("›    ", "› !git");
+    for (screen, why) in [
+        (Some(shell.as_str()), Unsent::InputShell),
+        (Some("a log scrolling past"), Unsent::InputUnreadable),
+        (None, Unsent::InputUnreadable),
+    ] {
+        let mut c = Claimed::new();
+        assert_eq!(
+            c.may_type(&mut Vec::new(), screen).await,
+            Err(why),
+            "{screen:?}"
+        );
+    }
+}
+
+/// A pane found running the tool the roster no longer gives the agent is
+/// not typed into, and the refusal says the tool changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pane_the_roster_now_gives_another_tool_is_refused_as_that() {
+    let mut c = Claimed::new();
+    std::fs::write(
+        c.repo.path().join(".clank/config.json"),
+        r#"{"agents":{"codex":{"tool":"claude","role":"master"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        c.may_type(&mut Vec::new(), Some(CODEX_EMPTY)).await,
+        Err(Unsent::ToolChanged)
+    );
+}
+
+/// A last look asked with no fold of the repo refuses as that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_last_look_with_no_fold_refuses_as_that() {
+    let mut c = Claimed::new();
+    let (mut a, answer) = c
+        .ask(Some((clank_core::Tool::Codex, Some(CODEX_EMPTY.into()))))
+        .await;
+    a.state = None;
+    authorize(
+        c.repo.path(),
+        &Clients::new(),
+        &Sources::hosting(Default::default()),
+        &mut c.driver,
+        &mut crate::cli::turn_custody::Turns::new(c.repo.path().to_path_buf()),
+        a,
+    );
+    assert_eq!(answer.await.unwrap(), Err(Unsent::NoFold));
+}
+
+/// A transport may mutate only on the loop's yes: the loop's no carries
+/// its own reason, and a loop that drops the question, or is gone before
+/// it is asked, is a refusal for that and nothing more.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_transport_waits_for_the_loops_yes() {
     let c = Claimed::new();
-    for allow in [Some(true), Some(false), None] {
+    let ask = async |asks: &tokio::sync::mpsc::UnboundedSender<Authorize>| {
+        authorized(
+            asks,
+            c.repo.path(),
+            c.codex.clone(),
+            c.attempt.clone(),
+            None,
+            Transport::CodexStart,
+        )
+        .await
+    };
+    let block = Err(Unsent::Held(Hold::Block));
+    for allow in [Some(Ok(())), Some(block), None] {
         let (asks, mut heard) = tokio::sync::mpsc::unbounded_channel::<Authorize>();
         let loop_side = tokio::spawn(async move {
             let a = heard.recv().await.unwrap();
@@ -717,18 +807,17 @@ async fn a_transport_waits_for_the_loops_yes() {
                 let _ = a.reply.send(allow);
             }
         });
-        let go = authorized(
-            &asks,
-            c.repo.path(),
-            c.codex.clone(),
-            c.attempt.clone(),
-            None,
-            Transport::CodexStart,
-        )
-        .await;
+        let go = ask(&asks).await;
         loop_side.await.unwrap();
-        assert_eq!(go, allow == Some(true), "{allow:?}");
+        assert_eq!(go, allow.unwrap_or(Err(Unsent::Unanswered)), "{allow:?}");
     }
+    let (asks, heard) = tokio::sync::mpsc::unbounded_channel::<Authorize>();
+    drop(heard);
+    assert_eq!(
+        ask(&asks).await,
+        Err(Unsent::Unanswered),
+        "the loop is gone"
+    );
 }
 
 /// A recurring occurrence acknowledged on disk is no longer owed at the
@@ -757,10 +846,15 @@ async fn an_acknowledged_recurring_occurrence_is_not_owed_at_the_last_look() {
     let mut log = EventLog::open(&events, &r.source_key()).unwrap();
     log.accept_recurring(&r, "recurring work", 100).unwrap();
     let row = log.read_rows().unwrap().unwrap().rows[0].clone();
-    assert!(c.may_type(&mut Vec::new(), Some(CODEX_EMPTY)).await, "owed");
+    assert!(
+        c.may_type(&mut Vec::new(), Some(CODEX_EMPTY)).await.is_ok(),
+        "owed"
+    );
     log.append_checked_ack(row.seq, &row.ident).unwrap();
     assert!(
-        !c.may_type(&mut Vec::new(), Some(CODEX_EMPTY)).await,
+        c.may_type(&mut Vec::new(), Some(CODEX_EMPTY))
+            .await
+            .is_err(),
         "acknowledged"
     );
 }
@@ -827,8 +921,8 @@ async fn a_dispatch_reaches_only_that_sessions_helper() {
         "a delivered dispatch answers through its helper"
     );
 
-    // A monitor on a replaced build hands the same helper nothing:
-    // the attempt is answered as a transport that was not there.
+    // A monitor on a replaced build hands the same helper nothing, and
+    // says that is why, not that the helper was missing.
     {
         use crate::upgrade::tests::{AsProcess, Installed};
         let installed = Installed::current();
@@ -850,7 +944,11 @@ async fn a_dispatch_reaches_only_that_sessions_helper() {
         );
         assert_eq!(
             answers.try_recv().unwrap(),
-            (author.clone(), attempt(), Answer::Unavailable)
+            (
+                author.clone(),
+                attempt(),
+                Answer::Unsent(Unsent::StaleWriter)
+            )
         );
     }
 
@@ -870,7 +968,7 @@ async fn a_dispatch_reaches_only_that_sessions_helper() {
 }
 
 /// A typed nudge is not typed by a monitor on a replaced build: the
-/// pane is not even looked for.
+/// pane is not even looked for, and the answer says it stood down.
 #[tokio::test]
 async fn a_stale_monitor_types_no_nudge() {
     use crate::upgrade::tests::{AsProcess, Installed};
@@ -904,7 +1002,7 @@ async fn a_stale_monitor_types_no_nudge() {
     let authority = installed.authority();
     let _as = AsProcess::of(&authority);
     installed.replace(1);
-    assert_eq!(send().await, Answer::Unavailable);
+    assert_eq!(send().await, Answer::Unsent(Unsent::StaleWriter));
     assert!(typist.typed.lock().unwrap().is_empty());
 }
 
@@ -1261,7 +1359,7 @@ fn a_binding_without_agent_config_is_its_session_and_inherits_auto_mode() {
         "binding wrote no config"
     );
     let mut gate = |home: &std::path::Path| {
-        recovery_gate_in(
+        Gate::of(recovery_look_in(
             repo.path(),
             Some(home),
             &Clients::new(),
@@ -1269,7 +1367,7 @@ fn a_binding_without_agent_config_is_its_session_and_inherits_auto_mode() {
             &codex,
             "session-one",
             &[],
-        )
+        ))
     };
     assert_eq!(gate(home.path()), Gate::AutoOff, "the builtin default");
     crate::cli::team::mutate_user_config(home.path(), |c| {
@@ -1281,7 +1379,8 @@ fn a_binding_without_agent_config_is_its_session_and_inherits_auto_mode() {
 }
 
 /// A due attempt is decided against the agent as it is now: its
-/// binding, its deliverer, its auto mode and its attendance.
+/// binding, its deliverer, its auto mode and its attendance, each hold
+/// named for what held it.
 #[test]
 fn the_gate_reads_the_agent_as_it_is_now() {
     let repo = tempfile::tempdir().unwrap();
@@ -1290,7 +1389,7 @@ fn the_gate_reads_the_agent_as_it_is_now() {
         repo.path().to_path_buf(),
     ));
     let gate_owing = |clients: Vec<Client>, session: &str, owed: &[WaitItem]| {
-        recovery_gate(
+        recovery_look(
             repo.path(),
             &Clients::of(clients),
             &mut turns.borrow_mut(),
@@ -1301,7 +1400,7 @@ fn the_gate_reads_the_agent_as_it_is_now() {
     };
     let gate_for = |clients: Vec<Client>, session: &str| gate_owing(clients, session, &[]);
     let gate = |clients: Vec<Client>| gate_for(clients, "session-one");
-    assert_eq!(gate(vec![]), Gate::SessionChanged, "never bound");
+    assert_eq!(gate(vec![]), Err(Hold::Binding), "never bound");
     crate::agent_store::bind_session_to_agent(
         repo.path(),
         &codex,
@@ -1310,8 +1409,8 @@ fn the_gate_reads_the_agent_as_it_is_now() {
     )
     .unwrap();
     crate::agent_store::set_auto_mode(repo.path(), &codex, clank_core::AutoMode::On).unwrap();
-    assert_eq!(gate(vec![]), Gate::Go);
-    assert_eq!(gate_for(vec![], "session-two"), Gate::SessionChanged);
+    assert_eq!(gate(vec![]), Ok(()));
+    assert_eq!(gate_for(vec![], "session-two"), Err(Hold::Binding));
 
     let (waiter, _rx) = client(
         Served::Agent {
@@ -1321,12 +1420,17 @@ fn the_gate_reads_the_agent_as_it_is_now() {
     );
     assert_eq!(
         gate(vec![waiter]),
-        Gate::Go,
+        Ok(()),
         "a wait that is registered and holds nothing of the work is not delivering it"
     );
 
     crate::agent_store::set_auto_mode(repo.path(), &codex, clank_core::AutoMode::Off).unwrap();
-    assert_eq!(gate(vec![]), Gate::AutoOff);
+    assert_eq!(gate(vec![]), Err(Hold::AutoOff));
+    let config = crate::agent_store::agent_config_path(repo.path(), &codex);
+    let kept = std::fs::read(&config).unwrap();
+    std::fs::write(&config, "not json").unwrap();
+    assert_eq!(gate(vec![]), Err(Hold::ConfigUnreadable));
+    std::fs::write(&config, kept).unwrap();
 
     // A declaration holds recovery from the moment it is made.
     crate::agent_store::set_auto_mode(repo.path(), &codex, clank_core::AutoMode::On).unwrap();
@@ -1337,7 +1441,7 @@ fn the_gate_reads_the_agent_as_it_is_now() {
         &clank_core::ids::SessionId::parse("session-one").unwrap(),
     )
     .unwrap();
-    assert_eq!(gate(vec![]), Gate::Go);
+    assert_eq!(gate(vec![]), Ok(()));
     let g = crate::cli::turn_custody::Gathered::of(repo.path(), &codex, Some((&[], None)));
     turns
         .borrow_mut()
@@ -1352,7 +1456,7 @@ fn the_gate_reads_the_agent_as_it_is_now() {
             &g,
         )
         .unwrap();
-    assert_eq!(gate(vec![]), Gate::Hold);
+    assert_eq!(gate(vec![]), Err(Hold::Attendance));
     turns
         .borrow_mut()
         .attend(
@@ -1364,7 +1468,7 @@ fn the_gate_reads_the_agent_as_it_is_now() {
             &g,
         )
         .unwrap();
-    assert_eq!(gate(vec![]), Gate::Go);
+    assert_eq!(gate(vec![]), Ok(()));
 
     // A question pending in the bound session holds recovery, with no
     // viewer anywhere; its answer releases it.
@@ -1382,12 +1486,12 @@ fn the_gate_reads_the_agent_as_it_is_now() {
             input: "h".into(),
         }],
     );
-    assert_eq!(gate(vec![]), Gate::Hold);
+    assert_eq!(gate(vec![]), Err(Hold::Question));
     crate::cli::question_state::observe(
         &dir,
         [crate::cli::question_state::Observation::Result { key }],
     );
-    assert_eq!(gate(vec![]), Gate::Go);
+    assert_eq!(gate(vec![]), Ok(()));
 
     // Every repository block holds an otherwise idle agent; unrelated
     // work still wakes it regardless of who asked the question.
@@ -1396,11 +1500,11 @@ fn the_gate_reads_the_agent_as_it_is_now() {
     assert!(crate::cli::wait::blocked(repo.path(), &codex));
     assert_eq!(
         gate(vec![]),
-        Gate::Hold,
+        Err(Hold::Block),
         "the repository waits for the human"
     );
     ask("codex", "mine", "Which way?");
-    assert_eq!(gate(vec![]), Gate::Hold, "its own block");
+    assert_eq!(gate(vec![]), Err(Hold::Block), "its own block");
 }
 
 /// A Codex standby `artist`, bound and in auto, in a repo whose master

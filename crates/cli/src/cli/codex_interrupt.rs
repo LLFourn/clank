@@ -200,17 +200,19 @@ async fn preflight<S: AsyncRead + AsyncWrite + Unpin>(
 /// sends nothing, and nothing is ever interrupted.
 ///
 /// A failure before `turn/start` is sent leaves nothing done
-/// (`Unavailable`); a failure after it may not have (`Indeterminate`).
+/// (`Unavailable` when the app-server could not be reached or did not
+/// answer, `Unsent` when clank chose not to send); a failure after it may
+/// not have (`Indeterminate`).
 pub(crate) async fn start_if_failed(
     repo: &Path,
     label: &AgentLabel,
     failed_turn: &str,
     wake: &super::pane_input::Admitted,
-    authorize: impl std::future::Future<Output = bool>,
+    authorize: impl std::future::Future<Output = Result<(), crate::cli::recovery::Unsent>>,
 ) -> crate::cli::recovery::Answer {
-    use crate::cli::recovery::Answer;
+    use crate::cli::recovery::{Answer, Unsent};
     let Ok(_permit) = crate::upgrade::writing() else {
-        return Answer::Unavailable;
+        return Answer::Unsent(Unsent::StaleWriter);
     };
     let wake = wake.as_str();
     let Some((thread, socket)) = super::event_interrupt::blocking(|| target(repo, label)) else {
@@ -242,7 +244,7 @@ async fn start_after<S: AsyncRead + AsyncWrite + Unpin>(
     thread: &str,
     failed_turn: &str,
     wake: &str,
-    authorize: impl std::future::Future<Output = bool>,
+    authorize: impl std::future::Future<Output = Result<(), crate::cli::recovery::Unsent>>,
 ) -> crate::cli::recovery::Answer {
     use crate::cli::recovery::Answer;
     let Ok(Ok(latest)) = tokio::time::timeout(BEFORE_SENDING, preflight(rpc, repo, thread)).await
@@ -256,8 +258,8 @@ async fn start_after<S: AsyncRead + AsyncWrite + Unpin>(
     if !failed_is_latest {
         return Answer::Refused;
     }
-    if !authorize.await {
-        return Answer::Unavailable;
+    if let Err(why) = authorize.await {
+        return Answer::Unsent(why);
     }
     let start = rpc.call(
         "turn/start",
@@ -434,7 +436,7 @@ mod tests {
                 "thread",
                 "old",
                 "retry wake",
-                async { true }
+                async { Ok(()) }
             ),
             async {
                 preflight(&mut server, repo.path(), "failed").await;
@@ -453,9 +455,31 @@ mod tests {
         );
     }
 
+    /// A monitor on a replaced build starts no turn, and says it stood
+    /// down rather than that the app-server was not there.
+    #[tokio::test]
+    async fn a_stale_monitor_starts_no_turn() {
+        use crate::cli::recovery::{Answer, Unsent};
+        use crate::upgrade::tests::{AsProcess, Installed};
+        let repo = tempfile::tempdir().unwrap();
+        let installed = Installed::current();
+        let authority = installed.authority();
+        let _as = AsProcess::of(&authority);
+        installed.replace(1);
+        let answer = start_if_failed(
+            repo.path(),
+            &AgentLabel::parse("codex").unwrap(),
+            "t1",
+            &crate::cli::pane_input::Admitted::new("wake"),
+            async { Ok(()) },
+        )
+        .await;
+        assert_eq!(answer, Answer::Unsent(Unsent::StaleWriter));
+    }
+
     #[tokio::test]
     async fn recovery_refuses_anything_but_the_failed_turn_and_sends_nothing() {
-        use crate::cli::recovery::Answer;
+        use crate::cli::recovery::{Answer, Hold, Unsent};
         for (failed_turn, status, bound) in [
             ("old", "inProgress", true),
             ("old", "completed", true),
@@ -463,9 +487,10 @@ mod tests {
             ("other", "failed", true),
             ("old", "failed", false),
         ] {
+            let held = Unsent::Held(Hold::Block);
             let want = match bound {
                 true => Answer::Refused,
-                false => Answer::Unavailable,
+                false => Answer::Unsent(held),
             };
             let repo = tempfile::tempdir().unwrap();
             let (mut client, mut server) = pair().await;
@@ -476,7 +501,7 @@ mod tests {
                     "thread",
                     failed_turn,
                     "wake",
-                    async move { bound }
+                    async move { if bound { Ok(()) } else { Err(held) } }
                 ),
                 preflight(&mut server, repo.path(), status)
             );
@@ -494,7 +519,7 @@ mod tests {
         let (mut client, mut server) = pair().await;
         let (answer, ()) = tokio::join!(
             start_after(&mut client, repo.path(), "thread", "old", "wake", async {
-                true
+                Ok(())
             }),
             async {
                 preflight(&mut server, repo.path(), "failed").await;
@@ -518,7 +543,7 @@ mod tests {
         let (mut client, mut server) = pair().await;
         let (answer, ()) = tokio::join!(
             start_after(&mut client, repo.path(), "thread", "old", "wake", async {
-                true
+                Ok(())
             }),
             async {
                 request(&mut server, "initialize", json!({})).await;
@@ -543,7 +568,7 @@ mod tests {
         let (mut client, mut server) = pair().await;
         let (answer, _server) = tokio::join!(
             start_after(&mut client, repo.path(), "thread", "old", "wake", async {
-                true
+                Ok(())
             }),
             async {
                 let _ = server.next().await;
@@ -555,7 +580,7 @@ mod tests {
         let (mut client, mut server) = pair().await;
         let (answer, _server) = tokio::join!(
             start_after(&mut client, repo.path(), "thread", "old", "wake", async {
-                true
+                Ok(())
             }),
             async {
                 preflight(&mut server, repo.path(), "failed").await;

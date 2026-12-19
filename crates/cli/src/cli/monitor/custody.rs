@@ -1038,11 +1038,23 @@ fn recovery_gate(
     session: &str,
     owed: &[WaitItem],
 ) -> crate::cli::recovery::Gate {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    recovery_gate_in(repo, home.as_deref(), clients, turns, author, session, owed)
+    crate::cli::recovery::Gate::of(recovery_look(repo, clients, turns, author, session, owed))
 }
 
-fn recovery_gate_in(
+/// [`recovery_gate`], saying which gate held.
+fn recovery_look(
+    repo: &std::path::Path,
+    clients: &Clients,
+    turns: &mut crate::cli::turn_custody::Turns,
+    author: &AgentLabel,
+    session: &str,
+    owed: &[WaitItem],
+) -> Result<(), crate::cli::recovery::Hold> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    recovery_look_in(repo, home.as_deref(), clients, turns, author, session, owed)
+}
+
+fn recovery_look_in(
     repo: &std::path::Path,
     home: Option<&std::path::Path>,
     clients: &Clients,
@@ -1050,35 +1062,36 @@ fn recovery_gate_in(
     author: &AgentLabel,
     session: &str,
     owed: &[WaitItem],
-) -> crate::cli::recovery::Gate {
-    use crate::cli::recovery::Gate;
+) -> Result<(), crate::cli::recovery::Hold> {
+    use crate::cli::recovery::Hold;
     let Ok(cfg) = crate::agent_store::load_agent_config(repo, author) else {
-        return Gate::SessionChanged;
+        return Err(Hold::ConfigUnreadable);
     };
     if crate::agent_store::binding(repo, author)
         .ok()
         .flatten()
         .is_none_or(|s| s.id.as_str() != session)
     {
-        return Gate::SessionChanged;
+        return Err(Hold::Binding);
     }
     if !matches!(
         crate::cli::team::resolve_effective_auto_mode(cfg.as_ref(), home),
         Ok(clank_core::AutoMode::On)
     ) {
-        return Gate::AutoOff;
+        return Err(Hold::AutoOff);
     }
-    if clients.awaits_verdict(author)
-        || turns.presenting(author)
-        || (owed.is_empty() && crate::cli::wait::repo_block(repo).is_some())
-    {
-        return Gate::Hold;
+    if clients.awaits_verdict(author) || turns.presenting(author) {
+        return Err(Hold::Delivering);
+    }
+    if owed.is_empty() && crate::cli::wait::repo_block(repo).is_some() {
+        return Err(Hold::Block);
     }
     let cwd = std::env::current_dir().ok();
     let g = crate::cli::turn_custody::Gathered::of(repo, author, Some((owed, cwd.as_deref())));
     match turns.recovery_quiet(author, &g) {
-        Some(_) => Gate::Hold,
-        None => Gate::Go,
+        Some(clank_core::turn_policy::Quiet::Asking) => Err(Hold::Question),
+        Some(clank_core::turn_policy::Quiet::Attending) => Err(Hold::Attendance),
+        None => Ok(()),
     }
 }
 
