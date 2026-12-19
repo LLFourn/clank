@@ -1474,44 +1474,59 @@ pub(crate) mod tests {
         assert_eq!(tried.lock().unwrap().first(), Some(&other), "while parked");
     }
 
-    /// A stale process waiting to become current again returns as soon
-    /// as its own build is installed back, and a replacement that failed
-    /// meanwhile is not tried again while nothing at the installation
-    /// changes.
+    /// A stale process waiting to become current again returns once its
+    /// own build is installed back and the change is heard, and a failed
+    /// replacement is not tried again on a wake that heard no change at
+    /// the installation: the last work in flight finishing.
     #[tokio::test]
     async fn until_current_returns_when_its_build_is_back() {
+        thread_local! {
+            static HEAR: std::cell::RefCell<Option<Wake>> = const { std::cell::RefCell::new(None) };
+        }
         let installed = Installed::current();
         installed.replace(1);
         let tries = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // A real watch can hear the fixture's own install late: a child
+        // that any test forked while the file was open for writing closes
+        // its copy of the descriptor whenever it execs, which inotify
+        // reports as a write. So the test delivers each change itself.
         let mut replacing = Replacing::new(installed.authority(), {
             let tries = tries.clone();
             move |_: &Build| {
                 tries.fetch_add(1, Ordering::AcqRel);
                 std::io::Error::other("no exec in a test")
             }
+        })
+        .hearing_through(|authority, moved, _| {
+            let moved: Wake = Arc::from(moved);
+            HEAR.with(|hear| *hear.borrow_mut() = Some(authority.hearing(moved.clone())));
+            Ok(Some(Box::new(authority.subscribed(moved, None))))
         });
-        let quiet =
-            tokio::time::timeout(Duration::from_millis(1500), replacing.until_current()).await;
-        assert!(quiet.is_err(), "still stale");
-        assert_eq!(tries.load(Ordering::Acquire), 1, "tried once, then waited");
-        let restoring = std::thread::spawn({
-            let path = installed.path.clone();
-            move || {
-                std::thread::sleep(Duration::from_millis(200));
-                let tmp = path.with_extension("new");
-                std::fs::write(
-                    &tmp,
-                    crate::build_stamp::executable_with(crate::build_stamp::running(), "9"),
-                )
-                .unwrap();
-                std::fs::rename(&tmp, &path).unwrap();
-            }
-        });
-        let back = tokio::time::timeout(Duration::from_secs(5), replacing.until_current())
-            .await
-            .expect("current again");
-        assert_eq!(back, Ok(()));
-        restoring.join().unwrap();
+        let authority = replacing.authority().clone();
+        let waiting = replacing.until_current();
+        tokio::pin!(waiting);
+
+        assert!(
+            futures_util::poll!(waiting.as_mut()).is_pending(),
+            "still stale"
+        );
+        assert_eq!(tries.load(Ordering::Acquire), 1, "tried once");
+
+        // Every pass says what it hosts, so this is overwritten only if
+        // the wake below ran one.
+        authority.hosts(Hosting::Typing);
+        drop(authority.settling());
+        assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+        assert_eq!(authority.inner().hosting, Hosting::Nothing, "woken");
+        assert_eq!(tries.load(Ordering::Acquire), 1, "then waited");
+
+        installed.install(crate::build_stamp::running());
+        HEAR.with(|hear| (hear.borrow().as_ref().expect("armed"))());
+        assert_eq!(
+            futures_util::poll!(waiting.as_mut()),
+            std::task::Poll::Ready(Ok(())),
+            "current again"
+        );
     }
 
     /// An installation that cannot be watched, for want of a directory to
