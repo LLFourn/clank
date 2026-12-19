@@ -327,7 +327,7 @@ impl Reached {
             transport: Transport::Typed,
             typing_into: Some(self.tool),
         };
-        self.recovery.may_send(&agent(), attempt, &live)
+        self.recovery.may_send(&agent(), attempt, &live).is_ok()
     }
 
     /// A Codex agent whose turn `t1` its record leaves open, and whose

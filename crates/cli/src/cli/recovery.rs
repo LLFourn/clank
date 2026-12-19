@@ -634,6 +634,32 @@ fn never_there(used: Option<Transport>) -> String {
     }
 }
 
+/// Why the episode's tries that were not sent were not, named by the
+/// latest one's reason; `None` when every one found the transport `used`
+/// simply absent, which [`never_there`] words.
+fn not_sent(e: &Episode, used: Option<Transport>) -> Option<String> {
+    let tried: Vec<Option<Unsent>> = e
+        .attempts
+        .iter()
+        .filter(|a| a.disposition == Disposition::Unavailable)
+        .map(|a| a.unsent)
+        .collect();
+    let last = *tried.last()?;
+    let mixed = tried.iter().any(|u| *u != last);
+    let n = tried.len();
+    let why = match last {
+        Some(u) => u.why().to_string(),
+        None if !mixed => return None,
+        None => used.map_or_else(|| "no transport was there to try".into(), Transport::absent),
+    };
+    Some(match mixed {
+        false => format!("nothing was sent in {n} tries because {why}"),
+        true => format!(
+            "nothing was sent in {n} tries, the last because {why} and earlier ones for other reasons"
+        ),
+    })
+}
+
 /// What a missing helper says of OpenCode. clank's plugin parks the helper,
 /// so its absence means the plugin offers none; why is not known. OpenCode
 /// unloading the idle location with its plugins is one cause clank has
@@ -690,6 +716,11 @@ pub(crate) struct Attempt {
     /// The turn the attempt started, once the transport or the record says.
     pub(crate) started: Option<String>,
     pub(crate) disposition: Disposition,
+    /// Why an [`Disposition::Unavailable`] attempt was not sent, where
+    /// clank knows: kept with the attempt so its escalation is told from
+    /// this episode's own tries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unsent: Option<Unsent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -700,8 +731,9 @@ pub(crate) enum Disposition {
     Submitted,
     Started,
     Refused,
-    /// Never reached the harness. Not an attempt; counted only so an absent
-    /// transport cannot keep an episode waiting forever.
+    /// Never reached the harness. Not an attempt; counted only so a
+    /// transport absent or held back cannot keep an episode waiting
+    /// forever.
     Unavailable,
     /// May or may not have reached it. Never replayed.
     Indeterminate,
@@ -948,11 +980,133 @@ pub(crate) enum Answer {
     Refused,
     /// The transport was not there to try; nothing was sent.
     Unavailable,
+    /// The transport was there and sent nothing, for this reason.
+    Unsent(Unsent),
     /// No one pane named for the agent could be found to type into, and
     /// why; nothing was sent.
     NoPane(String),
     /// It may have reached the harness. Never replayed.
     Indeterminate,
+}
+
+/// Why a transport that was there sent nothing. Each is a fixed phrase:
+/// nothing read from the agent's screen is ever kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Unsent {
+    /// This process's build was replaced.
+    StaleWriter,
+    /// The repo could not be folded afresh for the last look.
+    NoFold,
+    /// The loop that makes the last look was gone before it answered.
+    Unanswered,
+    /// The last look's gate held.
+    Held(Hold),
+    /// The input held text.
+    InputNotEmpty,
+    /// The input was in the harness's shell mode.
+    InputShell,
+    /// The input could not be read off the screen, or no screen was read.
+    InputUnreadable,
+    /// The roster no longer gives the pane the tool it was found running.
+    ToolChanged,
+    /// The agent's role could not be resolved.
+    NoRole,
+    /// Recovery no longer stood behind the attempt: another attempt, turn,
+    /// launch, role or work since it was claimed.
+    NotCurrent,
+    /// No pane named for the agent was found.
+    NoPane,
+    /// The keys were never written to the pane.
+    KeysNotSent,
+}
+
+impl Unsent {
+    pub(crate) fn why(self) -> &'static str {
+        match self {
+            Unsent::StaleWriter => "clank stood down for an update",
+            Unsent::NoFold => "clank could not read the repo afresh to look before sending",
+            Unsent::Unanswered => "the monitor closed before it could look before sending",
+            Unsent::Held(h) => h.why(),
+            Unsent::InputNotEmpty => "its input box was not empty",
+            Unsent::InputShell => "its input box was in shell mode",
+            Unsent::InputUnreadable => "its screen was not a prompt clank can read",
+            Unsent::ToolChanged => "its pane is now given another tool",
+            Unsent::NoRole => "its role could not be resolved",
+            Unsent::NotCurrent => "the attempt was no longer current when clank looked",
+            Unsent::NoPane => "its pane could not be found",
+            Unsent::KeysNotSent => "the keys could not be sent to its pane",
+        }
+    }
+}
+
+/// Which gate held a last look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Hold {
+    /// The agent's config could not be read, so whose the attempt is
+    /// cannot be told.
+    ConfigUnreadable,
+    /// The agent is unbound, or bound to another session.
+    Binding,
+    AutoOff,
+    /// A presentation is with its carrier, or a report awaits its verdict.
+    Delivering,
+    /// A repository block withholds everything the agent is owed.
+    Block,
+    /// Its own harness question is pending.
+    Question,
+    /// An attendance quiets what it is owed.
+    Attendance,
+    /// A log the look reads was held by another process.
+    Contended,
+}
+
+impl Gate {
+    /// The gate a detailed look comes to.
+    pub(crate) fn of(look: Result<(), Hold>) -> Gate {
+        look.map_or_else(Hold::gate, |()| Gate::Go)
+    }
+}
+
+impl Hold {
+    pub(crate) fn why(self) -> &'static str {
+        match self {
+            Hold::ConfigUnreadable => "its agent config could not be read",
+            Hold::Binding => "its binding changed",
+            Hold::AutoOff => "auto mode was off",
+            Hold::Delivering => "its work was already being delivered",
+            Hold::Block => "a block was pending",
+            Hold::Question => "its own question was pending",
+            Hold::Attendance => "it was attending to something it declared",
+            Hold::Contended => "a log clank reads was held by another process",
+        }
+    }
+
+    /// The decision's coarser view of the same hold.
+    pub(crate) fn gate(self) -> Gate {
+        match self {
+            Hold::ConfigUnreadable | Hold::Binding => Gate::SessionChanged,
+            Hold::AutoOff => Gate::AutoOff,
+            Hold::Contended => Gate::Contended,
+            Hold::Delivering | Hold::Block | Hold::Question | Hold::Attendance => Gate::Hold,
+        }
+    }
+}
+
+impl Answer {
+    /// Why it sent nothing, where it says: `None` for a transport simply
+    /// not there.
+    fn unsent(&self) -> Option<Unsent> {
+        match self {
+            Answer::Unsent(why) => Some(*why),
+            Answer::NoPane(_) => Some(Unsent::NoPane),
+            Answer::Submitted { .. }
+            | Answer::Refused
+            | Answer::Unavailable
+            | Answer::Indeterminate => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1723,6 +1877,7 @@ fn claim(e: &mut Episode, transport: Transport, ctx: &Ctx) -> Effect {
         tag: tag.clone(),
         started: None,
         disposition: Disposition::Claimed,
+        unsent: None,
     });
     e.state = State::Dispatched;
     e.wait = Wait::At(ctx.now + ANSWER_WITHIN);
@@ -1780,23 +1935,25 @@ pub(crate) fn answered(mut e: Episode, n: u32, answer: Answer, ctx: &Ctx) -> Epi
                 "it was not where clank left it when clank went to act",
             );
         }
-        Answer::Unavailable | Answer::NoPane(_) if e.kind == Kind::Fallback => {
+        Answer::Unavailable | Answer::NoPane(_) | Answer::Unsent(_) if e.kind == Kind::Fallback => {
             a.disposition = Disposition::Unavailable;
+            a.unsent = answer.unsent();
             if e.unavailable() >= FALLBACK_CHECKS {
-                escalate(
-                    &mut e,
-                    ctx,
-                    "a blind nudge never found it ready to take one",
-                );
+                let never = "a blind nudge never found it ready to take one";
+                let why =
+                    not_sent(&e, used).map_or_else(|| never.into(), |s| format!("{never}: {s}"));
+                escalate(&mut e, ctx, &why);
             } else {
                 e.state = State::Waiting;
                 e.wait = Wait::At(ctx.now + fallback_wait(&e));
             }
         }
-        Answer::Unavailable | Answer::NoPane(_) => {
+        Answer::Unavailable | Answer::NoPane(_) | Answer::Unsent(_) => {
             a.disposition = Disposition::Unavailable;
+            a.unsent = answer.unsent();
             if e.unavailable() >= UNAVAILABLE_LIMIT {
-                escalate(&mut e, ctx, &never_there(used));
+                let why = not_sent(&e, used).unwrap_or_else(|| never_there(used));
+                escalate(&mut e, ctx, &why);
             } else {
                 e.state = State::Waiting;
                 e.wait = Wait::At(ctx.now + UNAVAILABLE_WAIT);
@@ -2270,6 +2427,9 @@ impl Pending {
             },
             Answer::NoPane(why) => Outcome::Refused {
                 reason: why.clone(),
+            },
+            Answer::Unsent(why) => Outcome::Refused {
+                reason: why.why().into(),
             },
             Answer::Indeterminate => Outcome::Indeterminate {
                 reason: "it may have reached the harness".into(),
@@ -2873,12 +3033,12 @@ impl Driver {
         author: &clank_core::ids::AgentLabel,
         attempt: &AttemptRef,
         live: &Live,
-    ) -> bool {
+    ) -> Result<(), Unsent> {
         let Some(w) = self.agents.get_mut(author) else {
-            return false;
+            return Err(Unsent::NotCurrent);
         };
         let Some(e) = w.episode.clone() else {
-            return false;
+            return Err(Unsent::NotCurrent);
         };
         let claimed = e.session == attempt.session
             && e.opened_by == attempt.opened_by
@@ -2898,7 +3058,7 @@ impl Driver {
             })
             || live.work.is_empty()
         {
-            return false;
+            return Err(Unsent::NotCurrent);
         }
         let current = match e.kind {
             Kind::Fallback => {
@@ -2910,7 +3070,10 @@ impl Driver {
                     && (e.kind != Kind::Stall || period(w).as_ref() == Some(&e.opened_by))
             }
         };
-        current && still_permitted(w, &e, live)
+        if !current {
+            return Err(Unsent::NotCurrent);
+        }
+        still_permitted(w, &e, live)
     }
 
     /// Publish `author`'s turn projection as it is now.
@@ -3534,14 +3697,17 @@ fn durable(ep: &Option<Episode>) -> Option<&Episode> {
 /// claimed with, judged by the harness it is bound to now: an obsolete claim
 /// is refused, never sent another way. A typed send must also be typing
 /// into a pane the roster gives that same harness.
-fn still_permitted(w: &Watched, e: &Episode, live: &Live) -> bool {
+fn still_permitted(w: &Watched, e: &Episode, live: &Live) -> Result<(), Unsent> {
     let Some(claimed) = e.attempts.last() else {
-        return false;
+        return Err(Unsent::NotCurrent);
     };
     if transport_for(w.tool) != Ok(live.transport) || live.transport.name() != claimed.transport {
-        return false;
+        return Err(Unsent::NotCurrent);
     }
-    claimed.transport != Transport::Typed.name() || live.typing_into == Some(w.tool)
+    match claimed.transport != Transport::Typed.name() || live.typing_into == Some(w.tool) {
+        true => Ok(()),
+        false => Err(Unsent::ToolChanged),
+    }
 }
 
 /// What is true of an agent at a send, derived from disk then rather than
@@ -7555,7 +7721,7 @@ pub(crate) mod tests {
     #[test]
     fn a_claimed_send_is_vetoed_by_any_change_since_the_claim() {
         let (_dir, _record, mut d, attempt) = claimed_codex();
-        assert!(d.may_send(&label(), &attempt, &live("master")));
+        assert!(d.may_send(&label(), &attempt, &live("master")).is_ok());
         for change in [
             "newer turn",
             "auto off",
@@ -7579,7 +7745,10 @@ pub(crate) mod tests {
                 _ => f.role = "commit".into(),
             }
             d.reconcile(vec![f], IDLE_WAITS[0] + 1);
-            assert!(!d.may_send(&label(), &attempt, &live("master")), "{change}");
+            assert!(
+                d.may_send(&label(), &attempt, &live("master")).is_err(),
+                "{change}"
+            );
         }
         let (_dir, _record, mut d, attempt) = claimed_codex();
         let other = AttemptRef {
@@ -7587,19 +7756,22 @@ pub(crate) mod tests {
             ..attempt.clone()
         };
         assert!(
-            !d.may_send(&label(), &other, &live("master")),
+            d.may_send(&label(), &other, &live("master")).is_err(),
             "only the claimed attempt"
         );
         let (_dir, _record, mut d, attempt) = claimed_codex();
         assert!(
-            !d.may_send(&label(), &attempt, &live("commit")),
+            d.may_send(&label(), &attempt, &live("commit")).is_err(),
             "a role changed on disk"
         );
         let done = Live {
             work: Vec::new(),
             ..live("master")
         };
-        assert!(!d.may_send(&label(), &attempt, &done), "work done on disk");
+        assert!(
+            d.may_send(&label(), &attempt, &done).is_err(),
+            "work done on disk"
+        );
     }
 
     /// `split-backup-formal`: a Claude master stopped with work owed and
@@ -7961,6 +8133,7 @@ pub(crate) mod tests {
             tag: format!("clank-recovery-t1-{}", old.n),
             started: None,
             disposition: Disposition::Submitted,
+            unsent: None,
         };
         let new_turn = TurnRec {
             id: "x".into(),
@@ -8217,7 +8390,10 @@ pub(crate) mod tests {
                 d.agents.get(&label()).unwrap().failing.is_some(),
                 "{hold}: held"
             );
-            assert!(!d.may_send(&label(), &old, &reviewer_live()), "{hold}");
+            assert!(
+                d.may_send(&label(), &old, &reviewer_live()).is_err(),
+                "{hold}"
+            );
             match repair {
                 None => write_issued(dir.path(), old.n),
                 Some(blocked) => unblock_storage(blocked, dir.path()),
@@ -8243,7 +8419,7 @@ pub(crate) mod tests {
         drop(d);
         let mut d = driver();
         d.reconcile(vec![as_reviewer(dir.path(), &record)], 181);
-        assert!(!d.may_send(&label(), &old, &reviewer_live()));
+        assert!(d.may_send(&label(), &old, &reviewer_live()).is_err());
         assert_eq!(load(dir.path()).unwrap().role, "commit");
     }
 
@@ -8349,6 +8525,208 @@ pub(crate) mod tests {
         );
     }
 
+    /// Answer each of the claimed Codex agent's typed nudges, from
+    /// `first` on, with the next of `unsent`, each retry claimed when its
+    /// wait has passed: the time of the last answer.
+    fn unsent_each(d: &mut Driver, first: AttemptRef, unsent: &[Unsent]) -> u64 {
+        let mut attempt = first;
+        let mut now = IDLE_WAITS[0] + 1;
+        for (i, why) in unsent.iter().enumerate() {
+            d.answer(&label(), &attempt, Answer::Unsent(*why), now);
+            if i + 1 < unsent.len() {
+                now += UNAVAILABLE_WAIT;
+                let acts = d.due(now, |_, _| Gate::Go);
+                attempt = dispatches(&acts)[0].0.clone();
+                now += 1;
+            }
+        }
+        now
+    }
+
+    /// The incident: three typed nudges held back by text in the input
+    /// box escalate to a person, and the status line, the episode on
+    /// disk and the nudge history all say the input box was not empty,
+    /// never that the transport did not answer.
+    #[test]
+    fn three_nudges_held_back_by_a_draft_say_so_not_never_answered() {
+        let (dir, _record, mut d, attempt) = claimed_codex();
+        let now = unsent_each(&mut d, attempt, &[Unsent::InputNotEmpty; 3]);
+        let ep = load(dir.path()).unwrap();
+        assert_eq!(ep.state, State::Escalated);
+        assert_eq!(
+            ep.attempts.iter().map(|a| a.unsent).collect::<Vec<_>>(),
+            [Some(Unsent::InputNotEmpty); 3]
+        );
+        let state = crate::cli::agent_state::load(dir.path()).unwrap();
+        let line = crate::cli::agent_state::line(&state, now);
+        assert!(
+            line.contains("nothing was sent in 3 tries because its input box was not empty"),
+            "{line}"
+        );
+        assert!(!line.contains("never answered"), "{line}");
+        assert!(!line.contains("was there to try"), "{line}");
+        for row in nudged(dir.path()) {
+            assert_eq!(
+                row.outcome,
+                crate::cli::nudge_log::Outcome::Refused {
+                    reason: "its input box was not empty".into()
+                }
+            );
+        }
+    }
+
+    /// Tries held back for different reasons escalate naming the latest
+    /// one's, and saying the earlier ones differed; an answer arriving
+    /// late for an earlier attempt changes none of it.
+    #[test]
+    fn mixed_reasons_name_the_latest_and_say_they_differed() {
+        let (dir, _record, mut d, first) = claimed_codex();
+        let now = unsent_each(
+            &mut d,
+            first.clone(),
+            &[
+                Unsent::InputNotEmpty,
+                Unsent::Held(Hold::Block),
+                Unsent::InputUnreadable,
+            ],
+        );
+        let notice = load(dir.path()).unwrap().notice.unwrap();
+        assert!(
+            notice.contains(
+                "nothing was sent in 3 tries, the last because its screen was not a prompt \
+                 clank can read and earlier ones for other reasons"
+            ),
+            "{notice}"
+        );
+        d.answer(
+            &label(),
+            &first,
+            Answer::Unsent(Unsent::StaleWriter),
+            now + 1,
+        );
+        assert_eq!(load(dir.path()).unwrap().notice.unwrap(), notice);
+    }
+
+    /// Every reason a transport gives for sending nothing is the one its
+    /// escalation names, when all three tries gave it.
+    #[test]
+    fn each_reason_is_the_one_its_escalation_names() {
+        let holds = [
+            Hold::ConfigUnreadable,
+            Hold::Binding,
+            Hold::AutoOff,
+            Hold::Delivering,
+            Hold::Block,
+            Hold::Question,
+            Hold::Attendance,
+            Hold::Contended,
+        ];
+        let all = [
+            Unsent::StaleWriter,
+            Unsent::NoFold,
+            Unsent::Unanswered,
+            Unsent::InputNotEmpty,
+            Unsent::InputShell,
+            Unsent::InputUnreadable,
+            Unsent::ToolChanged,
+            Unsent::NoRole,
+            Unsent::NotCurrent,
+            Unsent::NoPane,
+            Unsent::KeysNotSent,
+        ]
+        .into_iter()
+        .chain(holds.map(Unsent::Held));
+        for why in all {
+            let (dir, _record, mut d, attempt) = claimed_codex();
+            unsent_each(&mut d, attempt, &[why; 3]);
+            let notice = load(dir.path()).unwrap().notice.unwrap();
+            assert!(
+                notice.contains(&format!(
+                    "nothing was sent in 3 tries because {}",
+                    why.why()
+                )),
+                "{why:?}: {notice}"
+            );
+        }
+    }
+
+    /// Three typed nudges that found no pane escalate saying so, not that
+    /// the transport never answered.
+    #[test]
+    fn nudges_that_found_no_pane_escalate_saying_so() {
+        let (dir, _record, mut d, mut attempt) = claimed_codex();
+        let mut now = IDLE_WAITS[0] + 1;
+        for i in 0..UNAVAILABLE_LIMIT {
+            d.answer(
+                &label(),
+                &attempt,
+                Answer::NoPane("no pane named `agent`".into()),
+                now,
+            );
+            if i + 1 < UNAVAILABLE_LIMIT {
+                now += UNAVAILABLE_WAIT;
+                attempt = dispatches(&d.due(now, |_, _| Gate::Go))[0].0.clone();
+                now += 1;
+            }
+        }
+        let notice = load(dir.path()).unwrap().notice.unwrap();
+        assert!(
+            notice.contains("nothing was sent in 3 tries because its pane could not be found"),
+            "{notice}"
+        );
+    }
+
+    /// A blind nudge held back at every check escalates naming why.
+    #[test]
+    fn a_blind_nudge_held_back_at_every_check_says_why() {
+        enable(Tool::Codex, Some(Transport::Typed));
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.jsonl");
+        let mut f = codex_facts(dir.path(), &missing, "session-one", true, false);
+        f.blind_nudge = Some(600);
+        let mut d = driver();
+        d.reconcile(vec![f], 0);
+        for _ in 0..FALLBACK_CHECKS {
+            let now = d.next_due().unwrap();
+            let acts = d.due(now, |_, _| Gate::Go);
+            let attempt = dispatches(&acts)[0].0.clone();
+            d.answer(
+                &label(),
+                &attempt,
+                Answer::Unsent(Unsent::InputNotEmpty),
+                now + 1,
+            );
+        }
+        let notice = load(dir.path()).unwrap().notice.unwrap();
+        assert!(
+            notice.contains(
+                "a blind nudge never found it ready to take one: nothing was sent in 5 tries \
+                 because its input box was not empty"
+            ),
+            "{notice}"
+        );
+    }
+
+    /// An attempt stored before reasons were kept loads with none, and
+    /// its episode still escalates as a transport that was not there.
+    #[test]
+    fn an_attempt_stored_without_a_reason_loads() {
+        let stored = r#"{"n":1,"claimed_at":0,"transport":"typed","target":"t1","tag":"x","started":null,"disposition":"unavailable"}"#;
+        let a: Attempt = serde_json::from_str(stored).unwrap();
+        assert_eq!(a.unsent, None);
+        let e = Episode {
+            attempts: vec![a],
+            ..decide(
+                None,
+                &snap([started("t1"), failed("t1", "server_error")]),
+                &ctx(0, HELPER, None),
+            )
+            .0
+            .unwrap()
+        };
+        assert_eq!(not_sent(&e, Some(Transport::Typed)), None);
+    }
+
     /// A typed send that found no pane to type into is a send that was not
     /// there to try, and the agent's state says why until it is bound
     /// again.
@@ -8410,14 +8788,15 @@ pub(crate) mod tests {
     #[test]
     fn an_obsolete_claim_is_refused() {
         let (_dir, _record, mut d, attempt) = claimed_codex();
-        assert!(d.may_send(&label(), &attempt, &live("master")));
+        assert!(d.may_send(&label(), &attempt, &live("master")).is_ok());
         for typing_into in [None, Some(Tool::Claude)] {
             let elsewhere = Live {
                 typing_into,
                 ..live("master")
             };
-            assert!(
-                !d.may_send(&label(), &attempt, &elsewhere),
+            assert_eq!(
+                d.may_send(&label(), &attempt, &elsewhere),
+                Err(Unsent::ToolChanged),
                 "{typing_into:?}"
             );
         }
@@ -8425,10 +8804,14 @@ pub(crate) mod tests {
             transport: Transport::Helper,
             ..live("master")
         };
-        assert!(!d.may_send(&label(), &attempt, &helper), "another way");
+        assert_eq!(
+            d.may_send(&label(), &attempt, &helper),
+            Err(Unsent::NotCurrent),
+            "another way"
+        );
         enable(Tool::Codex, None);
         assert!(
-            !d.may_send(&label(), &attempt, &live("master")),
+            d.may_send(&label(), &attempt, &live("master")).is_err(),
             "no longer resumed"
         );
     }
@@ -8484,7 +8867,7 @@ pub(crate) mod tests {
         let (dir, _record, mut d, old) = claimed_codex();
         relaunched(&mut d, dir.path(), IDLE_WAITS[0] + 1);
         assert!(
-            !d.may_send(&label(), &old, &live("master")),
+            d.may_send(&label(), &old, &live("master")).is_err(),
             "the old launch's claim"
         );
         assert!(new.n >= 1 && old.n >= 1);
@@ -8537,7 +8920,10 @@ pub(crate) mod tests {
                 _ => Some(block_storage(dir.path())),
             };
             relaunched(&mut d, dir.path(), IDLE_WAITS[0] + 1);
-            assert!(!d.may_send(&label(), &old, &live("master")), "{hold}");
+            assert!(
+                d.may_send(&label(), &old, &live("master")).is_err(),
+                "{hold}"
+            );
             match repair {
                 None => write_issued(dir.path(), old.n),
                 Some(blocked) => unblock_storage(blocked, dir.path()),
@@ -8566,7 +8952,7 @@ pub(crate) mod tests {
             }),
             ..live("master")
         };
-        assert!(!d.may_send(&label(), &attempt, &elsewhere));
+        assert!(d.may_send(&label(), &attempt, &elsewhere).is_err());
     }
 
     /// An episode stored before launches were told apart is kept as it
@@ -8676,7 +9062,10 @@ pub(crate) mod tests {
             panic!("{acts:?}");
         };
         assert_eq!(text, &stall_text(tag));
-        assert!(d.may_send(&label(), &attempt, &live("master")), "sendable");
+        assert!(
+            d.may_send(&label(), &attempt, &live("master")).is_ok(),
+            "sendable"
+        );
         d.answer(
             &label(),
             &attempt,
@@ -9563,13 +9952,16 @@ pub(crate) mod tests {
             panic!("nudged at its prompt: {acts:?}");
         };
         assert_eq!((text, target.as_str()), (&nudge_text(tag), AT_PROMPT));
-        assert!(d.may_send(&label(), attempt, &live("master")), "sendable");
+        assert!(
+            d.may_send(&label(), attempt, &live("master")).is_ok(),
+            "sendable"
+        );
 
         append(&record, &[&line(STARTED, "t1")]);
         written_at(&record, 200);
         touched(&mut d, &record, 200);
         assert!(
-            !d.may_send(&label(), attempt, &live("master")),
+            d.may_send(&label(), attempt, &live("master")).is_err(),
             "a turn that began since the claim takes it back"
         );
     }
@@ -9691,7 +10083,7 @@ pub(crate) mod tests {
                 "{ended}: counted with the attempt that started the turn"
             );
             assert!(
-                d.may_send(&label(), attempt, &live("master")),
+                d.may_send(&label(), attempt, &live("master")).is_ok(),
                 "{ended}: sendable"
             );
 
@@ -9918,6 +10310,7 @@ pub(crate) mod tests {
             tag: format!("clank-recovery-x-{n}"),
             started: started.map(str::to_string),
             disposition,
+            unsent: None,
         };
         for kind in [Kind::Failed, Kind::Idle, Kind::Stall] {
             for state in [
