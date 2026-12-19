@@ -178,6 +178,10 @@
   }
   .view { position: absolute; inset: 0; overflow: auto; display: none; }
   .view.on { display: block; }
+  /* The page keeps the reader's turn in place itself; the browser's own
+     anchor would move the view as well, and its move would read as the
+     reader scrolling. */
+  .view.transcript { overflow-anchor: none; }
   .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); padding: 24px; text-align: center; }
 
   /* Transcript: turns in a column. The agent's are plain; what the
@@ -895,6 +899,7 @@
       turns: d.turns.slice(),
       rev: (was?.rev ?? 0) + (changed ? 1 : 0),
     });
+    if (was && was.session !== d.session) startFollowing(d.agent);
     reconcileOutbox(d.agent);
     if (d.agent === shown) { paintTranscript(d.agent); syncSend(); }
   }
@@ -1109,7 +1114,13 @@
     viewsEl.append(transcript, terminal);
     const term = new Terminal({ cols: 80, rows: 24, disableStdin: true, cursorBlink: false, scrollback: 0, fontFamily: 'ui-monospace, Menlo, "SF Mono", Consolas, monospace', fontSize: 13, allowProposedApi: true, theme: { background: '#1a1917', foreground: '#e8e4dc' } });
     term.open(terminal.querySelector('.term'));
-    views.set(label, { transcript, terminal, term });
+    // Focusable, so a click in it gives the keyboard's scrolling to it
+    // rather than to the tab panel around it, which has nothing to scroll.
+    transcript.tabIndex = -1;
+    const v = { transcript, terminal, term, follow: true, marks: [], at: null };
+    views.set(label, v);
+    transcript.addEventListener('scroll', () => readerMoved(v));
+    for (const el of [transcript, transcript.querySelector('.turns')]) { sized.set(el, v); resized.observe(el); }
   }
 
   function hasTranscript(label) { return !!roster().find((a) => a.label === label)?.transcript; }
@@ -1177,6 +1188,9 @@
     attachBtn.disabled = !!upgrade && upgrade.reach !== 'everything';
   }
   function show(label) {
+    // Only a new agent opens at its newest turn: show(shown) is also
+    // every status and pane refresh, and must leave a reader be.
+    if (shown !== label && label) startFollowing(label);
     if (shown !== label) {
       if (shown) drafts.set(shown, input.value);
       input.value = drafts.get(label) || '';
@@ -1208,6 +1222,7 @@
     $('team-page').hidden = workspace !== 'team' || planOpen;
     $('settings-page').hidden = workspace !== 'settings' || planOpen;
     form.hidden = !!workspace || planOpen;
+    for (const v of views.values()) if (!rendered(v.transcript)) v.at = null;
     paintSettings();
     paintRoster();
     syncSend();
@@ -1762,8 +1777,86 @@
     input.focus();
   });
 
+  // Where the transcript sits is the reader's to decide. They follow
+  // the newest line or read a turn, and only their own scrolling
+  // changes which: a paint that judged it from where it found the
+  // scroller read a hidden view's 0/0/0 as "at the bottom", and a
+  // follower an image had since pushed up as having left.
+  const sized = new WeakMap();
+  const resized = new ResizeObserver((entries) => {
+    for (const v of new Set(entries.map((e) => sized.get(e.target)))) place(v);
+  });
+  const rendered = (el) => el.clientHeight > 0;
+  const atEnd = (el) => el.scrollHeight - el.scrollTop - el.clientHeight <= 4;
+  function startFollowing(label) {
+    const v = views.get(label);
+    if (v) { v.follow = true; v.marks = []; }
+  }
+  // `at` is where the page last left the scroller, so a scroll that
+  // ends anywhere else is the reader's. A hidden view has no position
+  // to keep (display: none drops it), hence null.
+  function readerMoved(v) {
+    const el = v.transcript;
+    if (!rendered(el)) { v.at = null; return; }
+    if (v.at === null || el.scrollTop === v.at) return;
+    // A taller view or shorter content can leave `at` past the end, and
+    // the scroller clamps to the end before the ResizeObserver runs: no
+    // reader put it there. Clamped, every position but the end would
+    // need a scroll up, which this is not.
+    const end = el.scrollHeight - el.clientHeight;
+    if (v.at > end && el.scrollTop >= end - 1) { place(v); return; }
+    v.follow = atEnd(el);
+    v.marks = v.follow ? [] : readingMarks(el);
+    v.at = el.scrollTop;
+  }
+  // Every turn in sight, top first, so one evicted from under the
+  // reader hands over to the next. A run is named by its members: its
+  // own key is its first member's id, which retention re-keys.
+  function readingMarks(el) {
+    const top = el.getBoundingClientRect().top, end = top + el.clientHeight, marks = [];
+    for (const c of el.querySelectorAll('.turns .turn[data-id], .turns .did[data-id]')) {
+      if (c.matches('.did[open]') || c.parentElement.closest('.did:not([open])')) continue;
+      const r = c.getBoundingClientRect();
+      if (r.bottom <= top) continue;
+      if (r.top >= end) break;
+      const run = c.matches('.did');
+      marks.push({ run, offset: r.top - top,
+        ids: run ? [...c.querySelectorAll('.members > [data-id]')].map((m) => m.dataset.id) : [c.dataset.id] });
+    }
+    return marks;
+  }
+  function marked(el, mark) {
+    for (const id of mark.ids) {
+      const m = el.querySelector(`.turns [data-id="${CSS.escape(id)}"]`);
+      if (m) return (mark.run ? m.closest('.did') : m.closest('.did:not([open])')) || m;
+    }
+    return null;
+  }
+  function place(v) {
+    const el = v.transcript;
+    if (!rendered(el)) { v.at = null; return; }
+    if (v.follow) el.scrollTop = el.scrollHeight;
+    else {
+      const mark = v.marks.find((m) => marked(el, m));
+      // Every turn the reader could see is gone. Retention evicts from
+      // the top, so they were reading the oldest, which now starts it.
+      const want = mark
+        ? el.scrollTop + marked(el, mark).getBoundingClientRect().top - el.getBoundingClientRect().top - mark.offset
+        : 0;
+      el.scrollTop = want;
+      // Where the turns could not keep their offsets, the scroller
+      // clamped them; they are where the reader now sees them, and room
+      // made later by an append must not carry them back.
+      for (const m of v.marks) m.offset += want - el.scrollTop;
+    }
+    v.at = el.scrollTop;
+  }
+
   function paintTranscript(label) {
     const v = views.get(label); if (!v) return;
+    // Before the paint moves anything, in case a reader's scroll has
+    // not had its event yet.
+    readerMoved(v);
     const recovery=v.transcript.querySelector('.native-recovery'), nativeWindow=nativeWindows.get(label);
     recovery.hidden=!nativeWindow || nativeWindow.session!==boundSession(label) || nativeWindow.available;
     if(!recovery.hidden) {
@@ -1775,9 +1868,8 @@
     const w = agents.get(label);
     const shown = questionTurns(label, (w ? w.turns : []).filter((t) => t.who !== 'harness'));
     const outgoing = outbox.filter((e) => e.agent === label && e.session === boundSession(label));
-    if (!shown.length && !outgoing.length) { box.innerHTML = `<div class="turn empty-note"><span class="text">Nothing said yet.</span></div>`; pruneImages(); return; }
+    if (!shown.length && !outgoing.length) { box.innerHTML = `<div class="turn empty-note"><span class="text">Nothing said yet.</span></div>`; pruneImages(); place(v); return; }
     if (box.querySelector('.empty-note')) box.innerHTML = '';
-    const atBottom = v.transcript.scrollTop + v.transcript.clientHeight >= v.transcript.scrollHeight - 40;
     const keep = new Set();
     let cursor = box.firstElementChild;
     for (const slot of slotsOf(shown)) {
@@ -1833,7 +1925,7 @@
     }
     for (const el of [...box.children]) if (!keep.has(el.dataset.id)) el.remove();
     pruneImages();
-    if (atBottom) v.transcript.scrollTop = v.transcript.scrollHeight;
+    place(v);
   }
 
   // ---- panes (terminal mode) ----
