@@ -1011,35 +1011,85 @@ pub(crate) mod tests {
         assert_eq!(tries.get(), 2);
     }
 
-    /// What a subscription's watch hears at the installation is counted,
-    /// and the last permit's drop, which moves no installation, is not.
+    /// A change at the installation wakes a subscriber through the
+    /// hearing wake and is counted; the last permit's drop on a stale
+    /// build wakes the same subscriber and is not.
     #[test]
     fn only_a_change_at_the_installation_is_heard() {
         let installed = Installed::current();
         let authority = installed.authority();
         let presenting = authority.permit().expect("current");
-        let (tx, rx) = std::sync::mpsc::channel();
+        let woken = Arc::new(AtomicU64::new(0));
+        let moved: Wake = {
+            let woken = woken.clone();
+            Arc::new(move || {
+                woken.fetch_add(1, Ordering::AcqRel);
+            })
+        };
+        let hear = authority.hearing(moved.clone());
+        let _subscription = authority.subscribed(moved, None);
+
+        installed.replace(1);
+        hear();
+        assert_eq!(woken.load(Ordering::Acquire), 1, "the install");
+        assert_eq!(authority.installs_heard(), 1);
+
+        let _ = authority.look();
+        drop(presenting);
+        assert_eq!(woken.load(Ordering::Acquire), 2, "the last permit");
+        assert_eq!(authority.installs_heard(), 1);
+    }
+
+    /// The last permit's drop on a stale build wakes a subscription made
+    /// through `subscribe` and is not counted as heard. Its watch is on an
+    /// installation nothing ever writes to, so nothing else is heard.
+    #[test]
+    fn a_subscription_does_not_count_the_last_permit() {
+        let installed = Installed::current();
+        let authority = installed.authority();
+        installed.replace(1);
+        assert!(authority.look().stale().is_some());
+        let quiet = tempfile::tempdir().unwrap();
+        authority.watch(
+            Installation::at(quiet.path().join("clank")),
+            crate::build_stamp::running(),
+        );
+        let woken = Arc::new(AtomicU64::new(0));
         let _subscription = authority
             .subscribe(
-                move || {
-                    let _ = tx.send(());
+                {
+                    let woken = woken.clone();
+                    move || {
+                        woken.fetch_add(1, Ordering::AcqRel);
+                    }
                 },
                 |why| panic!("{why}"),
             )
-            .unwrap();
+            .unwrap()
+            .expect("watched");
+        drop(authority.settling());
+        assert_eq!(woken.load(Ordering::Acquire), 1, "the last permit");
         assert_eq!(authority.installs_heard(), 0);
+    }
+
+    /// A subscription's real watch hears an install at the installation
+    /// and counts it. Only that it is counted: a child forked by any test
+    /// while the fixture's file was open can close it later, which the
+    /// watch hears as a write, so no exact count holds here.
+    #[test]
+    fn a_subscription_hears_an_install() {
+        let installed = Installed::current();
+        let authority = installed.authority();
+        let _subscription = authority
+            .subscribe(|| {}, |why| panic!("{why}"))
+            .unwrap()
+            .expect("watched");
         installed.replace(1);
-        rx.recv_timeout(Duration::from_secs(5))
-            .expect("the install");
-        std::thread::sleep(Duration::from_millis(200));
-        while rx.try_recv().is_ok() {}
-        let heard = authority.installs_heard();
-        assert!(heard > 0);
-        let _ = authority.look();
-        drop(presenting);
-        rx.recv_timeout(Duration::from_secs(5))
-            .expect("the last permit");
-        assert_eq!(authority.installs_heard(), heard);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while authority.installs_heard() == 0 {
+            assert!(std::time::Instant::now() < deadline, "the install unheard");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// A process hosting someone is never replaced, and is stale all the
