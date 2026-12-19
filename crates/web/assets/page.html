@@ -1058,7 +1058,6 @@
   });
 
   // ---- an interruption, while it lasts ----
-  let stripDrawn = null;
   // What a restart costs is the same whichever state asks for one.
   const RESTART_COST = 'Restarting the TUI ends this connection, and a quick tunnel comes back at a new address that this link does not reach.';
   function upgradeNotice() {
@@ -1094,15 +1093,47 @@
     const showing = notice && notice.reach !== dismissed ? notice : null;
     paintNotice(showing);
     stripEl.hidden = !showing && !asks.length && !fix;
-    // The notice paints apart from the forms: rebuilding them would
-    // throw away a typed answer, or one still in flight.
-    const signature = JSON.stringify([asks, fix]);
-    if (signature === stripDrawn) return;
-    stripDrawn = signature;
-    workEl.innerHTML = [
-      ...asks.map((b) => `<form class="block" data-name="${esc(b.name)}" data-occurrence="${esc(b.occurrence ?? '')}"><div class="block-context">${esc(b.name)}</div><div class="block-question">${esc(b.question)}</div><textarea name="answer" aria-label="Answer block ${esc(b.name)}" required></textarea><button type="submit">Answer block</button><span class="block-error" role="alert"></span></form>`),
-      fix ? `${esc(fix)}<span class="how">${esc(masterLabel() || 'master')}'s to repair.</span>` : '',
-    ].filter(Boolean).join('');
+    paintBlocks(asks);
+    paintCorrection(fix);
+  }
+  // A block's form is its ask's for life: kept, never redrawn, while
+  // the ask stays pending, so its draft, focus and in-flight answer
+  // survive whatever else changes. A re-ask under the same name is a
+  // different ask and gets a fresh form.
+  const asksFor = (form) => (b) => b.name === form.dataset.name && (b.occurrence ?? '') === form.dataset.occurrence;
+  function blockForm(b) {
+    const form = document.createElement('form');
+    form.className = 'block';
+    form.dataset.name = b.name;
+    form.dataset.occurrence = b.occurrence ?? '';
+    form.innerHTML = `<div class="block-context">${esc(b.name)}</div><div class="block-question"></div><textarea name="answer" aria-label="Answer block ${esc(b.name)}" required></textarea><button type="submit">Answer block</button><span class="block-error" role="alert"></span>`;
+    return form;
+  }
+  function paintBlocks(asks) {
+    const drawn = [...workEl.querySelectorAll(':scope > form.block')];
+    for (const form of drawn) if (!asks.some(asksFor(form))) form.remove();
+    const kept = drawn.filter((form) => form.isConnected);
+    let at = workEl.firstChild;
+    for (const b of asks) {
+      const form = kept.find((f) => asksFor(f)(b)) || blockForm(b);
+      const question = form.querySelector('.block-question');
+      if (question.textContent !== b.question) question.textContent = b.question;
+      // Moving a node drops its focus, so one already in place stays put.
+      if (form === at) at = at.nextSibling; else workEl.insertBefore(form, at);
+    }
+  }
+  function paintCorrection(fix) {
+    let el = workEl.querySelector(':scope > .correction');
+    if (!fix) { el?.remove(); return; }
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'correction';
+      el.innerHTML = '<span class="said"></span><span class="how"></span>';
+      workEl.append(el);
+    }
+    const how = `${masterLabel() || 'master'}'s to repair.`;
+    if (el.firstChild.textContent !== fix) el.firstChild.textContent = fix;
+    if (el.lastChild.textContent !== how) el.lastChild.textContent = how;
   }
   $('upgrade-dismiss').addEventListener('click', () => {
     const notice = upgradeNotice();
@@ -1115,18 +1146,16 @@
     const answer = form.elements.answer.value.trim();
     const error = form.querySelector('.block-error');
     if (!answer) { error.textContent = 'Write an answer before submitting.'; return; }
-    const { name, occurrence } = form.dataset;
     // The form answers the ask it was drawn for. Matching on name alone
     // would let a newer use of the name be answered, or cleared, by it.
-    const asked = (b) => b.name === name && (b.occurrence ?? '') === occurrence;
+    const asked = asksFor(form);
     const block = facts?.ledger.blocks.find(asked);
     if (!block) { error.textContent = 'This block is no longer pending.'; return; }
     const button = form.querySelector('button'); button.disabled = true;
     error.textContent = '';
     try {
-      await act('/blocks/answer', { name, occurrence: block.occurrence, question: block.question, answer }, nothing);
+      await act('/blocks/answer', { name: block.name, occurrence: block.occurrence, question: block.question, answer }, nothing);
       facts.ledger.blocks = facts.ledger.blocks.filter((b) => !asked(b));
-      stripDrawn = null;
       paintStrip();
     } catch (err) {
       error.textContent = unsure(err, 'the block list');

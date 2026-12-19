@@ -18,6 +18,7 @@ node messages.js
 node send.js
 node actions.js
 node upgrade.js
+node blocks.js
 node scroll.js
 ```
 
@@ -66,6 +67,12 @@ than trusted; the notice stays off the composer at 390px; and its ×
 puts it away until its reach changes or it goes and comes back, across a
 reload and without storage, leaving typed and in-flight block answers in
 place and refused actions refused.
+
+`blocks.js` checks that a block's form belongs to its ask: through another
+block's answer and through status frames that add, drop or reword blocks, a
+form still pending keeps its node, draft, focus and in-flight answer while
+its question and the correction stay current; a re-ask under the same name
+gets a fresh form, and the old ask's answer landing late leaves it alone.
 
 `scroll.js` checks that the transcript moves only when its reader asks: turns
 that arrived while a view was hidden open at the bottom; a follower stays at
