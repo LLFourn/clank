@@ -2379,6 +2379,18 @@ grant to the terminal alone. Add `/opt/homebrew/bin/zellij` (⌘⇧G in
 the file picker) as well, then restart the sessions; `clank open`
 recreates one.
 
+**`target/` grows by gigabytes a day** — on macOS, rustc's default
+unpacked debuginfo kept every object file each build wrote, under a new
+name, and cargo never removes them. The repo's `.cargo/config.toml`
+packs debuginfo into one `.dSYM` per binary instead, so rebuilding the
+same code no longer adds to `target/`. A `RUSTFLAGS` environment
+variable replaces that setting, so add `-Csplit-debuginfo=packed` to it.
+What cargo still keeps, and the pinned toolchain cannot collect, is one
+set of artifacts per distinct build configuration: each `RUSTFLAGS`,
+feature set or profile you have built with (about 3 GB for the lib
+tests). A `target/` from before this setting still holds the old
+objects; run `cargo clean` once, when nothing is building into it.
+
 ## Licence
 
 Clank is licensed under [0BSD](LICENSE). The binary includes third-party

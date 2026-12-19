@@ -1,0 +1,8 @@
+# macOS defaults to unpacked debuginfo: the binary points at its object
+# files, so rustc keeps every .rcgu.o it writes in target/*/deps, under a
+# fresh name per build, and cargo never deletes them. Every edit leaked
+# the objects it recompiled (1.6 TiB on 2026-12-19). Packed runs dsymutil
+# into one .dSYM per binary, replaced in place, and the objects go.
+# A RUSTFLAGS environment variable replaces this list: include the flag.
+[target.'cfg(target_os = "macos")']
+rustflags = ["-Csplit-debuginfo=packed"]
