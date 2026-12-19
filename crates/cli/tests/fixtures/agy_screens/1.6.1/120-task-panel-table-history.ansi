@@ -1,0 +1,45 @@
+[m  34. The Colorado River carved the Grand Canyon over millions of years of sustained erosion.
+[m  35. The Mississippi-Missouri river system is the longest river system in North America.
+[m  36. The Zambezi River in southern Africa is home to Victoria Falls, one of the largest waterfalls in the world.
+[m  37. The Ganges River is considered sacred in Hinduism and supports hundreds of millions of people across northern
+[m  India and Bangladesh.
+[m  38. Some rivers, like the Okavango River in southern Africa, never reach the ocean and instead empty into inland
+[m  basins or deserts.
+[m  39. Levees are natural or artificial embankments built along riverbanks to help prevent flooding of adjacent land.
+[m  40. A confluence is the point where two or more rivers meet and merge into a single channel.
+
+[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m────────────────────────────────────────────────────────────
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m> say PING-QUEUED
+
+[m  PING-QUEUED
+
+[32m[49m[29m[28m[27m[25m[22m[24m[22m[23m●[m [34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m! ls -la
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  ⎿  [37m[49m[29m[28m[27m[25m[22m[24m[22m[23mtotal 8
+[m     [37m[49m[29m[28m[27m[25m[22m[24m[22m[23mdrwxr-xr-x@  3 user  wheel   96 20 Dec 10:01 .
+[m     [37m[49m[29m[28m[27m[25m[22m[24m[22m[23mdrwxr-xr-x@ 10 user  wheel  320 20 Dec 10:00 ..
+[m     [37m[49m[29m[28m[27m[25m[22m[24m[22m[23m-rw-r--r--@  1 user  wheel    6 20 Dec 10:01 notes.md
+
+[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m────────────────────────────────────────────────────────────
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m> Start the shell command 'sleep 240' as a background task, then reply only DONE.
+
+[33m[49m[29m[28m[27m[25m[22m[24m[22m[23m●[m [33m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mRunning[m [37m[49m[29m[28m[27m[25m[22m[24m[22m[23m(sleep 240)[m [37m[49m[29m[28m[27m[25m[22m[24m[22m[23m(ctrl+o to expand)
+
+[m  DONE
+
+[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m────────────────────────────────────────────────────────────
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m> Without using tools, reply with a markdown link to [34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mhttps://example.com[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m, the file path notes.md in backticks, a bold
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  word and a short table.
+
+[m  Visit [39m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mExample[m [39m[49m[29m[28m[27m[25m[22m[4m[22m[23mhttps://example.com[m and check [94m[49m[29m[28m[27m[25m[22m[24m[22m[23mnotes.md[m for [39m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mdetails[m.
+
+[m   Item                                                    │ Status
+[m  ─────────────────────────────────────────────────────────┼─────────────────────────────────────────────────────────
+[m   Link                                                    │ Included
+[m   File                                                    │ [94m[49m[29m[28m[27m[25m[22m[24m[22m[23mnotes.md
+
+[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[94m[49m[29m[28m[27m[25m[22m[24m[22m[23m>
+[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[m  [33m[49m[29m[28m[27m[25m[22m[24m[22m[23m●[m [10:03:03] [94m[49m[29m[28m[27m[25m[22m[24m[22m[23msleep 240[m [33m[49m[29m[28m[27m[25m[22m[24m[22m[23mrunning
+[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m? for shortcuts[m                                                            [33m[49m[29m[28m[27m[25m[22m[24m[22m[23mauto[39m[49m[29m[28m[27m[25m[22m[24m[2m[23m · Gemini Neon · low · 1 task(s) · /tasks[m
