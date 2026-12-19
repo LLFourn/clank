@@ -122,7 +122,7 @@ fn target(repo: &Path, label: &AgentLabel, default_home: Option<&Path>) -> Optio
     if desc.tool != Tool::Codex {
         return None;
     }
-    let env = |key| desc.launch.as_ref().and_then(|l| l.env.get(key));
+    let env = |key| crate::cli::setup::profile_var(Tool::Codex, desc.launch.as_ref(), key);
     let root = env("CODEX_HOME").map(PathBuf::from).or_else(|| {
         env("HOME")
             .map(PathBuf::from)

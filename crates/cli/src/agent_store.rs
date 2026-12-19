@@ -770,6 +770,151 @@ pub fn resume_checked_in(
     })
 }
 
+/// One start of an agent, from the moment it is asked for until its
+/// session checks in: which start it is, what it launched and where it
+/// expects that session, and by when.
+///
+/// The start's id reaches its session's hooks in the launch's environment
+/// ([`crate::agent_env::ENV_CLANK_START_ATTEMPT`]), and only a check-in
+/// carrying it ends this start. A binding that stood before it, a
+/// transcript written earlier, or a late hook of a start it replaced each
+/// carries another id, or none.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct StartAttempt {
+    pub(crate) id: String,
+    pub(crate) tool: Tool,
+    /// The directory the start runs in.
+    pub(crate) cwd: PathBuf,
+    /// The HOME the launch hands its child.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) home: Option<PathBuf>,
+    /// The store the launch expects its session in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) store: Option<PathBuf>,
+    /// The session the start resumes; a fresh start mints its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) resumes: Option<SessionId>,
+    /// The process the start became. Absent while the start is only asked
+    /// for: `clank spawn` opened a pane to run it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) process: Option<StartProcess>,
+    /// RFC3339 UTC: when the start was asked for, and when it is overdue.
+    pub(crate) at: String,
+    pub(crate) due: String,
+    /// Why its launch failed, when exec returned: a failure already known,
+    /// owed no window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) failed: Option<String>,
+}
+
+/// The process a start became: `clank agent start` execs the tool, which
+/// keeps its pid and its birth.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct StartProcess {
+    pub(crate) pid: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) birth: Option<crate::proc_identity::ProcToken>,
+}
+
+impl StartAttempt {
+    /// A start of `tool` in `cwd`, asked for at `now`, due to check in
+    /// within [`CHECK_IN_WITHIN`].
+    pub(crate) fn new(tool: Tool, cwd: &Path, now: OffsetDateTime) -> anyhow::Result<Self> {
+        let stamp = |at: OffsetDateTime| at.format(&Rfc3339).context("formatting timestamp");
+        Ok(Self {
+            id: crate::inbox::mint_id(),
+            tool,
+            cwd: cwd.to_path_buf(),
+            home: None,
+            store: None,
+            resumes: None,
+            process: None,
+            at: stamp(now)?,
+            due: stamp(now + CHECK_IN_WITHIN)?,
+            failed: None,
+        })
+    }
+
+    /// When it was asked for, and when it is overdue; `None` when either
+    /// cannot be read, which is evidence of nothing.
+    pub(crate) fn window(&self) -> Option<(OffsetDateTime, OffsetDateTime)> {
+        let read = |at: &str| OffsetDateTime::parse(at, &Rfc3339).ok();
+        Some((read(&self.at)?, read(&self.due)?))
+    }
+}
+
+/// The start `label` awaits the check-in of, if one stands.
+pub(crate) fn start_attempt(
+    repo: &Path,
+    label: &AgentLabel,
+) -> anyhow::Result<Option<StartAttempt>> {
+    state::State::load(&agents_root(repo).join(label.as_str()))?.starting()
+}
+
+/// Record `attempt` as the start `label` awaits. It replaces any start
+/// standing, whose check-in can then end nothing.
+pub(crate) fn arm_start(
+    repo: &Path,
+    label: &AgentLabel,
+    attempt: &StartAttempt,
+) -> anyhow::Result<()> {
+    let guard = StateGuard::acquire(repo, label)?;
+    identity::mutate(&guard, |id| id.starting = Some(attempt.clone()))
+}
+
+/// Record that `label`'s start of `tool` in `repo` is asked for at `now`,
+/// before anything launches it: the attempt a launch then replaces with
+/// its own, or that fails, named as never launched, at its deadline.
+pub(crate) fn request_start(
+    repo: &Path,
+    label: &AgentLabel,
+    tool: Tool,
+    now: OffsetDateTime,
+) -> anyhow::Result<StartAttempt> {
+    let attempt = StartAttempt::new(tool, repo, now)?;
+    arm_start(repo, label, &attempt)?;
+    Ok(attempt)
+}
+
+/// Record that the start `attempt` names failed to launch, with `error`,
+/// only while it is the one standing: its failure is then known to every
+/// reader at once, and ends only when a later start replaces it.
+pub(crate) fn fail_start(
+    repo: &Path,
+    label: &AgentLabel,
+    attempt: &str,
+    error: &str,
+) -> anyhow::Result<bool> {
+    let guard = StateGuard::acquire(repo, label)?;
+    identity::mutate(&guard, |id| {
+        let Some(start) = id.starting.as_mut().filter(|s| s.id == attempt) else {
+            return false;
+        };
+        start.failed = Some(error.to_string());
+        true
+    })
+}
+
+/// `session`, launched by the start `attempt` names, checked in holding
+/// `label`: that start, and only that one, is over.
+pub fn start_checked_in(
+    repo: &Path,
+    label: &AgentLabel,
+    attempt: &str,
+    session: &SessionId,
+) -> anyhow::Result<bool> {
+    let guard = StateGuard::acquire(repo, label)?;
+    identity::mutate(&guard, |id| {
+        let ours = id.starting.as_ref().is_some_and(|s| s.id == attempt);
+        let holds = id.binding.as_ref().is_some_and(|s| &s.id == session);
+        if !(ours && holds) {
+            return false;
+        }
+        id.starting = None;
+        true
+    })
+}
+
 /// Record `session` as told of an outage, at most once until a monitor
 /// serves it ([`outage_served`]): `true` when this call is the one that
 /// tells it, `false` when it was told already or no longer holds the
@@ -1568,6 +1713,84 @@ mod tests {
 
     fn pending(repo: &Path, l: &AgentLabel) -> Option<ResumePending> {
         resume_pending(repo, l).unwrap().1
+    }
+
+    fn standing(repo: &Path, l: &AgentLabel) -> Option<String> {
+        start_attempt(repo, l).unwrap().map(|a| a.id)
+    }
+
+    fn armed(repo: &Path, l: &AgentLabel) -> StartAttempt {
+        let attempt = StartAttempt::new(Tool::Claude, repo, at("2026-11-03T00:00:00Z")).unwrap();
+        arm_start(repo, l, &attempt).unwrap();
+        attempt
+    }
+
+    /// A fresh start, with no session bound, is armed, and its own session
+    /// checking in as it ends it. Nothing else does: the session binding
+    /// alone, or a check-in naming another start.
+    #[test]
+    fn a_fresh_start_is_ended_only_by_its_own_check_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, l) = (dir.path(), label("claude"));
+        let start = armed(repo, &l);
+        assert_eq!(standing(repo, &l), Some(start.id.clone()));
+        assert!(
+            !start_checked_in(repo, &l, &start.id, &sid(RESUMED)).unwrap(),
+            "its session does not hold the label yet"
+        );
+        bind_session_to_agent(repo, &l, Tool::Claude, &sid(RESUMED)).unwrap();
+        assert_eq!(
+            standing(repo, &l),
+            Some(start.id.clone()),
+            "a binding is not a check-in"
+        );
+        assert!(!start_checked_in(repo, &l, "another-start", &sid(RESUMED)).unwrap());
+        assert_eq!(standing(repo, &l), Some(start.id.clone()));
+        assert!(start_checked_in(repo, &l, &start.id, &sid(RESUMED)).unwrap());
+        assert_eq!(standing(repo, &l), None);
+    }
+
+    /// A start repeated replaces the one standing: the replaced start's
+    /// late hook, its session bound or not, ends nothing, and the old
+    /// binding a resume stood on does not end the new start either.
+    #[test]
+    fn a_repeated_start_is_not_ended_by_the_one_it_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, l) = (dir.path(), label("claude"));
+        bind_session_to_agent(repo, &l, Tool::Claude, &sid(RESUMED)).unwrap();
+        let first = armed(repo, &l);
+        let second = armed(repo, &l);
+        assert_ne!(first.id, second.id);
+        assert!(!start_checked_in(repo, &l, &first.id, &sid(RESUMED)).unwrap());
+        bind_session_to_agent(repo, &l, Tool::Claude, &sid(SUCCESSOR)).unwrap();
+        assert!(!start_checked_in(repo, &l, &first.id, &sid(SUCCESSOR)).unwrap());
+        assert_eq!(
+            standing(repo, &l),
+            Some(second.id.clone()),
+            "a rebind leaves the start standing"
+        );
+        assert!(!start_checked_in(repo, &l, &second.id, &sid(RESUMED)).unwrap());
+        assert!(start_checked_in(repo, &l, &second.id, &sid(SUCCESSOR)).unwrap());
+        assert_eq!(standing(repo, &l), None);
+    }
+
+    /// A launch whose exec failed records its error on its own start only,
+    /// never on one that replaced it meanwhile, and the start stays
+    /// standing with it.
+    #[test]
+    fn a_failed_launch_is_recorded_only_on_its_own_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, l) = (dir.path(), label("claude"));
+        let first = armed(repo, &l);
+        let second = armed(repo, &l);
+        assert!(!fail_start(repo, &l, &first.id, "no such file").unwrap());
+        assert_eq!(start_attempt(repo, &l).unwrap().unwrap().failed, None);
+        assert!(fail_start(repo, &l, &second.id, "no such file").unwrap());
+        let standing = start_attempt(repo, &l).unwrap().unwrap();
+        assert_eq!(
+            (standing.id, standing.failed.as_deref()),
+            (second.id, Some("no such file"))
+        );
     }
 
     #[test]

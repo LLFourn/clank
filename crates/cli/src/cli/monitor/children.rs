@@ -239,7 +239,8 @@ impl Drop for Children {
     }
 }
 
-/// Look at `watched`'s child whenever it changes, reporting each look on
+/// Look at `watched`'s child whenever it changes, and when a start the
+/// last look found awaiting its check-in falls due, reporting each look on
 /// `heard`, until the watch is lost: its last look says why.
 async fn watch(
     key: WatchKey,
@@ -256,13 +257,22 @@ async fn watch(
         Err(e) => Err(format!("its watch could not be armed: {e:#}")),
     };
     drop(tx);
+    let mut next_due = None;
     loop {
         let lost = match &mut armed {
-            Ok((watcher, beat)) => beat
-                .changed()
-                .await
-                .err()
-                .map(|_| crate::cli::wait::watcher_stopped(watcher)),
+            Ok((watcher, beat)) => {
+                let changed = beat.changed();
+                let changed = match next_due {
+                    Some(due) => tokio::select! {
+                        changed = changed => Some(changed),
+                        () = falls_due(due) => None,
+                    },
+                    None => Some(changed.await),
+                };
+                changed
+                    .and_then(Result::err)
+                    .map(|_| crate::cli::wait::watcher_stopped(watcher))
+            }
             Err(why) => Some(why.clone()),
         };
         let last = lost.is_some();
@@ -273,6 +283,7 @@ async fn watch(
         .await;
         match observed {
             Ok(observed) => {
+                next_due = observed.next_due;
                 let _ = heard.send(ChildNews::Saw {
                     key: key.clone(),
                     observed: Box::new(observed),
@@ -284,4 +295,13 @@ async fn watch(
             return;
         }
     }
+}
+
+/// Until `due`. A start's deadline is one-shot: the look it wakes judges
+/// that start failed, so only another start pending re-arms it.
+async fn falls_due(due: std::time::SystemTime) {
+    let wait = due
+        .duration_since(std::time::SystemTime::now())
+        .unwrap_or_default();
+    tokio::time::sleep(wait).await;
 }

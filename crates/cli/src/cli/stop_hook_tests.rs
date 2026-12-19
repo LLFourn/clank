@@ -1461,7 +1461,13 @@ fn a_bound_session_keeps_its_label_at_start() {
     bind_tool(repo, "old", sid, Tool::Codex);
     let new = AgentLabel::parse("new").unwrap();
     roster_agent(repo, &new, Tool::Codex);
-    let got = session_started(repo, Tool::Codex, &start_input(sid, "startup"), Some(&new));
+    let got = session_started(
+        repo,
+        Tool::Codex,
+        &start_input(sid, "startup"),
+        Some(&new),
+        None,
+    );
     assert_eq!(got.as_ref().map(|(l, _)| l.as_str()), Some("old"));
     assert_eq!(
         bound_session(repo, "old"),
@@ -1494,7 +1500,8 @@ fn an_unbound_session_under_the_daemon_takes_no_label() {
             repo,
             Tool::Codex,
             &start_input(u, "startup"),
-            launched_as.as_ref()
+            launched_as.as_ref(),
+            None
         ),
         None
     );
@@ -1509,6 +1516,7 @@ fn an_unbound_session_under_the_daemon_takes_no_label() {
             Tool::Codex,
             &start_input(sid, "resume"),
             launched_as.as_ref(),
+            None,
         );
         assert_eq!(got.as_ref().map(|(l, _)| l.as_str()), Some(who));
         let id = clank_core::SessionId::parse(sid).unwrap();
@@ -1641,7 +1649,7 @@ fn a_compatible_grok_start_binds_nothing() {
         let mut input = start_input(p, "resume");
         input.transcript_path = Some("/tmp/.grok/updates.jsonl".into());
         assert_eq!(
-            session_started(repo, Tool::Claude, &input, Some(inherited)),
+            session_started(repo, Tool::Claude, &input, Some(inherited), None),
             None,
             "{inherited}"
         );
@@ -1663,14 +1671,16 @@ fn a_hand_started_session_is_identified_by_its_id_and_never_bound_here() {
     let dir = init_repo();
     let repo = dir.path();
     let sid = "9c96eb03-1458-4bac-abbb-90243cfd422c";
-    assert!(session_started(repo, Tool::Claude, &start_input(sid, "startup"), None,).is_none());
+    assert!(
+        session_started(repo, Tool::Claude, &start_input(sid, "startup"), None, None,).is_none()
+    );
     assert!(
         crate::agent_store::binding(repo, &AgentLabel::parse("claude").unwrap())
             .unwrap()
             .is_none()
     );
     bind_tool(repo, "claude", sid, Tool::Claude);
-    let got = session_started(repo, Tool::Claude, &start_input(sid, "clear"), None);
+    let got = session_started(repo, Tool::Claude, &start_input(sid, "clear"), None, None);
     assert_eq!(got.as_ref().map(|(l, _)| l.as_str()), Some("claude"));
 }
 
@@ -1768,7 +1778,7 @@ fn a_resumed_claude_session_checks_in_at_its_start() {
     let sid = "742f6a04-f174-409a-ab01-419a16c5f372";
     bind_tool(repo, "claude", sid, Tool::Claude);
     arm_resume_of(repo, "claude", sid);
-    let got = session_started(repo, Tool::Claude, &start_input(sid, "resume"), None);
+    let got = session_started(repo, Tool::Claude, &start_input(sid, "resume"), None, None);
     assert_eq!(got.as_ref().map(|(l, _)| l.as_str()), Some("claude"));
     assert_eq!(resume_pending(repo, "claude"), None);
 }
@@ -1789,7 +1799,13 @@ fn another_sessions_binding_ends_the_marker() {
     assert_eq!(resume_pending(repo, "claude"), Some(armed.into()));
     bind_tool(repo, "claude", successor, Tool::Claude);
     assert_eq!(resume_pending(repo, "claude"), None);
-    let got = session_started(repo, Tool::Claude, &start_input(successor, "resume"), None);
+    let got = session_started(
+        repo,
+        Tool::Claude,
+        &start_input(successor, "resume"),
+        None,
+        None,
+    );
     assert_eq!(got.as_ref().map(|(l, _)| l.as_str()), Some("claude"));
     assert_eq!(resume_pending(repo, "claude"), None);
 }
@@ -1818,6 +1834,7 @@ fn a_bootstrap_start_after_a_release_has_no_marker() {
         Tool::Claude,
         &start_input(fresh, "startup"),
         Some(&claude),
+        None,
     );
     assert_eq!(got.as_ref().map(|(l, _)| l.as_str()), Some("claude"));
     assert_eq!(
@@ -2709,10 +2726,98 @@ fn an_agy_session_start_binds_its_conversation() {
     roster_agent(&repo, &label, Tool::Agy);
     let raw = agy_recorded("session_start.json", &repo, AGY_SESSION);
     let input = harness::of(Tool::Agy).parse_session_start(&raw).unwrap();
-    let got = session_started(&repo, Tool::Agy, &input, Some(&label));
+    let got = session_started(&repo, Tool::Agy, &input, Some(&label), None);
     assert_eq!(got, Some((label, Tool::Agy)));
     assert_eq!(
         bound_session(&repo, "agy"),
         Some((Tool::Agy, AGY_SESSION.to_string()))
     );
+}
+
+/// The start `label` awaits, by its id.
+fn standing_start(repo: &Path, label: &str) -> Option<String> {
+    let label = AgentLabel::parse(label).unwrap();
+    crate::agent_store::start_attempt(repo, &label)
+        .unwrap()
+        .map(|a| a.id)
+}
+
+fn arm_start_of(repo: &Path, label: &str) -> String {
+    let label = AgentLabel::parse(label).unwrap();
+    let attempt =
+        crate::agent_store::StartAttempt::new(Tool::Claude, repo, time::OffsetDateTime::now_utc())
+            .unwrap();
+    crate::agent_store::arm_start(repo, &label, &attempt).unwrap();
+    attempt.id
+}
+
+/// A fresh start's session binds at its SessionStart and checks in as the
+/// start its launch is; a hook of the start it replaced, arriving late
+/// with its own session, ends nothing, whatever it binds.
+#[test]
+fn a_fresh_start_checks_in_as_its_own_launch_and_a_late_hook_does_not() {
+    let dir = init_repo();
+    let repo = dir.path();
+    let claude = AgentLabel::parse("claude").unwrap();
+    roster_agent(repo, &claude, Tool::Claude);
+    let replaced = arm_start_of(repo, "claude");
+    let current = arm_start_of(repo, "claude");
+    let (late, own) = (
+        "0f3e5c2a-1b4d-4e6f-8a9b-0c1d2e3f4a5b",
+        "742f6a04-f174-409a-ab01-419a16c5f372",
+    );
+    session_started(
+        repo,
+        Tool::Claude,
+        &start_input(late, "startup"),
+        Some(&claude),
+        Some(&replaced),
+    );
+    assert_eq!(standing_start(repo, "claude"), Some(current.clone()));
+    crate::agent_store::release_binding(
+        repo,
+        &claude,
+        &clank_core::ids::SessionId::parse(late).unwrap(),
+    )
+    .unwrap();
+    let got = session_started(
+        repo,
+        Tool::Claude,
+        &start_input(own, "startup"),
+        Some(&claude),
+        Some(&current),
+    );
+    assert_eq!(got.as_ref().map(|(l, _)| l.as_str()), Some("claude"));
+    assert_eq!(
+        bound_session(repo, "claude"),
+        Some((Tool::Claude, own.into()))
+    );
+    assert_eq!(standing_start(repo, "claude"), None);
+}
+
+/// A resume checks in as its start too, at the SessionStart of the session
+/// already bound.
+#[test]
+fn a_resumed_start_checks_in_at_its_session_start() {
+    let dir = init_repo();
+    let repo = dir.path();
+    let sid = "742f6a04-f174-409a-ab01-419a16c5f372";
+    bind_tool(repo, "claude", sid, Tool::Claude);
+    let start = arm_start_of(repo, "claude");
+    session_started(
+        repo,
+        Tool::Claude,
+        &start_input(sid, "resume"),
+        None,
+        Some("another"),
+    );
+    assert_eq!(standing_start(repo, "claude"), Some(start.clone()));
+    session_started(
+        repo,
+        Tool::Claude,
+        &start_input(sid, "resume"),
+        None,
+        Some(&start),
+    );
+    assert_eq!(standing_start(repo, "claude"), None);
 }

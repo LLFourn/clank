@@ -6,6 +6,10 @@ use super::*;
 pub(super) struct Identity {
     pub binding: Option<Session>,
     pub resume_pending: Option<ResumePending>,
+    /// The launch's, not the binding's: a rebind leaves it standing, so
+    /// only its own check-in ends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting: Option<StartAttempt>,
 }
 
 pub(crate) fn binding(repo: &Path, label: &AgentLabel) -> anyhow::Result<Option<Session>> {
@@ -71,7 +75,8 @@ pub(crate) fn tool(repo: &Path, label: &AgentLabel) -> anyhow::Result<Tool> {
 
 /// Patch only the identity fields, under the agent's lock. Binding a
 /// different session than the one bound (or none) drops everything known
-/// of the old one, `bound` and its unconfirmed resume, in the same write.
+/// of the old one, `bound` and its unconfirmed resume, in the same write;
+/// the start awaiting its check-in stays.
 /// The rest of the document is preserved unparsed; one an older build
 /// wrote, with no version, holds nothing to preserve.
 pub(super) fn mutate<T>(
@@ -114,7 +119,7 @@ fn mutate_as<T>(
             doc.remove("bound");
         }
         let after = serde_json::to_value(after)?;
-        for key in ["binding", "resume_pending"] {
+        for key in ["binding", "resume_pending", "starting"] {
             if after[key].is_null() {
                 doc.remove(key);
             } else {

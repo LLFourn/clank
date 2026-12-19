@@ -542,6 +542,48 @@ fn store_var(tool: Tool) -> Option<&'static str> {
     }
 }
 
+/// Whether an empty `name` in `tool`'s launch environment names nothing.
+/// HOME and the store variable of a tool whose store clank pins each name a
+/// directory, and clank hands the child exactly the store it resolved:
+/// for these the child never sees an empty value (Claude Code 2.1.353 read
+/// an empty CLAUDE_CONFIG_DIR as the working directory). Every other
+/// variable keeps its empty value, as the tool is handed it.
+pub(crate) fn empty_means_unset(tool: Tool, name: &str) -> bool {
+    name == "HOME" || (matches!(tool, Tool::Claude | Tool::Codex) && store_var(tool) == Some(name))
+}
+
+/// `value`, the variable `name` of `tool`'s launch, as clank reads it:
+/// absent when [`empty_means_unset`] says an empty one names nothing.
+pub(crate) fn named(
+    tool: Tool,
+    name: &str,
+    value: Option<std::ffi::OsString>,
+) -> Option<std::ffi::OsString> {
+    value.filter(|value| !(value.is_empty() && empty_means_unset(tool, name)))
+}
+
+/// `name` as `launch`'s own environment sets it, read by [`named`]'s rule.
+pub(crate) fn profile_var<'a>(
+    tool: Tool,
+    launch: Option<&'a clank_core::agent_config::LaunchConfig>,
+    name: &str,
+) -> Option<&'a str> {
+    launch
+        .and_then(|l| l.env.get(name))
+        .map(String::as_str)
+        .filter(|value| !(value.is_empty() && empty_means_unset(tool, name)))
+}
+
+/// The HOME `launch`'s own environment sets, whatever the tool.
+pub(crate) fn profile_home(
+    launch: Option<&clank_core::agent_config::LaunchConfig>,
+) -> Option<&str> {
+    launch
+        .and_then(|l| l.env.get("HOME"))
+        .map(String::as_str)
+        .filter(|home| !home.is_empty())
+}
+
 pub(super) fn resolve_provider_root(
     home: &Path,
     tool: Tool,
@@ -549,10 +591,7 @@ pub(super) fn resolve_provider_root(
     env: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> PathBuf {
     let path = store_var(tool)
-        .and_then(&env)
-        // codex 0.177.3 reads an empty CODEX_HOME as unset (its app server's
-        // `initialize` names HOME/.codex then); Claude does the same.
-        .filter(|value| !matches!(tool, Tool::Claude | Tool::Codex) || !value.is_empty())
+        .and_then(|var| named(tool, var, env(var)))
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             if tool == Tool::OpenCode {
@@ -573,10 +612,10 @@ pub(super) fn resolve_provider_root(
 
 /// Where a Claude or Codex launch in `repo` keeps its state: its HOME, and
 /// the store its variable (CLAUDE_CONFIG_DIR, CODEX_HOME) names when the
-/// launch's environment (`launch.env` over `ambient`) names a non-empty
-/// one, else the tool's directory under HOME. Both absolute, relative ones
-/// resolved against `repo`, the launch's working directory; both tools read
-/// an empty variable as unset.
+/// launch's environment (`launch.env` over `ambient`) names one, else the
+/// tool's directory under HOME. Both absolute, relative ones resolved
+/// against `repo`, the launch's working directory; an empty value names
+/// none ([`empty_means_unset`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LaunchStore {
     tool: Tool,
@@ -599,7 +638,7 @@ impl LaunchStore {
             _ => anyhow::bail!("{} keeps no store clank pins", tool.as_str()),
         };
         let (home, root) = provider_paths_in(repo, tool, launch, ambient)?;
-        let custom = launch_env(launch, ambient)(var).is_some_and(|value| !value.is_empty());
+        let custom = launch_env(tool, launch, ambient)(var).is_some();
         Ok(Self {
             tool,
             home,
@@ -608,19 +647,34 @@ impl LaunchStore {
         })
     }
 
-    /// Set this store into a launch's environment overrides, absolute, so
-    /// the child reads it whatever directory it runs in.
-    pub(crate) fn pin(&self, env: &mut std::collections::BTreeMap<String, String>) {
-        env.insert("HOME".into(), self.home.to_string_lossy().into());
+    /// What a launch must do to its child's environment for the child to
+    /// use this store whatever directory it runs in: HOME set absolute, and
+    /// the store variable set absolute for a custom store, else removed, so
+    /// one inherited from the caller cannot choose another.
+    pub(crate) fn pins(&self) -> [(&'static str, EnvChange); 2] {
         let var = store_var(self.tool).expect("only a tool with a store is constructed");
-        if self.custom {
-            env.insert(var.into(), self.root.to_string_lossy().into());
-        } else if self.tool == Tool::Claude {
-            // An empty CLAUDE_CONFIG_DIR keeps one inherited from the caller
-            // from choosing another store. Codex's is left out instead:
-            // clank's own codex readers (codex_chat) take a set CODEX_HOME
-            // as the store.
-            env.insert(var.into(), String::new());
+        [
+            ("HOME", EnvChange::Set(self.home.to_string_lossy().into())),
+            (
+                var,
+                if self.custom {
+                    EnvChange::Set(self.root.to_string_lossy().into())
+                } else {
+                    EnvChange::Unset
+                },
+            ),
+        ]
+    }
+
+    /// Apply [`Self::pins`] to a launch's changes: `set` over the inherited
+    /// environment, `unset` removed from it.
+    pub(crate) fn pin(
+        &self,
+        set: &mut std::collections::BTreeMap<String, String>,
+        unset: &mut std::collections::BTreeSet<String>,
+    ) {
+        for (var, change) in self.pins() {
+            change.apply(var, set, unset);
         }
     }
 
@@ -636,6 +690,36 @@ impl LaunchStore {
     }
 }
 
+/// What a launch does to one variable of the environment its child
+/// inherits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EnvChange {
+    Set(String),
+    Unset,
+}
+
+impl EnvChange {
+    /// Record this change of `var` in a launch's `set` and `unset`, which
+    /// never both name it.
+    pub(crate) fn apply(
+        self,
+        var: &str,
+        set: &mut std::collections::BTreeMap<String, String>,
+        unset: &mut std::collections::BTreeSet<String>,
+    ) {
+        match self {
+            EnvChange::Set(value) => {
+                unset.remove(var);
+                set.insert(var.into(), value);
+            }
+            EnvChange::Unset => {
+                set.remove(var);
+                unset.insert(var.into());
+            }
+        }
+    }
+}
+
 /// Read-only path selection shared by launch repair and doctor.
 pub(crate) fn provider_launch_paths(
     repo: &Path,
@@ -643,7 +727,7 @@ pub(crate) fn provider_launch_paths(
     launch: Option<&clank_core::agent_config::LaunchConfig>,
     ambient: &dyn crate::agent_env::Ambient,
 ) -> anyhow::Result<(PathBuf, PathBuf, Vec<PathBuf>)> {
-    let env = launch_env(launch, ambient);
+    let env = launch_env(tool, launch, ambient);
     let cwd = if matches!(tool, Tool::Grok | Tool::Claude | Tool::Codex) {
         repo.to_owned()
     } else {
@@ -688,7 +772,7 @@ pub(crate) fn provider_paths_in(
     launch: Option<&clank_core::agent_config::LaunchConfig>,
     ambient: &dyn crate::agent_env::Ambient,
 ) -> anyhow::Result<(PathBuf, PathBuf)> {
-    let env = launch_env(launch, ambient);
+    let env = launch_env(tool, launch, ambient);
     let home = env("HOME")
         .map(PathBuf::from)
         .context("provider HOME is unset; cannot locate Clank integration")?;
@@ -701,15 +785,20 @@ pub(crate) fn provider_paths_in(
     Ok((home, root))
 }
 
+/// `name` in `tool`'s launch environment: `launch.env`'s, else the
+/// inherited one, read by [`named`]'s rule. A profile's empty value names
+/// nothing and is not filled from the caller's.
 fn launch_env<'a>(
+    tool: Tool,
     launch: Option<&'a clank_core::agent_config::LaunchConfig>,
     ambient: &'a dyn crate::agent_env::Ambient,
 ) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
     move |name| {
-        launch
-            .and_then(|l| l.env.get(name))
-            .map(std::ffi::OsString::from)
-            .or_else(|| ambient.var_os(name))
+        let value = match launch.and_then(|l| l.env.get(name)) {
+            Some(value) => Some(std::ffi::OsString::from(value)),
+            None => ambient.var_os(name),
+        };
+        named(tool, name, value)
     }
 }
 
@@ -828,6 +917,137 @@ pub(super) async fn probe_launch_claude(
     )))
 }
 
+/// What the installed Claude showed of where an environment puts its
+/// config, against the two readings every launch relies on: with
+/// CLAUDE_CONFIG_DIR removed, `HOME/.claude`; with it set absolute, that
+/// directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StoreProbe {
+    Verified(String),
+    /// It put its config somewhere clank does not expect.
+    Mismatch(String),
+    /// The probe could not run.
+    Unavailable(String),
+    /// It ran and left nothing that says where.
+    Inconclusive(String),
+}
+
+impl StoreProbe {
+    pub(crate) fn describe(&self) -> String {
+        match self {
+            StoreProbe::Verified(said) => format!("verified: {said}"),
+            StoreProbe::Mismatch(said) => format!("MISMATCH: {said}"),
+            StoreProbe::Unavailable(said) => format!("not probed: {said}"),
+            StoreProbe::Inconclusive(said) => format!("inconclusive: {said}"),
+        }
+    }
+}
+
+const STORE_PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Ask the installed `program` where it keeps its config under each
+/// reading, each in a scratch HOME and working directory of its own.
+///
+/// `claude agents --json` lists background sessions: it takes no model
+/// turn and needs no login, and it writes the config it loads
+/// (`.claude.json`, `backups/`) where the environment puts the config
+/// directory, which is what is looked at. It is not a session: a session's
+/// transcript store is seen only by a start's own check-in (and in 2.1.353
+/// the two disagreed on an empty variable, which no launch sends).
+pub(crate) async fn probe_claude_store(program: &str) -> StoreProbe {
+    let unset = match store_reading(program, false).await {
+        Ok(reading) => reading,
+        Err(why) => return StoreProbe::Unavailable(why),
+    };
+    let set = match store_reading(program, true).await {
+        Ok(reading) => reading,
+        Err(why) => return StoreProbe::Unavailable(why),
+    };
+    let mut wrong = Vec::new();
+    for (reading, what) in [
+        (&unset, "with CLAUDE_CONFIG_DIR removed"),
+        (&set, "with CLAUDE_CONFIG_DIR set"),
+    ] {
+        if reading.cwd {
+            wrong.push(format!(
+                "{what} it wrote its config in its working directory"
+            ));
+        }
+    }
+    if set.default {
+        wrong.push("with CLAUDE_CONFIG_DIR set it wrote HOME/.claude".into());
+    }
+    if !wrong.is_empty() {
+        return StoreProbe::Mismatch(wrong.join("; "));
+    }
+    match (unset.default, set.custom) {
+        (true, true) => StoreProbe::Verified(format!(
+            "`{program} agents --json` kept its config in HOME/.claude with CLAUDE_CONFIG_DIR \
+             removed, and in the named directory with it set"
+        )),
+        (default, custom) => StoreProbe::Inconclusive(format!(
+            "`{program} agents --json` wrote nothing {}",
+            match (default, custom) {
+                (false, false) => "under either reading",
+                (false, true) => "under HOME/.claude with CLAUDE_CONFIG_DIR removed",
+                _ => "in the named directory with CLAUDE_CONFIG_DIR set",
+            }
+        )),
+    }
+}
+
+/// Where one probe run wrote: HOME/.claude, the directory
+/// CLAUDE_CONFIG_DIR named if it named one, the working directory.
+struct StoreReading {
+    default: bool,
+    custom: bool,
+    cwd: bool,
+}
+
+async fn store_reading(program: &str, custom: bool) -> Result<StoreReading, String> {
+    use crate::proc_run::{Group, Identity, Out, Spec};
+    let scratch = tempfile::tempdir().map_err(|e| format!("no scratch directory: {e}"))?;
+    let (home, cwd, named) = (
+        scratch.path().join("home"),
+        scratch.path().join("cwd"),
+        scratch.path().join("named"),
+    );
+    for dir in [&home, &cwd] {
+        std::fs::create_dir(dir).map_err(|e| format!("no scratch directory: {e}"))?;
+    }
+    let mut spec = Spec::new(program)
+        .args(["agents", "--json"])
+        .identity(Identity::Forbid)
+        .env("HOME", &home)
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .cwd(&cwd)
+        .stdout(Out::Capture { cap: 1 << 20 })
+        .stderr(Out::Capture { cap: 1 << 20 })
+        .group(Group::New);
+    if custom {
+        spec = spec.env("CLAUDE_CONFIG_DIR", &named);
+    }
+    let output = crate::proc_run::run(spec, STORE_PROBE_BUDGET)
+        .await
+        .map_err(|e| format!("`{program} agents --json` did not run: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "`{program} agents --json` exited {}",
+            output.status
+        ));
+    }
+    let holds = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .map(|mut entries| entries.next().is_some())
+            .unwrap_or(false)
+    };
+    Ok(StoreReading {
+        default: home.join(".claude").is_dir(),
+        custom: holds(&named),
+        cwd: holds(&cwd),
+    })
+}
+
 pub async fn run(args: SetupArgs) -> anyhow::Result<()> {
     let home = home_dir()?;
     let mut summary = Vec::<String>::new();
@@ -854,6 +1074,10 @@ pub async fn run(args: SetupArgs) -> anyhow::Result<()> {
             &mut summary,
         )?;
     }
+    summary.push(format!(
+        "  Claude store: {}",
+        probe_claude_store("claude").await.describe()
+    ));
     let opencode =
         opencode_support(opencode_executable(None, &std::env::current_dir()?).as_deref());
     summary.push(format!("  OpenCode: {}", opencode.describe()));
@@ -2271,8 +2495,9 @@ mod tests {
     }
 
     /// A Codex launch's store resolves against the selected repo, never the
-    /// caller's working directory, and is pinned absolute; one with no
-    /// CODEX_HOME pins only its HOME.
+    /// caller's working directory, and is pinned absolute; one whose
+    /// profile empties CODEX_HOME is the default store, and the variable is
+    /// removed rather than handed to codex empty.
     #[test]
     fn a_codex_store_resolves_in_the_repo_and_pins_absolute() {
         let repo = Path::new("/selected/repo");
@@ -2288,10 +2513,11 @@ mod tests {
         let pinned = |launch: &clank_core::agent_config::LaunchConfig| {
             let store = LaunchStore::of(repo, Tool::Codex, Some(launch), &caller).unwrap();
             let mut env = std::collections::BTreeMap::new();
-            store.pin(&mut env);
-            (store.store().to_path_buf(), env)
+            let mut unset = std::collections::BTreeSet::new();
+            store.pin(&mut env, &mut unset);
+            (store.store().to_path_buf(), env, unset)
         };
-        for (env, store, pins) in [
+        for (env, store, pins, removed) in [
             (
                 launch(&[]),
                 repo.join("inherited"),
@@ -2299,6 +2525,7 @@ mod tests {
                     ("CODEX_HOME", "/selected/repo/inherited"),
                     ("HOME", "/caller/home"),
                 ],
+                vec![],
             ),
             (
                 launch(&[("HOME", "h"), ("CODEX_HOME", "profile")]),
@@ -2307,18 +2534,21 @@ mod tests {
                     ("CODEX_HOME", "/selected/repo/profile"),
                     ("HOME", "/selected/repo/h"),
                 ],
+                vec![],
             ),
             (
                 launch(&[("HOME", "h"), ("CODEX_HOME", "")]),
                 repo.join("h/.codex"),
                 vec![("HOME", "/selected/repo/h")],
+                vec!["CODEX_HOME"],
             ),
         ] {
             let pins = pins
                 .into_iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect();
-            assert_eq!(pinned(&env), (store, pins), "{env:?}");
+            let removed = removed.into_iter().map(str::to_string).collect();
+            assert_eq!(pinned(&env), (store, pins, removed), "{env:?}");
         }
         assert_eq!(
             provider_launch_paths(
@@ -2374,6 +2604,51 @@ mod tests {
                 "invalid inspection must precede repair"
             );
         }
+    }
+
+    /// The store probe tells the four answers apart, each from what a
+    /// stand-in for the installed tool wrote in its scratch directories:
+    /// clank's two readings held, a tool that put its config elsewhere, one
+    /// that ran and wrote nothing, and one that could not run.
+    #[tokio::test]
+    async fn the_store_probe_tells_verified_mismatch_inconclusive_and_unavailable_apart() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let stand_in = |name: &str, body: &str| {
+            let program = temp.path().join(name);
+            std::fs::write(&program, format!("#!/bin/sh\n{body}\necho '[]'\n")).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+            program.to_string_lossy().into_owned()
+        };
+        let honest = stand_in(
+            "honest",
+            r#"mkdir -p "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/backups""#,
+        );
+        assert!(
+            matches!(probe_claude_store(&honest).await, StoreProbe::Verified(_)),
+            "{:?}",
+            probe_claude_store(&honest).await
+        );
+        let in_cwd = stand_in("in-cwd", "mkdir -p backups");
+        let StoreProbe::Mismatch(said) = probe_claude_store(&in_cwd).await else {
+            panic!("a config kept in the working directory is a mismatch")
+        };
+        assert!(said.contains("working directory"), "{said}");
+        let deaf = stand_in("deaf", r#"mkdir -p "$HOME/.claude/backups""#);
+        let StoreProbe::Mismatch(said) = probe_claude_store(&deaf).await else {
+            panic!("a variable ignored is a mismatch")
+        };
+        assert!(said.contains("set it wrote HOME/.claude"), "{said}");
+        let silent = stand_in("silent", ":");
+        assert!(matches!(
+            probe_claude_store(&silent).await,
+            StoreProbe::Inconclusive(_)
+        ));
+        let missing = temp.path().join("absent").to_string_lossy().into_owned();
+        assert!(matches!(
+            probe_claude_store(&missing).await,
+            StoreProbe::Unavailable(_)
+        ));
     }
 
     #[tokio::test]

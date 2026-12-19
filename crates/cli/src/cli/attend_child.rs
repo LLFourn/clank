@@ -97,6 +97,10 @@ pub(crate) struct Observed {
     pub(crate) stalls: Vec<Stall>,
     /// Why the child can no longer be watched, if it cannot.
     pub(crate) gone: Option<String>,
+    /// When the soonest start in the child still awaiting its check-in
+    /// falls due: nothing in the child changes when a start fails, so the
+    /// watch looks again then.
+    pub(crate) next_due: Option<std::time::SystemTime>,
 }
 
 /// Look at `target`'s child once. `lost` is why its watch stopped, if it
@@ -107,11 +111,13 @@ pub(crate) fn observe(target: &ChildTarget, lost: Option<&str>) -> Observed {
             end: seen.end,
             stalls: seen.stalls,
             gone: lost.map(str::to_string),
+            next_due: seen.next_due,
         },
         Err(why) => Observed {
             end: None,
             stalls: Vec::new(),
             gone: Some(why),
+            next_due: None,
         },
     }
 }
@@ -183,6 +189,7 @@ pub(crate) fn round(parent: &Path, watched: &Watched, lost: Option<&str>) -> any
 struct Seen {
     end: Option<WaitItem>,
     stalls: Vec<Stall>,
+    next_due: Option<std::time::SystemTime>,
 }
 
 /// The child as it stands against `target`'s mark, or why it can no longer
@@ -199,9 +206,12 @@ fn look(child: &Path, target: &ChildTarget) -> Result<Seen, String> {
         Ok(None) => return Err("it is no longer a git repository".into()),
         Err(e) => return Err(format!("its repository cannot be read: {e:#}")),
     }
+    let (mut stalls, next_due) = starts(child, time::OffsetDateTime::now_utc());
+    stalls.extend(self::stalls(child));
     Ok(Seen {
         end: end_of(child, target)?,
-        stalls: stalls(child),
+        stalls,
+        next_due,
     })
 }
 
@@ -222,6 +232,22 @@ fn end_of(child: &Path, target: &ChildTarget) -> Result<Option<WaitItem>, String
             .into_iter()
             .next(),
     )
+}
+
+/// Each of the child's agents whose start failed at `now`, and when the
+/// soonest start still awaiting its check-in falls due.
+fn starts(child: &Path, now: time::OffsetDateTime) -> (Vec<Stall>, Option<std::time::SystemTime>) {
+    let mut failed = Vec::new();
+    let mut next_due = None;
+    for label in crate::agent_store::roster_labels(child).unwrap_or_default() {
+        let Ok(Some(attempt)) = crate::agent_store::start_attempt(child, &label) else {
+            continue;
+        };
+        failed.extend(crate::cli::start_check::stall(&label, &attempt, now));
+        let due = crate::cli::start_check::due_ahead(&attempt, now);
+        next_due = next_due.into_iter().chain(due).min();
+    }
+    (failed, next_due)
 }
 
 /// Every way the child is stuck now, by what its own published state and

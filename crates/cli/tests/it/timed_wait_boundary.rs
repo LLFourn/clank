@@ -152,6 +152,8 @@ const SITES: &[Site] = &[
     site("cli/src/cli/github/session.rs", "github_client_with", "timeout", 0, OneShot, "bounds each HTTP request"),
     site("cli/src/cli/github/session.rs", "GithubSession::token_within_deadline", "timeout", 0, OneShot, "bounds one token acquisition"),
     site("cli/src/cli/github/session.rs", "GithubSession::send_within_deadline", "timeout", 0, OneShot, "bounds one send"),
+    site("cli/src/cli/monitor/children.rs", "falls_due", "sleep", 0, Helper, "until a child's start falls due, for its one caller"),
+    site("cli/src/cli/monitor/children.rs", "watch", "falls_due", 0, OneShot, "a child's start falling due: the look it wakes judges that start failed, so only another start found pending re-arms it"),
     site("cli/src/cli/monitor/connect.rs", "connect_within", "wait_ready", 0, OneShot, "a non-blocking connect, within the caller's one deadline"),
     site("cli/src/cli/monitor/connect.rs", "wait_ready", "event::poll", 0, Helper, "readiness of one descriptor, within the caller's deadline"),
     site("cli/src/cli/monitor/connect.rs", "write_frame", "wait_ready", 0, OneShot, "a full socket buffer, within the frame's one deadline"),

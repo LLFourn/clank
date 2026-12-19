@@ -104,6 +104,13 @@ pub async fn run(args: DoctorArgs) -> anyhow::Result<()> {
     // retain inherited/default user-scope checks.
     results.extend(user_checks(repo.as_deref()).await);
 
+    // Probed once per distinct Claude executable at the command boundary,
+    // in scratch directories, so `provider_user_checks` spawns no more.
+    for program in claude_programs(repo.as_deref()) {
+        let probe = super::setup::probe_claude_store(&program).await;
+        results.push(store_contract_check(&program, &probe));
+    }
+
     // Explicit command boundary only: bounded native handshake per distinct
     // configured Grok provider. No probe runs in an idle lifecycle callback.
     results.extend(grok_checks(repo.as_deref(), home.as_deref()).await);
@@ -1083,6 +1090,52 @@ fn check_root_has_no_clank_rules(repo: &Path) -> CheckResult {
                 offenders.join(", ")
             ),
         )
+    }
+}
+
+/// Each distinct executable this repo's Claude agents launch, or the bare
+/// `claude` outside a team.
+fn claude_programs(repo: Option<&Path>) -> std::collections::BTreeSet<String> {
+    use crate::agent_env::Ambient;
+    let mut programs = std::collections::BTreeSet::new();
+    if let Some(repo) = repo
+        && let Ok(Some(set)) = crate::agent_store::try_resolve_via_team_with(
+            repo,
+            crate::agent_env::Process.home().as_deref(),
+        )
+    {
+        let descs = std::iter::once(&set.master_desc).chain(set.members.iter().map(|m| &m.desc));
+        for desc in descs.filter(|d| d.tool == clank_core::Tool::Claude) {
+            programs.insert(crate::cli::agent::launch_program(
+                clank_core::Tool::Claude,
+                desc.launch.as_ref(),
+            ));
+        }
+    }
+    if programs.is_empty() {
+        programs.insert("claude".into());
+    }
+    programs
+}
+
+/// Whether the installed `program` keeps its config where clank's
+/// launches believe ([`super::setup::probe_claude_store`]): a mismatch
+/// fails, since every start would then come up in a store without clank's
+/// hooks; a probe that could not run or showed nothing warns.
+pub(crate) fn store_contract_check(program: &str, probe: &super::setup::StoreProbe) -> CheckResult {
+    use super::setup::StoreProbe;
+    let name = format!("claude store ({program})");
+    let said = probe.describe();
+    match probe {
+        StoreProbe::Verified(_) => CheckResult::ok("user", name, said),
+        StoreProbe::Mismatch(_) => CheckResult::fail(
+            "user",
+            name,
+            format!("{said}; agents clank starts would not run in the store it sets up"),
+        ),
+        StoreProbe::Unavailable(_) | StoreProbe::Inconclusive(_) => {
+            CheckResult::warn("user", name, said)
+        }
     }
 }
 
@@ -2139,6 +2192,29 @@ mod tests {
         assert_eq!(std::fs::read(&hooks).unwrap(), before);
         assert!(!calling_home.exists());
         assert!(!home.join(".codex").exists());
+    }
+
+    /// Doctor fails a mismatched store belief and only warns of a probe
+    /// that could not run or showed nothing.
+    #[test]
+    fn doctor_fails_a_mismatched_store_belief() {
+        use super::super::setup::StoreProbe;
+        let status = |probe: StoreProbe| store_contract_check("claude", &probe).status;
+        assert_eq!(status(StoreProbe::Verified("held".into())), CheckStatus::Ok);
+        let mismatch = store_contract_check(
+            "claude",
+            &StoreProbe::Mismatch("with CLAUDE_CONFIG_DIR set it wrote HOME/.claude".into()),
+        );
+        assert_eq!(mismatch.status, CheckStatus::Fail);
+        assert!(mismatch.message.contains("HOME/.claude"), "{mismatch:?}");
+        assert_eq!(
+            status(StoreProbe::Unavailable("no claude".into())),
+            CheckStatus::Warn
+        );
+        assert_eq!(
+            status(StoreProbe::Inconclusive("nothing".into())),
+            CheckStatus::Warn
+        );
     }
 
     #[tokio::test]

@@ -250,9 +250,30 @@ impl Spec {
         self.environment()
     }
 
+    /// The environment the child would get from a parent whose own is
+    /// `inherited`.
+    #[cfg(test)]
+    pub(crate) fn get_environment_over<K: Into<OsString>, V: Into<OsString>>(
+        &self,
+        inherited: impl IntoIterator<Item = (K, V)>,
+    ) -> std::collections::BTreeMap<OsString, OsString> {
+        self.environment_from(
+            inherited
+                .into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+        )
+    }
+
     /// The child's environment, with the identity precedence applied.
     fn environment(&self) -> std::collections::BTreeMap<OsString, OsString> {
-        let mut env: std::collections::BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+        self.environment_from(std::env::vars_os().collect())
+    }
+
+    fn environment_from(
+        &self,
+        mut env: std::collections::BTreeMap<OsString, OsString>,
+    ) -> std::collections::BTreeMap<OsString, OsString> {
         let identity = crate::agent_env::SESSION_IDENTITY_VARS;
         if self.identity == Identity::ScrubInherited {
             for var in identity {

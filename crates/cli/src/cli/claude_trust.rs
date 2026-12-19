@@ -13,16 +13,22 @@ pub(super) async fn prepare(config_home: &Path, cwd: &Path) -> anyhow::Result<()
     let cwd = cwd.to_owned();
     tokio::task::spawn_blocking(move || {
         let root = dunce::canonicalize(super::fork::main_repo_root(&cwd)?)?;
-        ensure(&config_home, &root).with_context(|| {
+        let config = config_home.join(".claude.json");
+        let trusted = ensure(&config_home, &root).with_context(|| {
             format!(
                 "cannot prepare Claude workspace trust for {} in {}; check this profile's permissions and retry `clank agent start`",
-                cwd.display(), config_home.join(".claude.json").display()
+                cwd.display(), config.display()
             )
-        })
+        })?;
+        if trusted {
+            eprintln!("clank: trusted {} in {}", root.display(), config.display());
+        }
+        anyhow::Ok(())
     }).await?
 }
 
-fn ensure(config_home: &Path, root: &Path) -> anyhow::Result<()> {
+/// Whether trust had to be written: an existing acceptance is left as it is.
+fn ensure(config_home: &Path, root: &Path) -> anyhow::Result<bool> {
     use std::io::Write;
     let path = config_home.join(".claude.json");
     // Clank launches serialize even before the native file exists. Resolve a
@@ -49,7 +55,7 @@ fn ensure(config_home: &Path, root: &Path) -> anyhow::Result<()> {
         .to_str()
         .context("Claude workspace path is not UTF-8")?;
     if read()?["projects"][key]["hasTrustDialogAccepted"] == true {
-        return Ok(());
+        return Ok(false);
     }
     // A healthy launch is read-only: no lock file or directory needs creating.
     // For a change, serialize and re-read under the native transaction below.
@@ -76,7 +82,7 @@ fn ensure(config_home: &Path, root: &Path) -> anyhow::Result<()> {
         .as_object_mut()
         .context("Claude project state must be a JSON object")?;
     if project.get("hasTrustDialogAccepted") == Some(&serde_json::Value::Bool(true)) {
-        return Ok(());
+        return Ok(false);
     }
     project.insert("hasTrustDialogAccepted".into(), true.into());
     let mut temp = tempfile::NamedTempFile::new_in(&parent)?;
@@ -98,7 +104,7 @@ fn ensure(config_home: &Path, root: &Path) -> anyhow::Result<()> {
     // A stalled process must not publish after Claude reclaimed its lease.
     native.refresh()?;
     temp.persist(&target).map_err(|error| error.error)?;
-    Ok(())
+    Ok(true)
 }
 
 /// Match Claude's native lock directory, default 10-second stale lease and
