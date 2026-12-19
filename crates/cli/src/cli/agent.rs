@@ -373,6 +373,9 @@ async fn start_with(
     // of another tool is set aside.
     launchable(desc.tool, desc.launch.as_ref())
         .with_context(|| format!("`{label}` cannot be started as configured"))?;
+    if !print {
+        ensure_repository(&repo)?;
+    }
 
     let cfg = load_agent_config(&repo, &label)?;
     let (bound, resume_pending) = crate::agent_store::resume_pending(&repo, &label)?;
@@ -406,6 +409,7 @@ async fn start_with(
     let mut grok_checked = false;
     let mut consume_fork = false;
     let mut await_check_in = None;
+    let mut attaches = false;
     let (mut composed, launch_tool) = match bound_session {
         // A seeded fork spec (clank fork) takes precedence over the
         // plain bootstrap on first launch: fork the source session
@@ -563,10 +567,18 @@ async fn start_with(
                  to one agent's label, then retry.",
                     session.tool.as_str(),
                 ),
-                Holder::ClaudeBackground { short_id } => (
-                    compose_attach_launch(session.tool, &label, desc.launch.as_ref(), &short_id),
-                    session.tool,
-                ),
+                Holder::ClaudeBackground { short_id } => {
+                    attaches = true;
+                    (
+                        compose_attach_launch(
+                            session.tool,
+                            &label,
+                            desc.launch.as_ref(),
+                            &short_id,
+                        ),
+                        session.tool,
+                    )
+                }
                 Holder::Nobody if unconfirmed => {
                     super::setup::ensure_launch_setup(&repo, session.tool, desc.launch.as_ref())
                         .await?;
@@ -625,6 +637,32 @@ async fn start_with(
         }
     };
 
+    // The selected repo is the launch's working directory, whatever this
+    // process's is: its store is resolved there from the composed
+    // environment (the bound/fork tool can override the roster) and pinned,
+    // so the child, setup, trust, the start's check-in and every probe of
+    // the store name the same one. Pinning reads only, so a preview shows
+    // the environment the start hands its child.
+    let store = match launch_tool {
+        Tool::Claude | Tool::Codex => {
+            let launch = LaunchConfig {
+                command: Some(composed.program.clone()),
+                args: composed.args.clone(),
+                env: composed.env_overrides.clone(),
+                ..LaunchConfig::default()
+            };
+            let store = super::setup::LaunchStore::of(
+                &repo,
+                launch_tool,
+                Some(&launch),
+                &crate::agent_env::Process,
+            )?;
+            store.pin(&mut composed.env_overrides, &mut composed.env_unset);
+            Some(store)
+        }
+        _ => None,
+    };
+
     if print {
         print_composed(&composed);
         if launch_tool == Tool::OpenCode {
@@ -638,39 +676,37 @@ async fn start_with(
         super::grok_setup::launch_ready(&repo, &label, &provider).await?;
     }
 
-    // Codex shows an interactive "do you trust this directory?" prompt
-    // for any repo root not recorded in the selected profile's config.toml — and
-    // every codex launch in the codebase flows through THIS exec
-    // (every zellij pane runs `clank agent start`),
-    // so ensuring trust here ensures it everywhere
-    // (codex-trust-at-launch). Best-effort: a failure degrades to the
-    // prompt, never a failed launch. Sits AFTER the `--print` return —
-    // previews must not write.
-    if matches!(launch_tool, Tool::Claude | Tool::Codex) {
-        // The selected repo is the launch's working directory, whatever this
-        // process's is: its store is resolved there from the composed
-        // environment (the bound/fork tool can override the roster) and
-        // pinned, so the child, setup, trust and every probe of the store
-        // name the same one.
-        let launch = LaunchConfig {
-            command: Some(composed.program.clone()),
-            args: composed.args.clone(),
-            env: composed.env_overrides.clone(),
-            ..LaunchConfig::default()
-        };
-        let store = super::setup::LaunchStore::of(
-            &repo,
-            launch_tool,
-            Some(&launch),
-            &crate::agent_env::Process,
-        )?;
-        store.pin(&mut composed.env_overrides);
+    // Each tool shows an interactive "do you trust this directory?" prompt
+    // for a repo root its selected profile has no decision for, and every
+    // launch flows through THIS exec (every zellij pane runs `clank agent
+    // start`), so trust prepared here is prepared everywhere
+    // (codex-trust-at-launch). A trust that cannot be written refuses the
+    // start: the agent would come up waiting on a prompt nobody answers.
+    if let Some(store) = &store {
         if launch_tool == Tool::Claude {
             super::claude_trust::prepare(store.config_home(), &repo).await?;
         } else {
-            pre_launch_codex_trust(&repo, store.store());
+            pre_launch_codex_trust(&repo, store.store())?;
         }
     }
+
+    let attempt = match &store {
+        Some(store) if checks_in_at_start(launch_tool) && !attaches => {
+            let attempt = launched_attempt(
+                &repo,
+                launch_tool,
+                store,
+                await_check_in.clone(),
+                time::OffsetDateTime::now_utc(),
+            )?;
+            composed.env_overrides.insert(
+                crate::agent_env::ENV_CLANK_START_ATTEMPT.into(),
+                attempt.id.clone(),
+            );
+            Some(attempt)
+        }
+        _ => None,
+    };
 
     // Failed setup or trust preparation must leave the one-shot fork retryable.
     // agy's trust names the repo, so it must run there to be the workspace
@@ -688,9 +724,90 @@ async fn start_with(
         {
             eprintln!("clank: cannot record this resume as awaiting its check-in: {e:#}");
         }
-        exec(composed, workdir)
+        if let Some(attempt) = &attempt {
+            crate::agent_store::arm_start(&repo, &label, attempt).context(
+                "cannot record this start as awaiting its check-in, so nothing was launched",
+            )?;
+        }
+        exec(composed, workdir).inspect_err(|error| {
+            if let Some(attempt) = &attempt
+                && let Err(e) = crate::agent_store::fail_start(
+                    &repo,
+                    &label,
+                    &attempt.id,
+                    &format!("{error:#}"),
+                )
+            {
+                eprintln!("clank: cannot record that this start failed: {e:#}");
+            }
+        })
     })
     .map(|()| None)
+}
+
+/// Whether a start of `tool` checks in from its own launch, so silence
+/// past its window is a failure: Claude's SessionStart runs in its
+/// launch's process tree at startup and at resume. Codex's has no recorded
+/// receipt (docs/harness-support.toml), and the other tools bind before
+/// their launch or not from a SessionStart.
+pub(crate) fn checks_in_at_start(tool: Tool) -> bool {
+    tool == Tool::Claude
+}
+
+/// The start this process is about to become: `tool` in `repo`, expecting
+/// its session in `store`, resuming `resumes` if it resumes one. Exec keeps
+/// this process's pid and birth, which are then the tool's.
+fn launched_attempt(
+    repo: &Path,
+    tool: Tool,
+    store: &super::setup::LaunchStore,
+    resumes: Option<clank_core::SessionId>,
+    now: time::OffsetDateTime,
+) -> anyhow::Result<crate::agent_store::StartAttempt> {
+    let mut attempt = crate::agent_store::StartAttempt::new(tool, repo, now)?;
+    attempt.home = Some(store.home.clone());
+    attempt.store = Some(store.store().to_path_buf());
+    attempt.resumes = resumes;
+    let pid = std::process::id() as i32;
+    attempt.process = Some(crate::agent_store::StartProcess {
+        pid,
+        birth: crate::proc_identity::token_for(pid),
+    });
+    Ok(attempt)
+}
+
+/// A real start runs in a git repository: one is created where `repo`, the
+/// directory the start was asked to run in and whose roster names the
+/// agent, is in none. A repository around it, or one that cannot be told
+/// apart from none, is never covered by a new one.
+fn ensure_repository(repo: &Path) -> anyhow::Result<()> {
+    use crate::git_io::Discovery;
+    match crate::git_io::discover(repo) {
+        Discovery::WorkTree(_) => Ok(()),
+        Discovery::Absent => {
+            crate::git_plumbing::init_repo(repo).with_context(|| {
+                format!(
+                    "{} is not a git repository, and one could not be created there",
+                    repo.display()
+                )
+            })?;
+            eprintln!(
+                "clank: {} was not a git repository; created one there",
+                repo.display()
+            );
+            Ok(())
+        }
+        Discovery::Bare(dir) => anyhow::bail!(
+            "{} is inside the bare repository {}; an agent starts in a work tree",
+            repo.display(),
+            dir.display()
+        ),
+        Discovery::Failed(why) => anyhow::bail!(
+            "whether {} is in a git repository cannot be told ({why}), so none was created \
+             over it; repair it and start again",
+            repo.display()
+        ),
+    }
 }
 
 /// Whether the last resume of the bound session never checked in, so this
@@ -807,6 +924,7 @@ fn compose_attach_launch(
         program: launch_program(tool, launch),
         args: vec!["attach".into(), short_id.into()],
         env_overrides,
+        env_unset: Default::default(),
     }
 }
 
@@ -833,20 +951,24 @@ fn push_agy_trust(tool: Tool, args: &mut Vec<String>, workspace: &Path) {
 /// (codex's prompt applies trust to the repository root, so it covers
 /// every worktree under it) as trusted. Claude has its own JSON trust step;
 /// other providers do not write Codex configuration.
-fn pre_launch_codex_trust(repo: &Path, codex_root: &Path) {
-    let root = match crate::cli::fork::main_repo_root(repo) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("warning: could not resolve the main repo root for codex trust: {e}");
-            return;
-        }
-    };
-    if let Err(e) = ensure_codex_project_trust(codex_root, &root) {
+fn pre_launch_codex_trust(repo: &Path, codex_root: &Path) -> anyhow::Result<()> {
+    let root = crate::cli::fork::main_repo_root(repo)
+        .context("cannot resolve the main repo root for codex trust")?;
+    if ensure_codex_project_trust(codex_root, &root).with_context(|| {
+        format!(
+            "cannot record codex trust for {} in {}; check this profile's permissions and \
+             retry `clank agent start`",
+            root.display(),
+            codex_root.join("config.toml").display()
+        )
+    })? {
         eprintln!(
-            "warning: could not record codex trust for {}: {e}",
-            root.display()
+            "clank: trusted {} in {}",
+            root.display(),
+            codex_root.join("config.toml").display()
         );
     }
+    Ok(())
 }
 
 /// Record `root` as a trusted project in the selected Codex profile config.toml
@@ -857,7 +979,7 @@ fn pre_launch_codex_trust(repo: &Path, codex_root: &Path) {
 /// Appends at the end of the file (TOML table headers are
 /// position-independent), preserving the existing content verbatim;
 /// creates the file when absent (codex-trust-at-launch).
-fn ensure_codex_project_trust(codex_root: &Path, root: &Path) -> anyhow::Result<()> {
+fn ensure_codex_project_trust(codex_root: &Path, root: &Path) -> anyhow::Result<bool> {
     std::fs::create_dir_all(codex_root)?;
     let canonical_root = dunce::canonicalize(codex_root)?;
     let _lock = super::setup::installation_lock(&canonical_root)?;
@@ -871,7 +993,7 @@ fn ensure_codex_project_trust(codex_root: &Path, root: &Path) -> anyhow::Result<
     };
     let header = format!("[projects.\"{}\"]", root.display());
     if existing.contains(&header) {
-        return Ok(());
+        return Ok(false);
     }
     let mut out = existing;
     if !out.is_empty() && !out.ends_with('\n') {
@@ -882,7 +1004,7 @@ fn ensure_codex_project_trust(codex_root: &Path, root: &Path) -> anyhow::Result<
         std::fs::create_dir_all(parent)?;
     }
     super::setup::publish_asset(&path, out.as_bytes())?;
-    Ok(())
+    Ok(true)
 }
 
 /// Find an agent's resolved `AgentDescription` in the registered
@@ -1093,6 +1215,7 @@ fn compose_bootstrap_launch(
         program,
         args,
         env_overrides: launch_env(desc.tool, label, desc.launch.as_ref()),
+        env_unset: Default::default(),
     })
 }
 
@@ -1196,6 +1319,7 @@ fn compose_fork_launch(
         program,
         args,
         env_overrides: launch_env(spec.tool, label, desc.launch.as_ref()),
+        env_unset: Default::default(),
     }
 }
 
@@ -1210,6 +1334,7 @@ fn compose_preparation_preview(repo: &Path, label: &AgentLabel) -> ComposedLaunc
             repo.to_string_lossy().into_owned(),
         ],
         env_overrides: BTreeMap::new(),
+        env_unset: Default::default(),
     }
 }
 
@@ -1260,6 +1385,7 @@ fn compose_prepared_grok(
         program: launch_program(Tool::Grok, desc.launch.as_ref()),
         args,
         env_overrides: env,
+        env_unset: Default::default(),
     }
 }
 
@@ -1516,12 +1642,14 @@ fn tool_env_defaults(tool: Tool) -> std::collections::BTreeMap<String, String> {
 
 const DISABLE_AGENT_VIEW: &str = "CLAUDE_CODE_DISABLE_AGENT_VIEW";
 
-/// Composed launch line: executable + argv + env additions.
+/// Composed launch line: executable + argv + the variables set over the
+/// inherited environment and those removed from it, which never overlap.
 #[derive(Debug, Clone)]
 struct ComposedLaunch {
     program: String,
     args: Vec<String>,
     env_overrides: std::collections::BTreeMap<String, String>,
+    env_unset: std::collections::BTreeSet<String>,
 }
 
 /// Default `initial_prompt` for CLAUDE/CODEX/OPENCODE when
@@ -1645,6 +1773,7 @@ fn compose_launch(
         program,
         args,
         env_overrides,
+        env_unset: Default::default(),
     }
 }
 
@@ -1685,10 +1814,11 @@ fn session_restore_args(tool: Tool, session_id: &str, repo: &Path) -> Vec<String
 /// introspection.
 fn print_composed(c: &ComposedLaunch) {
     println!("{}", composed_line(c));
-    if !c.env_overrides.is_empty() {
-        for (k, v) in &c.env_overrides {
-            eprintln!("env: {k}={v}");
-        }
+    for (k, v) in &c.env_overrides {
+        eprintln!("env: {k}={v}");
+    }
+    for k in &c.env_unset {
+        eprintln!("env: unset {k}");
     }
 }
 
@@ -1720,7 +1850,10 @@ fn composed_line(c: &ComposedLaunch) -> String {
 /// child's own ID.
 fn launch_spec(c: &ComposedLaunch, repo: Option<&Path>) -> crate::proc_run::Spec {
     use crate::proc_run::{Identity, Out, Spec, Stdin};
-    let spec = Spec::new(&c.program)
+    let spec = c
+        .env_unset
+        .iter()
+        .fold(Spec::new(&c.program), |spec, var| spec.env_remove(var))
         .args(&c.args)
         .identity(Identity::ScrubInherited)
         .envs(&c.env_overrides)
@@ -5182,6 +5315,7 @@ mod tests {
             program: "codex".into(),
             args: launch.args.clone(),
             env_overrides: Default::default(),
+            env_unset: Default::default(),
         };
         assert_eq!(
             shell_words::split(&composed_line(&composed)).unwrap()[1..],
@@ -6448,6 +6582,7 @@ mod tests {
                     env_overrides: [("CLANK_AGENT".to_string(), "intended".to_string())]
                         .into_iter()
                         .collect(),
+                    env_unset: Default::default(),
                 };
                 let out = crate::proc_run::run_blocking(
                     launch_spec(&c, None).stdout(crate::proc_run::Out::Capture { cap: 1 << 20 }),
@@ -6476,6 +6611,7 @@ mod tests {
                             program: "/nonexistent/clank-launch-fixture".into(),
                             args: Vec::new(),
                             env_overrides: Default::default(),
+                            env_unset: Default::default(),
                         },
                         None,
                     )
@@ -8045,6 +8181,250 @@ mod tests {
             .unwrap()
     }
 
+    /// `browser2`'s start that stands, if one does.
+    fn standing_start(repo: &Path) -> Option<crate::agent_store::StartAttempt> {
+        crate::agent_store::start_attempt(repo, &browser2()).unwrap()
+    }
+
+    /// The command a Claude start execs, on the default store its profile
+    /// selects by emptying CLAUDE_CONFIG_DIR, hands its child an
+    /// environment WITHOUT the variable, whatever the parent's held: the
+    /// child cannot read an empty one as its working directory. A custom
+    /// store is handed absolute.
+    #[tokio::test]
+    async fn a_claude_start_hands_its_child_the_store_it_resolved_and_never_an_empty_one() {
+        let parent = [
+            ("CLAUDE_CONFIG_DIR", "/caller/cfg"),
+            ("HOME", "/caller/home"),
+        ];
+        for (config, expected) in [("", None), ("profile", Some("profile"))] {
+            let repo = claude_agent_with(
+                |_| serde_json::json!({ "HOME": "home", "CLAUDE_CONFIG_DIR": config }),
+            );
+            let root = dunce::canonicalize(repo.path()).unwrap();
+            start_browser2(repo.path(), false).await;
+            let [launch] = &launched()[..] else {
+                panic!("one launch")
+            };
+            let child = launch_spec(launch, Some(&root)).get_environment_over(parent);
+            let var = |key: &str| child.get(std::ffi::OsStr::new(key)).cloned();
+            assert_eq!(
+                var("CLAUDE_CONFIG_DIR"),
+                expected.map(|dir| root.join(dir).into_os_string()),
+                "{config:?}"
+            );
+            assert_eq!(var("HOME"), Some(root.join("home").into_os_string()));
+            let store = expected.map_or_else(|| root.join("home/.claude"), |dir| root.join(dir));
+            let settings = std::fs::read_to_string(store.join("settings.json")).unwrap();
+            assert!(
+                !crate::cli::setup::clank_hook_entries(
+                    &serde_json::from_str(&settings).unwrap(),
+                    "SessionStart"
+                )
+                .is_empty(),
+                "the store the child uses has clank's hooks: {config:?}"
+            );
+            assert_eq!(standing_start(repo.path()).unwrap().store, Some(store));
+        }
+    }
+
+    /// Every real start of a Claude agent awaits its check-in, a fresh one
+    /// included: it records which start it is, the process it becomes and
+    /// the store it expects, and hands that start's id to its session's
+    /// hooks. A start repeated replaces it with its own.
+    #[tokio::test]
+    async fn a_fresh_start_awaits_its_check_in_and_a_repeated_start_replaces_it() {
+        let repo = claude_agent();
+        let root = dunce::canonicalize(repo.path()).unwrap();
+        start_browser2(repo.path(), false).await;
+        let [first] = &launched()[..] else {
+            panic!("one launch")
+        };
+        let armed = standing_start(repo.path()).expect("a fresh start is armed");
+        assert_eq!(
+            first
+                .env_overrides
+                .get(crate::agent_env::ENV_CLANK_START_ATTEMPT),
+            Some(&armed.id)
+        );
+        assert_eq!(armed.resumes, None);
+        assert_eq!(armed.cwd, root);
+        assert_eq!(armed.store, Some(repo.path().join("profile")));
+        assert_eq!(
+            armed.process.as_ref().map(|p| p.pid),
+            Some(std::process::id() as i32),
+            "exec keeps this process's pid"
+        );
+
+        start_browser2(repo.path(), false).await;
+        let [second] = &launched()[..] else {
+            panic!("one launch")
+        };
+        let replaced = standing_start(repo.path()).unwrap();
+        assert_ne!(replaced.id, armed.id);
+        assert_eq!(
+            second
+                .env_overrides
+                .get(crate::agent_env::ENV_CLANK_START_ATTEMPT),
+            Some(&replaced.id)
+        );
+    }
+
+    /// A preview writes nothing: no start is armed, and no repository is
+    /// made where there is none. It shows the environment the start would
+    /// hand its child, the store variable removed.
+    #[tokio::test]
+    async fn a_preview_arms_nothing_and_creates_no_repository() {
+        let repo =
+            claude_agent_with(|_| serde_json::json!({ "HOME": "home", "CLAUDE_CONFIG_DIR": "" }));
+        std::fs::remove_dir_all(repo.path().join(".git")).unwrap();
+        let preview = start_browser2(repo.path(), true).await.unwrap();
+        assert!(
+            preview.env_unset.contains("CLAUDE_CONFIG_DIR"),
+            "{preview:?}"
+        );
+        assert!(standing_start(repo.path()).is_none());
+        assert!(!repo.path().join(".git").exists());
+        assert!(launched().is_empty());
+    }
+
+    /// A spawn asks for the master's start, the pane's launch replaces it
+    /// with its own, and its exec fails, in the pane, where the spawner is
+    /// not. The failure is recorded on that start with the error exec
+    /// returned, so the parent's next look at the child, which the record's
+    /// write itself sets off, is told the concrete cause at once, long
+    /// before the start's window, let alone the attendance's `--expect`.
+    #[tokio::test]
+    async fn a_failed_exec_after_a_spawn_request_reaches_the_parent_at_once() {
+        let repo = claude_agent();
+        let root = dunce::canonicalize(repo.path()).unwrap();
+        let asked = crate::agent_store::request_start(
+            &root,
+            &browser2(),
+            Tool::Claude,
+            time::OffsetDateTime::now_utc(),
+        )
+        .unwrap();
+        let failed = start_with(
+            AgentStartArgs {
+                name: "browser2".into(),
+                repo: Some(root.clone()),
+                print: false,
+            },
+            Purpose::Start,
+            nobody_runs_it,
+            &NoApiCalls,
+            &NoApiCalls,
+            failed_exec,
+        )
+        .await;
+        assert!(failed.is_err());
+        let standing = standing_start(&root).unwrap();
+        assert_ne!(standing.id, asked.id, "the launch's own start");
+        assert_eq!(
+            standing.failed.as_deref(),
+            Some("No such file or directory")
+        );
+        let observed = crate::cli::attend_child::observe(
+            &clank_core::turn_policy::ChildTarget {
+                repo: root.display().to_string(),
+                until: clank_core::turn_policy::Until::Reply,
+                mark: Default::default(),
+            },
+            None,
+        );
+        let told: Vec<&str> = observed.stalls.iter().map(|s| s.line.as_str()).collect();
+        assert_eq!(
+            told,
+            ["`browser2` did not start: its launch failed: No such file or directory"]
+        );
+        assert_eq!(observed.next_due, None, "nothing left to wait for");
+        assert!(
+            time::OffsetDateTime::now_utc() < standing.window().unwrap().1,
+            "told inside the window"
+        );
+    }
+
+    /// The start's directory, holding the agent's roster but no repository
+    /// at all, gets one, said in one line; a repository around it, or one
+    /// that cannot be told apart from none, is never covered by a new one.
+    #[tokio::test]
+    async fn a_start_makes_only_a_genuinely_absent_repository() {
+        let repo = claude_agent();
+        std::fs::remove_dir_all(repo.path().join(".git")).unwrap();
+        start_browser2(repo.path(), false).await;
+        assert_eq!(launched().len(), 1);
+        assert!(matches!(
+            crate::git_io::discover(repo.path()),
+            crate::git_io::Discovery::WorkTree(root)
+                if dunce::canonicalize(&root).unwrap() == dunce::canonicalize(repo.path()).unwrap()
+        ));
+
+        let outer = claude_agent();
+        let inner = outer.path().join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        std::fs::rename(outer.path().join(".clank"), inner.join(".clank")).unwrap();
+        start_browser2(&inner, false).await;
+        assert_eq!(launched().len(), 1);
+        assert!(
+            !inner.join(".git").exists(),
+            "no repository nested in another"
+        );
+
+        let broken = claude_agent();
+        std::fs::remove_dir_all(broken.path().join(".git")).unwrap();
+        std::fs::write(broken.path().join(".git"), "gitdir: /nowhere/at/all\n").unwrap();
+        let refused = start_with(
+            AgentStartArgs {
+                name: "browser2".into(),
+                repo: Some(broken.path().to_path_buf()),
+                print: false,
+            },
+            Purpose::Start,
+            nobody_runs_it,
+            &NoApiCalls,
+            &NoApiCalls,
+            record_launch,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("cannot be told"),
+            "{refused:#}"
+        );
+        assert!(launched().is_empty());
+        assert!(standing_start(broken.path()).is_none());
+        assert!(broken.path().join(".git").is_file(), "left as it was");
+    }
+
+    /// Codex trust that cannot be written refuses the start, naming the
+    /// profile's config; trust already decided is left as it is.
+    #[test]
+    fn codex_trust_that_cannot_be_written_refuses_and_a_decision_stands() {
+        let repo = tempfile::tempdir().unwrap();
+        crate::git_plumbing::init_repo(repo.path()).unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        std::fs::create_dir(profile.path().join("config.toml")).unwrap();
+        let refused = pre_launch_codex_trust(repo.path(), profile.path()).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("config.toml"),
+            "{refused:#}"
+        );
+
+        let decided = tempfile::tempdir().unwrap();
+        let root = crate::cli::fork::main_repo_root(repo.path()).unwrap();
+        let config = format!(
+            "[projects.\"{}\"]\ntrust_level = \"untrusted\"\n",
+            root.display()
+        );
+        std::fs::write(decided.path().join("config.toml"), &config).unwrap();
+        pre_launch_codex_trust(repo.path(), decided.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(decided.path().join("config.toml")).unwrap(),
+            config
+        );
+    }
+
     /// A real start pins Claude's store absolute in the launch's
     /// environment, and a background-session query for the same agent asks
     /// that very store: a relative HOME under the repo, a relative profile
@@ -8068,6 +8448,11 @@ mod tests {
             let query = ClaudeQuery::for_launch(&root, profile.as_ref());
             for key in ["HOME", "CLAUDE_CONFIG_DIR"] {
                 assert_eq!(query.var(key), pinned(key).as_deref(), "{key} {config:?}");
+                assert_eq!(
+                    query.removes(key),
+                    launch.env_unset.contains(key),
+                    "{key} {config:?}"
+                );
             }
         }
     }

@@ -19,9 +19,11 @@ use tokio_tungstenite::tungstenite::{Message, WebSocket, client};
 type Socket = WebSocket<UnixStream>;
 
 fn control_socket() -> Option<PathBuf> {
-    let home = std::env::var_os("CODEX_HOME")
+    use crate::cli::setup::named;
+    let var = |name| named(clank_core::Tool::Codex, name, std::env::var_os(name));
+    let home = var("CODEX_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))?;
+        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".codex")))?;
     Some(home.join("app-server-control/app-server-control.sock"))
 }
 

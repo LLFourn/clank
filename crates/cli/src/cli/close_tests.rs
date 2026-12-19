@@ -726,7 +726,8 @@ mod background {
             bound(&[("boss", BOSS, Tool::Claude)]),
             roster(emptied, None),
             |query| match query.var("HOME") == Some("/home/me")
-                && query.var("CLAUDE_CONFIG_DIR") == Some("")
+                && query.var("CLAUDE_CONFIG_DIR").is_none()
+                && query.removes("CLAUDE_CONFIG_DIR")
             {
                 true => Ok(vec![background_of(BOSS)]),
                 false => Ok(Vec::new()),

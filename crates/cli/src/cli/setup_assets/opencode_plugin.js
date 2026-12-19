@@ -137,6 +137,8 @@ const FOREIGN_IDENTITY_VARS = [
   // The bootstrap ownership token (set only on clank's resumed
   // launches): a fresh/forked child must not inherit its parent's.
   "CLANK_BOOTSTRAP_SESSION_ID",
+  // The start a launch is: a shell must not check in as its parent's.
+  "CLANK_START_ATTEMPT",
 ]
 
 const SHELL_BLANKS = Object.fromEntries(

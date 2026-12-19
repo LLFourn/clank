@@ -13,14 +13,14 @@ use clank_core::vocab::Tool;
 
 /// The HOME whose session stores a pane launched under `launch` in `repo`
 /// reads: the profile's `HOME` (a relative one is the pane's, under
-/// `repo`), else `caller`'s. A session is looked for where the launch that
+/// `repo`; an empty one names none), else `caller`'s. A session is looked for where the launch that
 /// resumes or forks it will look.
 pub(crate) fn store_home(
     launch: Option<&LaunchConfig>,
     repo: &Path,
     caller: Option<&Path>,
 ) -> Option<PathBuf> {
-    match launch.and_then(|l| l.env.get("HOME")) {
+    match crate::cli::setup::profile_home(launch) {
         Some(home) => Some(repo.join(home)),
         None => caller.map(Path::to_path_buf),
     }

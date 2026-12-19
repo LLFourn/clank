@@ -805,6 +805,11 @@ pub(super) fn scrollable_header(
                             }
                         }
                     }
+                } else if let Some(start) = a.start.as_ref().filter(|_| !working) {
+                    spans.push(match start.failed {
+                        true => colored("31", "  ✗ did not start".to_string()),
+                        false => dim("  starting".to_string()),
+                    });
                 } else if !working {
                     use crate::cli::agent_state::{UNBOUND, UNKNOWN};
                     let none = if a.unbound() { UNBOUND } else { UNKNOWN };
@@ -3437,6 +3442,25 @@ pub(super) fn render_agent_detail(
             cols.saturating_sub(3).max(1),
         ) {
             content.push(emit(&[dim(format!("   {line}"))], "", cols));
+        }
+    }
+    if let Some(start) = &agent.start {
+        let start_label = format!("{LEAD}start     ");
+        let indent = display_width(&start_label);
+        let text = super::wait_detail::safe_text(&start.line);
+        for (n, line) in wrap(&text, cols.saturating_sub(indent).max(1))
+            .into_iter()
+            .enumerate()
+        {
+            let lead = match n {
+                0 => start_label.clone(),
+                _ => " ".repeat(indent),
+            };
+            let line = match start.failed {
+                true => colored("31", line),
+                false => plain(line),
+            };
+            content.push(emit(&[dim(lead), line], "", cols));
         }
     }
     let attending_label = format!("{LEAD}attending ");

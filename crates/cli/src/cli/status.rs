@@ -225,6 +225,9 @@ pub(crate) struct AgentAutoRow {
     /// auto mode, binding and sources are then unknown, not off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) unreadable: Option<String>,
+    /// Its start awaiting a check-in, or why that start failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) start: Option<crate::cli::start_check::Shown>,
 }
 
 impl AgentAutoRow {
@@ -375,6 +378,14 @@ fn roster_auto_rows(
         let asking = current.and_then(|s| s.asking.clone());
         let repeated = current.and_then(|s| s.repeated);
         let attending = current.map(|s| s.attending.clone()).unwrap_or_default();
+        let start = crate::agent_store::start_attempt(repo, label)
+            .unwrap_or_else(|e| {
+                config_failed(config_errors, e);
+                None
+            })
+            .and_then(|attempt| {
+                crate::cli::start_check::shown(&attempt, time::OffsetDateTime::now_utc())
+            });
         rows.push(AgentAutoRow {
             label: label.as_str().to_string(),
             role,
@@ -398,6 +409,7 @@ fn roster_auto_rows(
             asking,
             repeated,
             unreadable,
+            start,
         });
     }
     rows
@@ -1016,6 +1028,13 @@ impl StatusSnapshot {
                 use crate::cli::agent_state::{UNBOUND, UNKNOWN};
                 let none = if row.unbound() { UNBOUND } else { UNKNOWN };
                 let _ = writeln!(out, "state: {} → {none}", row.label);
+            }
+            if let Some(start) = &row.start {
+                let line = match start.failed && paint {
+                    true => format!("\x1b[31m{}\x1b[0m", start.line),
+                    false => start.line.clone(),
+                };
+                let _ = writeln!(out, "start: {} → {line}", row.label);
             }
             // A current state already says why it waits for a person.
             if let Some(why) = &row.waiting_for_you
@@ -4773,6 +4792,7 @@ pub(crate) mod dirty_and_wake_tests {
             repeated: None,
             attending: attending.into_iter().collect(),
             unreadable: None,
+            start: None,
         }
     }
 
@@ -5879,5 +5899,69 @@ pub(crate) mod dirty_and_wake_tests {
                 "duration_secs": 0,
             })
         );
+    }
+
+    /// Status names why the master did not start, not merely that it is
+    /// unbound: past its window, its session landed in the repo itself;
+    /// inside the window it is starting. Its check-in clears both.
+    #[test]
+    fn status_names_why_a_start_failed_and_its_check_in_clears_it() {
+        let repo = crate::cli::attend_child::tests::clank_repo();
+        let label = clank_core::ids::AgentLabel::parse("claude").unwrap();
+        let set = crate::cli::teams_config::RegisteredSet {
+            master: label.clone(),
+            master_desc: crate::cli::teams_config::AgentDescription {
+                tool: clank_core::Tool::Claude,
+                launch: None,
+                initial_prompt: None,
+            },
+            members: Vec::new(),
+        };
+        let row =
+            |errors: &mut Vec<String>| roster_auto_rows(repo.path(), None, &set, errors).remove(0);
+        crate::cli::start_check::tests::landed_in_the_repo(
+            repo.path(),
+            &label,
+            time::Duration::seconds(30),
+        );
+        let start = row(&mut Vec::new()).start.unwrap();
+        assert!(
+            !start.failed && start.line.starts_with("starting"),
+            "{start:?}"
+        );
+
+        let (attempt, transcript) = crate::cli::start_check::tests::landed_in_the_repo(
+            repo.path(),
+            &label,
+            time::Duration::seconds(-1),
+        );
+        let mut errors = Vec::new();
+        let mut snap = minimal_snapshot();
+        snap.agents = vec![row(&mut errors)];
+        assert_eq!(errors, Vec::<String>::new());
+        let said = snap.human(false);
+        assert!(said.contains("state: claude → unbound\n"), "{said}");
+        let start = said
+            .lines()
+            .find(|l| l.starts_with("start: claude → did not start: "))
+            .unwrap_or_else(|| panic!("no failed start in {said}"));
+        assert!(start.contains(&transcript.display().to_string()), "{start}");
+        assert_eq!(
+            serde_json::to_value(&snap).unwrap()["agents"][0]["start"]["failed"],
+            true
+        );
+
+        let sid = clank_core::SessionId::parse("5b0f3d55-4a3e-4c55-9d1e-2f2f0f2d8a11").unwrap();
+        crate::agent_store::bind_session_to_agent(
+            repo.path(),
+            &label,
+            clank_core::Tool::Claude,
+            &sid,
+        )
+        .unwrap();
+        assert!(
+            crate::agent_store::start_checked_in(repo.path(), &label, &attempt.id, &sid).unwrap()
+        );
+        assert_eq!(row(&mut Vec::new()).start, None);
     }
 }

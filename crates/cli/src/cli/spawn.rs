@@ -478,6 +478,7 @@ async fn steps<F: std::future::Future<Output = anyhow::Result<()>>>(
     }
 
     if super::fork::should_open(in_zellij, spawn.no_open) {
+        request_start(spawn)?;
         open(super::OpenArgs {
             repo: Some(dest.clone()),
             fork: None,
@@ -494,6 +495,26 @@ async fn steps<F: std::future::Future<Output = anyhow::Result<()>>>(
         );
     }
     Ok(())
+}
+
+/// Record that the master's first start is asked for, before the team is
+/// opened to run it: a pane that never runs `clank agent start` then fails
+/// that start, as one that launches replaces it with its own. A master
+/// already bound was started before, and the opening may run nothing new.
+fn request_start(spawn: &Spawn) -> anyhow::Result<()> {
+    if !super::agent::checks_in_at_start(spawn.desc.tool)
+        || crate::agent_store::binding(&spawn.dest, &spawn.master)?.is_some()
+    {
+        return Ok(());
+    }
+    crate::agent_store::request_start(
+        &spawn.dest,
+        &spawn.master,
+        spawn.desc.tool,
+        time::OffsetDateTime::now_utc(),
+    )
+    .map(drop)
+    .context("recording the master's start as asked for")
 }
 
 /// Take `spawn`'s destination: its lock, held until the returned file is

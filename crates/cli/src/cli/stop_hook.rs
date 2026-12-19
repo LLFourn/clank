@@ -559,11 +559,15 @@ async fn subagent(
 /// only when this hook runs in its session's own launch: on `startup` the
 /// first bind, on `clear` the rebind that keeps a session tracked across a
 /// new id. Any other unbound session waits for `clank as`.
+///
+/// `attempt` is the start that launch is, passed under the same condition:
+/// a session that holds the label checks in as that start.
 fn session_started(
     repo: &Path,
     tool: Tool,
     input: &harness::SessionStart,
     launched_as: Option<&AgentLabel>,
+    attempt: Option<&str>,
 ) -> Option<(AgentLabel, Tool)> {
     use crate::agent_env::Start;
     let sid = clank_core::ids::SessionId::parse(&input.session_id).ok()?;
@@ -575,6 +579,7 @@ fn session_started(
             {
                 eprintln!("clank: cannot record that this resume checked in: {e:#}");
             }
+            start_checked_in(repo, &label, attempt, &sid);
             return Some((label, tool));
         }
         Ok(Start::Unbound | Start::HeldElsewhere) => return None,
@@ -601,7 +606,31 @@ fn session_started(
     if let Some(path) = input.transcript_path.as_deref() {
         let _ = crate::agent_store::record_transcript(repo, &label, &sid, path);
     }
+    start_checked_in(repo, &label, attempt, &sid);
     Some((label, binding_tool))
+}
+
+fn start_checked_in(
+    repo: &Path,
+    label: &AgentLabel,
+    attempt: Option<&str>,
+    sid: &clank_core::SessionId,
+) {
+    if let Some(attempt) = attempt
+        && let Err(e) = crate::agent_store::start_checked_in(repo, label, attempt, sid)
+    {
+        eprintln!("clank: cannot record that this start checked in: {e:#}");
+    }
+}
+
+/// The start this hook's launch is, when the hook runs in that launch.
+fn launch_attempt(
+    tool: Tool,
+    env: &dyn Ambient,
+    parent: &impl super::hook_owner::Parentage,
+) -> Option<String> {
+    let attempt = crate::agent_env::start_attempt_in(env)?;
+    super::hook_owner::runs_in_its_launch(tool, parent).then_some(attempt)
 }
 
 /// The `CLANK_AGENT` this hook inherited, when its environment is its
@@ -640,8 +669,14 @@ pub(super) async fn session_start(args: &StopHookArgs, raw: &str) {
         return;
     };
     let launched_as = launch_label(tool, &Process, &super::hook_owner::Native);
-    let Some((label, binding_tool)) = session_started(&repo, tool, &input, launched_as.as_ref())
-    else {
+    let attempt = launch_attempt(tool, &Process, &super::hook_owner::Native);
+    let Some((label, binding_tool)) = session_started(
+        &repo,
+        tool,
+        &input,
+        launched_as.as_ref(),
+        attempt.as_deref(),
+    ) else {
         return;
     };
     let Ok(session) = clank_core::SessionId::parse(&input.session_id) else {

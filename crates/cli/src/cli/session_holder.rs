@@ -105,12 +105,14 @@ pub(crate) fn find(
 }
 
 /// How `claude agents --json` is asked: the program, the variables set over
-/// the inherited environment, and the directory it runs in. Equal queries
-/// read the same store, so they may share one listing.
+/// the inherited environment and those removed from it, and the directory
+/// it runs in. Equal queries read the same store, so they may share one
+/// listing.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ClaudeQuery {
     program: String,
     env: std::collections::BTreeMap<String, String>,
+    unset: std::collections::BTreeSet<String>,
     cwd: Option<std::path::PathBuf>,
     /// Scrub the caller's session identity first, as a launch does.
     scrubbed: bool,
@@ -123,6 +125,7 @@ impl ClaudeQuery {
         Self {
             program,
             env: Default::default(),
+            unset: Default::default(),
             cwd: None,
             scrubbed: false,
         }
@@ -140,16 +143,18 @@ impl ClaudeQuery {
         caller: &dyn crate::agent_env::Ambient,
     ) -> Result<Self, String> {
         let mut env = crate::cli::agent::tool_env(Tool::Claude, launch);
+        let mut unset = std::collections::BTreeSet::new();
         let composed = clank_core::agent_config::LaunchConfig {
             env: env.clone(),
             ..launch.cloned().unwrap_or_default()
         };
         crate::cli::setup::LaunchStore::of(repo, Tool::Claude, Some(&composed), caller)
             .map_err(|e| format!("which Claude store it reads is unknown: {e:#}"))?
-            .pin(&mut env);
+            .pin(&mut env, &mut unset);
         Ok(Self {
             program: crate::cli::agent::launch_program(Tool::Claude, launch),
             env,
+            unset,
             cwd: Some(repo.to_path_buf()),
             scrubbed: true,
         })
@@ -160,6 +165,10 @@ impl ClaudeQuery {
 impl ClaudeQuery {
     pub(crate) fn var(&self, key: &str) -> Option<&str> {
         self.env.get(key).map(String::as_str)
+    }
+
+    pub(crate) fn removes(&self, key: &str) -> bool {
+        self.unset.contains(key)
     }
 }
 
@@ -173,6 +182,7 @@ impl ClaudeQuery {
         Self::of_agent(repo, launch, &crate::agent_env::Process).unwrap_or_else(|_| Self {
             program: crate::cli::agent::launch_program(Tool::Claude, launch),
             env: Default::default(),
+            unset: Default::default(),
             cwd: None,
             scrubbed: false,
         })
@@ -186,7 +196,10 @@ pub(crate) fn claude_agents_probe(query: &ClaudeQuery) -> Result<Vec<ClaudeSessi
     const CLAUDE_AGENTS_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
     use crate::proc_run::{Group, Identity, Out, Spec};
     let program = &query.program;
-    let mut spec = Spec::new(program)
+    let mut spec = query
+        .unset
+        .iter()
+        .fold(Spec::new(program), |spec, var| spec.env_remove(var))
         .args(["agents", "--json"])
         .envs(&query.env)
         .stdout(Out::Capture { cap: 16 << 20 })
@@ -582,8 +595,10 @@ mod tests {
     /// The store a background query asks is the one the start of the same
     /// agent resolves: what `provider_launch_paths`, which startup and
     /// setup select by, names, for an explicit empty CLAUDE_CONFIG_DIR over
-    /// an inherited one, the default profile, a relative profile, and an
-    /// inherited relative HOME and CLAUDE_CONFIG_DIR.
+    /// an inherited one, an inherited empty one, the default profile, a
+    /// relative profile, and an inherited relative HOME and
+    /// CLAUDE_CONFIG_DIR. The default store is asked with the variable
+    /// removed, never set empty.
     #[test]
     fn a_query_asks_the_store_the_launch_resolves() {
         use crate::agent_env::Stated;
@@ -602,10 +617,12 @@ mod tests {
         };
         let asked = |launch: &LaunchConfig, caller: &Stated| {
             let q = ClaudeQuery::of_agent(repo, Some(launch), caller).unwrap();
-            (
-                q.var("HOME").unwrap().to_string(),
-                q.var("CLAUDE_CONFIG_DIR").unwrap().to_string(),
-            )
+            let store = match (q.var("CLAUDE_CONFIG_DIR"), q.removes("CLAUDE_CONFIG_DIR")) {
+                (Some(dir), false) => Some(dir.to_string()),
+                (None, true) => None,
+                other => panic!("CLAUDE_CONFIG_DIR is neither set nor removed: {other:?}"),
+            };
+            (q.var("HOME").unwrap().to_string(), store)
         };
         let s = |p: &Path| p.to_string_lossy().into_owned();
 
@@ -617,19 +634,29 @@ mod tests {
         let empty = launch(&[("CLAUDE_CONFIG_DIR", "")]);
         let (home, _, roots) = startup(&empty, &inheriting);
         assert_eq!(roots, [Path::new("/caller/home/.claude")]);
-        assert_eq!(asked(&empty, &inheriting), (s(&home), String::new()));
+        assert_eq!(asked(&empty, &inheriting), (s(&home), None));
+
+        let inherited_empty =
+            Stated::saying(&[("HOME", "/caller/home"), ("CLAUDE_CONFIG_DIR", "")])
+                .at(Path::new("/caller/home"), Path::new("/caller/cwd"));
+        let (_, _, roots) = startup(&launch(&[]), &inherited_empty);
+        assert_eq!(roots, [Path::new("/caller/home/.claude")]);
+        assert_eq!(
+            asked(&launch(&[]), &inherited_empty),
+            ("/caller/home".to_string(), None)
+        );
 
         let bare = Stated::saying(&[("HOME", "/caller/home")])
             .at(Path::new("/caller/home"), Path::new("/caller/cwd"));
         assert_eq!(
             asked(&launch(&[]), &bare),
-            ("/caller/home".to_string(), String::new())
+            ("/caller/home".to_string(), None)
         );
 
         let relative = launch(&[("HOME", ".h"), ("CLAUDE_CONFIG_DIR", "cfg")]);
         let (home, _, roots) = startup(&relative, &bare);
         assert_eq!((&home, &roots[0]), (&repo.join(".h"), &repo.join("cfg")));
-        assert_eq!(asked(&relative, &bare), (s(&home), s(&roots[0])));
+        assert_eq!(asked(&relative, &bare), (s(&home), Some(s(&roots[0]))));
 
         let inherited_relative =
             Stated::saying(&[("HOME", "rel-home"), ("CLAUDE_CONFIG_DIR", "rel-cfg")])
@@ -641,7 +668,7 @@ mod tests {
         );
         assert_eq!(
             asked(&launch(&[]), &inherited_relative),
-            (s(&home), s(&roots[0]))
+            (s(&home), Some(s(&roots[0])))
         );
     }
 }

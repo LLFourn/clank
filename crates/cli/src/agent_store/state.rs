@@ -105,6 +105,11 @@ impl State {
         parse(&self.doc, "binding")
     }
 
+    /// The agent's start that has yet to check in.
+    pub(crate) fn starting(&self) -> anyhow::Result<Option<super::StartAttempt>> {
+        parse(&self.doc, "starting")
+    }
+
     /// The bound session's resume that has yet to check in.
     pub(crate) fn resume_pending(
         &self,

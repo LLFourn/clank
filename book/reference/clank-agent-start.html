@@ -20,6 +20,8 @@
 <h1>clank agent start</h1>
 <p class="lede">Start an agent&#39;s tool, resuming its session when it has one</p>
 <p>The tool runs with the agent&#39;s launch profile. A session bound with the same tool is resumed. Without one, or when the roster now names a different tool, the tool starts fresh and binds as it starts; the old binding stays until the new session reports in. An OpenCode session is created through OpenCode and bound by clank before launch instead, replacing the old binding then, as is a bound one OpenCode&#39;s store no longer has.</p>
+<p>Before launching, the start repairs what it can, saying each repair in one line: a directory that is in no git repository gets one, clank&#39;s hooks are installed in the store the tool will use, and the tool&#39;s trust is recorded for the repo. What it cannot repair refuses the start. The tool gets HOME and its store absolute; a default store is the store variable removed, never set empty.</p>
+<p>A Claude start then awaits its session&#39;s check-in for 60 seconds. An exec that fails is recorded with its error at once; past the window, <code>clank status</code> says why it did not start, from what it left that ties to it: its session kept in another store, a session that never checked in, a process that exited, a pane that never launched it, or a cause that is unknown, naming any session that merely changed meanwhile as a candidate. An agent attending the repo is told once.</p>
 <h2 id="usage">Usage</h2>
 <p class="usage"><samp>clank agent start [OPTIONS] &lt;AGENT&gt;</samp></p>
 <h2 id="arguments">Arguments</h2>

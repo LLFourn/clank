@@ -312,6 +312,49 @@ renaming a session changes nothing clank does with it.
 if it has one, or starting a fresh one if it doesn't. `clank open` is
 what brings up the whole team.)
 
+**A start takes, or says why not.** Before launching, `clank agent
+start` (and so every pane, `clank open` and `clank spawn`) repairs what
+the agent needs and can be fixed, one line per repair, and does nothing
+when all is well: a directory in no git repository gets one (never one
+nested in another repository, nor over git metadata it cannot read),
+clank's hooks are installed in the store the tool will actually use,
+and the tool's workspace trust is recorded there, leaving a decision
+already made alone. A repair that fails refuses the start, naming what
+failed, before anything launches; a preview (`--print`) writes nothing.
+The tool is handed HOME and its store absolute, and a default store is
+the store variable removed, never set empty: Claude Code 2.1.353 read an
+empty `CLAUDE_CONFIG_DIR` as its working directory, kept its whole
+config in the repo, and never ran clank's hooks.
+
+A Claude start then awaits its own session's check-in, for 60 seconds.
+The start's id goes to the session's hooks in its environment, so only
+that session checking in ends it: not a binding that stood before, a
+transcript written earlier, or a late hook of a start it replaced.
+A launch whose exec fails records its error on that start at once; any
+other start, once past the window, has `clank status` say `did not
+start:` and why, from what that start left behind. Evidence counts as
+the start's only when something ties it to the start: the session it
+resumes, by its id, in any store, or Claude's own record of the process
+the start became (`<store>/sessions/<pid>.json`, naming its session, cwd
+and start time), trusted only when the process it records began in the
+same second as the start's own, so a later process reusing the pid is a
+candidate, never the start's. So it can name its session kept in another store
+(Claude's default under HOME, or the working directory) than the one
+clank set up, its session in the right store that never checked in (and
+whether that store has clank's hook), a process that exited leaving
+nothing, or a pane `clank spawn` opened that never launched it. A
+session of the same repo that merely changed meanwhile could be another
+Claude's, so it is named as a candidate and the cause is said to be
+unknown. An agent attending the repo (`clank attend --child`, `clank
+spawn --until reply`) is told once, when a failed launch is recorded or
+at the deadline, and its attendance stands: a failed start is not a
+reply.
+`clank doctor` and `clank setup` ask the installed `claude` where it
+keeps its config with the variable removed and with it set (`claude
+agents --json` in scratch directories: no model turn, no login), and say
+whether that is verified, a mismatch, inconclusive or could not be
+probed.
+
 **A pane is named by its agent, and that name is its identity.** Each
 agent pane is titled with its label and its repo's tab name, `codex ·
 clankstack`, so a session holding several repos still tells their agents

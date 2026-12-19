@@ -714,3 +714,62 @@ fn a_claim_waits_for_the_lock_another_holds() {
         assert_eq!(load_record(&dest).unwrap().unwrap().brief, brief);
     });
 }
+
+/// A spawn that opens its team asks for the master's first start before
+/// the opening, so a pane that never launches it fails that start, named
+/// as such, rather than leaving its attendant waiting; one left unopened
+/// asks for nothing, and a rerun once the master is bound asks again for
+/// nothing.
+#[tokio::test]
+async fn an_opened_spawn_asks_for_its_masters_start_before_opening() {
+    let world = World::new();
+    let seed = world.input("PROMPT.md", "the question\n");
+    let brief = world.input("brief.md", "Work it out.\n");
+    let dest = world.dest();
+    let argv = [
+        dest.to_str().unwrap(),
+        "--tool",
+        "claude",
+        "--seed",
+        seed.to_str().unwrap(),
+        "--brief",
+        brief.to_str().unwrap(),
+    ];
+    let spawn = prepare(&args(&argv), &world.boss(), |_| Ok(ident())).unwrap();
+    carried(&spawn, false, false).await.0.unwrap();
+    let master = label_of("claude");
+    assert!(
+        crate::agent_store::start_attempt(&dest, &master)
+            .unwrap()
+            .is_none()
+    );
+
+    carried(&spawn, true, false).await.0.unwrap();
+    let asked = crate::agent_store::start_attempt(&dest, &master)
+        .unwrap()
+        .expect("asked for before the opening");
+    assert_eq!(asked.process, None);
+    let late = asked.window().unwrap().1;
+    let Some(crate::cli::start_check::Outcome::Failed(d)) =
+        crate::cli::start_check::judge(&asked, late)
+    else {
+        panic!("a start never launched fails at its deadline")
+    };
+    assert_eq!(d.cause, crate::cli::start_check::Cause::NeverLaunched);
+
+    crate::agent_store::bind_session_to_agent(
+        &dest,
+        &master,
+        clank_core::Tool::Claude,
+        &clank_core::SessionId::parse("742f6a04-f174-409a-ab01-419a16c5f372").unwrap(),
+    )
+    .unwrap();
+    carried(&spawn, true, false).await.0.unwrap();
+    assert_eq!(
+        crate::agent_store::start_attempt(&dest, &master)
+            .unwrap()
+            .map(|a| a.id),
+        Some(asked.id),
+        "not asked for again"
+    );
+}

@@ -38,6 +38,10 @@ pub(crate) const ENV_CLANK_AGENT: &str = "CLANK_AGENT";
 /// opencode mints it. An ownership token, so it rides the same
 /// hygiene as the other identity vars: a child must never inherit it.
 pub(crate) const ENV_CLANK_BOOTSTRAP_SESSION: &str = "CLANK_BOOTSTRAP_SESSION_ID";
+/// The start a launch is ([`crate::agent_store::StartAttempt`]), which its
+/// session's SessionStart checks in as. An ownership token like the
+/// bootstrap one: a child must never inherit another start's.
+pub(crate) const ENV_CLANK_START_ATTEMPT: &str = "CLANK_START_ATTEMPT";
 
 /// Every env var that carries an agent IDENTITY (session ids,
 /// markers, the explicit label override, the bootstrap ownership
@@ -53,6 +57,7 @@ pub const SESSION_IDENTITY_VARS: &[&str] = &[
     ENV_AGY_SESSION,
     ENV_CLANK_AGENT,
     ENV_CLANK_BOOTSTRAP_SESSION,
+    ENV_CLANK_START_ATTEMPT,
 ];
 
 /// Everything identity comes from OUTSIDE the program: the identity
@@ -310,6 +315,12 @@ pub(crate) fn explicit_label_in(env: &dyn Ambient) -> Result<Option<AgentLabel>,
             value: raw,
             reason: e.to_string(),
         })
+}
+
+/// The start this process's launch is, when its environment names one.
+pub(crate) fn start_attempt_in(env: &dyn Ambient) -> Option<String> {
+    env.var(ENV_CLANK_START_ATTEMPT)
+        .filter(|raw| !raw.is_empty())
 }
 
 fn parse_session_id(raw: &str, tool: Tool) -> Result<SessionId, EnvError> {

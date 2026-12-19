@@ -179,6 +179,7 @@ fn ended() -> Observed {
         }),
         stalls: Vec::new(),
         gone: None,
+        next_due: None,
     }
 }
 
@@ -780,6 +781,7 @@ async fn a_look_during_a_write_waits_and_tells_nothing_twice() {
             line: "block `q` waits".into(),
         }],
         gone: None,
+        next_due: None,
     };
     for _ in 0..2 {
         act(
@@ -802,4 +804,167 @@ async fn a_look_during_a_write_waits_and_tells_nothing_twice() {
     );
     assert_eq!(told(repo.path(), &author).len(), 1);
     assert_eq!(custody.turns.children()[0].told, ["block/q".to_string()]);
+}
+
+/// A child whose Claude master `claude` is on its roster.
+fn child_with_a_claude_master() -> (tempfile::TempDir, AgentLabel) {
+    let child = clank_repo();
+    let master = AgentLabel::parse("claude").unwrap();
+    crate::cli::agent::add_repo_roster_agent(
+        child.path(),
+        &master,
+        AgentDescription {
+            tool: Tool::Claude,
+            launch: None,
+            initial_prompt: None,
+        },
+        RosterRole::Master,
+    )
+    .unwrap();
+    (child, master)
+}
+
+/// The spawner's `--until reply` attendance is told, at its deadline and
+/// once, that the child's master did not start and why: its session
+/// landed in the repo itself, not the store clank set up. Nothing in the
+/// child changes at the deadline, so only the watch's own wake there can
+/// tell it; and no reply is invented, so the attendance stands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_childs_failed_start_is_told_at_its_deadline_and_the_attendance_stands() {
+    let (repo, author, session) = parent();
+    let (child, master) = child_with_a_claude_master();
+    let mut custody = custody_of(repo.path());
+    let (child_repo, _) = attend(
+        &mut custody,
+        repo.path(),
+        &author,
+        &session,
+        child.path(),
+        Until::Reply,
+        None,
+    );
+    let (attempt, transcript) = crate::cli::start_check::tests::landed_in_the_repo(
+        child.path(),
+        &master,
+        time::Duration::seconds(3),
+    );
+    let due = std::time::SystemTime::from(attempt.window().unwrap().1);
+    custody.track_children(true);
+    let told_any = |c: &Custody| c.turns.children().iter().any(|w| !w.told.is_empty());
+    settle(&mut custody, repo.path(), told_any).await;
+    assert!(
+        std::time::SystemTime::now() >= due,
+        "told before the start fell due"
+    );
+    let bodies = told(repo.path(), &author);
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert!(
+        bodies[0].contains("`claude` did not start"),
+        "{}",
+        bodies[0]
+    );
+    assert!(
+        bodies[0].contains(&transcript.display().to_string()),
+        "{}",
+        bodies[0]
+    );
+    let names: Vec<String> = standing(&custody).into_iter().map(|s| s.0).collect();
+    assert_eq!(names, [child_repo], "a failed start is no reply");
+
+    commit(child.path(), "something else happens");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    while let Ok(heard) = custody.children_saw.try_recv() {
+        act(&mut custody, repo.path(), heard, true);
+    }
+    assert_eq!(told(repo.path(), &author).len(), 1, "told once");
+}
+
+/// The race at the deadline: a start whose own session checks in just
+/// before it falls due is never told as failed, though the watch still
+/// wakes there; a pending start is never told at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_checking_in_just_before_its_deadline_is_never_told() {
+    let (repo, author, session) = parent();
+    let (child, master) = child_with_a_claude_master();
+    let mut custody = custody_of(repo.path());
+    attend(
+        &mut custody,
+        repo.path(),
+        &author,
+        &session,
+        child.path(),
+        Until::Reply,
+        None,
+    );
+    let (attempt, _) = crate::cli::start_check::tests::landed_in_the_repo(
+        child.path(),
+        &master,
+        time::Duration::seconds(2),
+    );
+    custody.track_children(true);
+    let due = std::time::SystemTime::from(attempt.window().unwrap().1);
+    let checked_in = async {
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let sid = SessionId::parse("5b0f3d55-4a3e-4c55-9d1e-2f2f0f2d8a11").unwrap();
+        crate::agent_store::bind_session_to_agent(child.path(), &master, Tool::Claude, &sid)
+            .unwrap();
+        assert!(
+            crate::agent_store::start_checked_in(child.path(), &master, &attempt.id, &sid).unwrap()
+        );
+    };
+    let watched = async {
+        while std::time::SystemTime::now() < due + Duration::from_secs(1) {
+            if let Ok(Some(heard)) =
+                tokio::time::timeout(Duration::from_millis(100), custody.children_saw.recv()).await
+            {
+                act(&mut custody, repo.path(), heard, true);
+            }
+        }
+    };
+    tokio::join!(checked_in, watched);
+    assert_eq!(told(repo.path(), &author), Vec::<String>::new());
+}
+
+/// A launch that fails in the child is told to the parent when its record
+/// is written, not at the start's deadline: the watch hears the child's
+/// state change, and the stall carries the error exec returned.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_childs_failed_launch_is_told_when_it_is_recorded() {
+    let (repo, author, session) = parent();
+    let (child, master) = child_with_a_claude_master();
+    let mut custody = custody_of(repo.path());
+    attend(
+        &mut custody,
+        repo.path(),
+        &author,
+        &session,
+        child.path(),
+        Until::Reply,
+        None,
+    );
+    let asked = crate::agent_store::request_start(
+        child.path(),
+        &master,
+        Tool::Claude,
+        time::OffsetDateTime::now_utc(),
+    )
+    .unwrap();
+    custody.track_children(true);
+    assert!(
+        crate::agent_store::fail_start(child.path(), &master, &asked.id, "exec: no such file")
+            .unwrap()
+    );
+    let told_any = |c: &Custody| c.turns.children().iter().any(|w| !w.told.is_empty());
+    settle(&mut custody, repo.path(), told_any).await;
+    assert!(
+        time::OffsetDateTime::now_utc() < asked.window().unwrap().1,
+        "told before the start's deadline"
+    );
+    let bodies = told(repo.path(), &author);
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert!(
+        bodies[0].contains("`claude` did not start: its launch failed: exec: no such file"),
+        "{}",
+        bodies[0]
+    );
 }

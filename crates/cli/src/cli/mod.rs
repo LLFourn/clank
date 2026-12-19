@@ -95,6 +95,7 @@ pub mod source_group;
 pub(crate) mod source_ids;
 pub(crate) mod source_status;
 pub mod spawn;
+pub(crate) mod start_check;
 pub mod stash;
 pub(crate) mod stash_txn;
 pub mod status;
@@ -1293,6 +1294,22 @@ pub enum AgentCmd {
     /// An OpenCode session is created through OpenCode and bound by clank
     /// before launch instead, replacing the old binding then, as is a bound
     /// one OpenCode's store no longer has.
+    ///
+    /// Before launching, the start repairs what it can, saying each repair
+    /// in one line: a directory that is in no git repository gets one,
+    /// clank's hooks are installed in the store the tool will use, and
+    /// the tool's trust is recorded for the repo. What it cannot repair
+    /// refuses the start. The tool gets HOME and its store absolute; a
+    /// default store is the store variable removed, never set empty.
+    ///
+    /// A Claude start then awaits its session's check-in for 60 seconds.
+    /// An exec that fails is recorded with its error at once; past the
+    /// window, `clank status` says why it did not start, from what it left
+    /// that ties to it: its session kept in another store, a session that
+    /// never checked in, a process that exited, a pane that never launched
+    /// it, or a cause that is unknown, naming any session that merely
+    /// changed meanwhile as a candidate. An agent attending the repo is
+    /// told once.
     Start(AgentStartArgs),
     /// Put an agent on this repo's roster, with its review tier
     ///

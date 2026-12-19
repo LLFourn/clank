@@ -126,10 +126,11 @@ const EXCEPTIONS: &[Exception] = &[
     Exception {
         at: "crate::agent_store::identity::mutate_as",
         may: &["clank_user_config::versioned::read_stored"],
-        keys: &["binding", "resume_pending", "bound"],
+        keys: &["binding", "resume_pending", "starting", "bound"],
         targets: &["Identity"],
-        why: "rewrites only the binding's own fields, and on a rebind drops the old session's \
-              `bound` record unparsed; every other part is preserved unparsed",
+        why: "rewrites only the binding's own fields and the start awaiting its check-in, and \
+              on a rebind drops the old session's `bound` record unparsed; every other part is \
+              preserved unparsed",
     },
     Exception {
         at: "crate::agent_store::state::path",

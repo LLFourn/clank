@@ -32,6 +32,7 @@ pub(crate) fn agent_row(
 
         attending: Vec::new(),
         unreadable: None,
+        start: None,
     }
 }
 
@@ -212,6 +213,7 @@ pub(crate) fn with_agents(
 
             attending: Vec::new(),
             unreadable: None,
+            start: None,
         })
         .collect();
     s

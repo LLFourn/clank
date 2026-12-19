@@ -71,7 +71,7 @@ fn profile_socket(
     launch: Option<&clank_core::agent_config::LaunchConfig>,
     default_home: &Path,
 ) -> Option<PathBuf> {
-    let env = |key| launch.and_then(|l| l.env.get(key));
+    let env = |key| crate::cli::setup::profile_var(clank_core::Tool::Codex, launch, key);
     let root = if let Some(root) = env("CODEX_HOME") {
         PathBuf::from(root)
     } else {

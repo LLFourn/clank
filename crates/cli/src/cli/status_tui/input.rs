@@ -4256,6 +4256,7 @@ mod tests {
 
             attending: Vec::new(),
             unreadable: None,
+            start: None,
         }];
         let mut shown = None;
         // Frame 1: entering the page from the panel, cursor on the
@@ -5116,6 +5117,7 @@ mod tests {
                     .into_iter()
                     .collect(),
                 unreadable: None,
+                start: None,
             })
             .collect()
     }
