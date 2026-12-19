@@ -1,0 +1,55 @@
+Observed captures, not edited except as stated. Synthetic negative cases are
+built from them in crates/cli/src/cli/composer.rs's tests, never stored here.
+
+agy 1.6.1 (its --version and its log's "Language server version"), captured
+2026-12-20 on macOS in a throwaway detached zellij 0.46.0 session, one tiled
+pane running agy in a fresh scratch workspace and conversation, read with
+`zellij action dump-screen --pane-id terminal_0 --ansi`, as clank's
+dump_pane_screen reads a pane. Default agy theme (none configured), TERM as
+zellij sets it, COLORTERM=truecolor; agy's glyph and placeholder colours were
+the same with its OSC 11 background query unanswered, answered dark and
+answered light. Auto mode throughout. The user-wide clank Stop and
+SessionStart hooks were answered by a PATH shim that only logged and exited 0.
+
+Redacted: the account email is user@example.com, and the user name in paths
+and `ls` output is `user`.
+
+50-*   a 50-column, 50-row pane: a detached session's own size, as the 1.5.30
+       set was taken. Model Gemini Neon (XHigh) until 50-model-picker, then
+       Gemini Neon (Low).
+120-*  the same pane at 120 columns, 45 rows, with a client attached at that
+       size; Gemini Neon (Low).
+
+50-trust-dialog         the workspace-trust question at first launch.
+50-fresh-idle           launch placeholder `Auto mode: ...` (colour 90) under
+                        the new `Introducing Gemini Helium` notice.
+50-draft-single         ` a draft line not sent` typed with write-chars.
+50-draft-wrapped        the same draft continued until it wraps over 3 rows.
+50-cleared-idle         the draft deleted with backspace: an empty input with
+                        no placeholder.
+50-bang-empty           `!` typed into the empty input: bash mode.
+50-bang-echo-hi         `echo hi` typed after it.
+50-after-bang           both deleted with backspace.
+50-slash-popup          `/` typed: the slash menu under the input.
+50-model-picker         `/model` entered: the model picker, which replaces
+                        the input.
+50-running-empty-input  0.7s after ` write 40 numbered one-sentence facts
+                        about rivers, no tools` and CR.
+50-running-draft        a draft typed while that turn ran.
+50-queued-right-after-cr  that draft deleted, ` say PING-QUEUED` and CR typed
+                        while the turn ran: the queued line above the input.
+50-idle-after-turn      both turns ended.
+50-after-bang-run       `!ls -la` and CR: its output in the history.
+120-idle-after-turn     the screen above at 120 columns.
+120-task-panel-idle     after a turn that started `sleep 240` as a background
+                        task: a task panel bounded by its own rules under the
+                        input's lower rule, `1 task(s) · /tasks` in the footer.
+120-task-panel-table-history  after a turn whose reply held a link, a path in
+                        backticks, bold and a table, the task still running.
+120-placeholder-text-typed  `Auto mode: edits & safe commands auto-approv...`
+                        typed as a draft: drawn in the default colour, not 90.
+120-draft-wrapped       a draft wrapped onto a second row, task panel below.
+120-after-idle-esc      one Esc on the empty idle input: `press esc again to
+                        rewind`.
+120-after-task-exit     the background task's exit woke the model, which
+                        reported it; the task panel is gone.

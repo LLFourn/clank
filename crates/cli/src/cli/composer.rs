@@ -556,8 +556,9 @@ mod tests {
         );
     }
 
-    /// A screen agy 1.5.30 drew, as `zellij action dump-screen --ansi`
-    /// captured it (2026-12-13, a 50-column pane; `docs/harness-support.toml`).
+    /// A screen agy drew, as `zellij action dump-screen --ansi` captured it:
+    /// 1.5.30's by name (2026-12-13, a 50-column pane;
+    /// `docs/harness-support.toml`), 1.6.1's under `1.6.1/` (its `CONDITIONS`).
     fn captured(name: &str) -> String {
         std::fs::read_to_string(format!(
             "{}/tests/fixtures/agy_screens/{name}.ansi",
@@ -657,5 +658,114 @@ mod tests {
             Composer::Unreadable,
             "faint, but not a known placeholder"
         );
+    }
+
+    /// agy 1.6.1 draws its input as 1.5.30 did, at 50 and 120 columns:
+    /// empty idle with or without its placeholder, above a background
+    /// task's panel, after an Esc or while a turn runs is empty; a typed draft, wrapped or
+    /// spelling the placeholder in the default colour, is a draft; `!` is
+    /// shell mode; the slash menu, the model picker and the trust question
+    /// cover the input and are unreadable.
+    #[test]
+    fn agy_1_6_1_captured_inputs_read_as_drawn() {
+        for (expected, names) in [
+            (
+                Composer::Empty,
+                &[
+                    "50-fresh-idle",
+                    "50-cleared-idle",
+                    "50-after-bang",
+                    "50-running-empty-input",
+                    "50-queued-right-after-cr",
+                    "50-idle-after-turn",
+                    "50-after-bang-run",
+                    "120-idle-after-turn",
+                    "120-task-panel-idle",
+                    "120-task-panel-table-history",
+                    "120-after-idle-esc",
+                    "120-after-task-exit",
+                ][..],
+            ),
+            (
+                Composer::Draft,
+                &[
+                    "50-draft-single",
+                    "50-draft-wrapped",
+                    "50-running-draft",
+                    "120-draft-wrapped",
+                    "120-placeholder-text-typed",
+                ],
+            ),
+            (Composer::Shell, &["50-bang-empty", "50-bang-echo-hi"]),
+            (
+                Composer::Unreadable,
+                &["50-slash-popup", "50-model-picker", "50-trust-dialog"],
+            ),
+        ] {
+            for name in names {
+                assert_eq!(
+                    composer(Tool::Agy, &captured(&format!("1.6.1/{name}"))),
+                    expected,
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    /// agy 1.6.1's footer says `esc to cancel` while a turn runs and
+    /// `Press up to edit queued messages` while a line waits behind it; idle,
+    /// with a background task listed, or after one Esc, it says neither.
+    #[test]
+    fn agy_1_6_1_footer_is_a_running_turn() {
+        for running in [
+            "50-running-empty-input",
+            "50-running-draft",
+            "50-queued-right-after-cr",
+        ] {
+            assert!(
+                turn_running(Tool::Agy, &captured(&format!("1.6.1/{running}"))),
+                "{running}"
+            );
+        }
+        for idle in [
+            "50-fresh-idle",
+            "50-cleared-idle",
+            "50-draft-single",
+            "50-idle-after-turn",
+            "120-task-panel-idle",
+            "120-after-idle-esc",
+        ] {
+            assert!(
+                !turn_running(Tool::Agy, &captured(&format!("1.6.1/{idle}"))),
+                "{idle}"
+            );
+        }
+    }
+
+    /// Synthetic cuts of a 1.6.1 capture with its task panel: a screen
+    /// ending above the live glyph keeps only echoed prompts, one ending on
+    /// the input row loses its lower rule, and one starting on it loses its
+    /// upper rule; and faint text that is not the known placeholder. Each is
+    /// unreadable, never empty.
+    #[test]
+    fn agy_1_6_1_cut_screens_are_unreadable() {
+        let screen = captured("1.6.1/120-task-panel-idle");
+        let lines: Vec<&str> = screen.lines().collect();
+        let input = lines
+            .iter()
+            .rposition(|l| l.contains("\u{1b}[94m") && l.contains('>'))
+            .expect("the live glyph");
+        let above = lines[..input].join("\n");
+        assert!(
+            above.contains("> Start the shell command"),
+            "an echo remains"
+        );
+        assert_eq!(composer(Tool::Agy, &above), Composer::Unreadable);
+        let through = lines[..=input].join("\n");
+        assert_eq!(composer(Tool::Agy, &through), Composer::Unreadable);
+        let from = lines[input..].join("\n");
+        assert_eq!(composer(Tool::Agy, &from), Composer::Unreadable);
+        let other = captured("1.6.1/50-fresh-idle").replace("Auto mode:", "Plan mode:");
+        assert_eq!(composer(Tool::Agy, &other), Composer::Unreadable);
     }
 }
