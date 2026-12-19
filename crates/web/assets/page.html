@@ -128,8 +128,10 @@
   /* An interruption, not chrome: here while it is true, gone after. */
   .strip { grid-area: strip; padding: 9px 14px; background: color-mix(in srgb, var(--accent) 13%, var(--bezel)); border-top: 1px solid var(--edge); border-bottom: 1px solid var(--edge); font-size: 12px; white-space: pre-wrap; max-height: 42vh; overflow-y: auto; }
   .strip .how { display: block; color: var(--muted); margin-top: 3px; }
-  .strip .upgrade { margin-bottom: 10px; }
-  .strip .upgrade:last-child { margin-bottom: 0; }
+  .strip .upgrade { display: flex; align-items: flex-start; gap: 8px; }
+  .strip .upgrade > div { flex: 1 1 auto; min-width: 0; }
+  .strip .upgrade .dismiss { flex: 0 0 auto; min-width: 32px; min-height: 32px; margin: -7px -8px 0 0; font-size: 18px; line-height: 1; color: var(--muted); }
+  .strip .upgrade:not([hidden]) + .work:not(:empty) { margin-top: 10px; }
   .strip .block { margin-bottom: 10px; }
   .strip .block:last-child { margin-bottom: 0; }
   .strip .block-context { color: var(--muted); font-weight: 700; }
@@ -461,7 +463,7 @@
     <div class="chat-reason" id="chat-reason" role="dialog" aria-label="Why Chat is unavailable" hidden><span id="chat-reason-text"></span><button id="chat-reason-close" type="button">Close</button></div>
     <div class="picker" id="picker" role="listbox" aria-label="Choose an agent" hidden></div>
   </header>
-  <div class="strip" id="strip" hidden></div>
+  <div class="strip" id="strip" hidden><div class="upgrade" id="upgrade" hidden><div role="status"><span id="upgrade-title"></span><span class="how" id="upgrade-how"></span></div><button type="button" class="dismiss" id="upgrade-dismiss" aria-label="Dismiss the upgrade notice">×</button></div><div class="work" id="strip-work"></div></div>
   <div class="agent">
     <div class="views" id="views"><div class="empty" id="empty">Waiting for this session…</div></div>
     <section class="plan-view" id="plan-view" aria-labelledby="plan-title" hidden>
@@ -671,7 +673,7 @@
   const viewsEl = $('views'), emptyEl = $('empty');
   const whoEl = $('who'), whoName = $('whoname'), autoTag = $('autotag'), doingEl = $('doing');
   const projectEl = $('project');
-  const pickerEl = $('picker'), stripEl = $('strip');
+  const pickerEl = $('picker'), stripEl = $('strip'), workEl = $('strip-work'), upgradeEl = $('upgrade');
   const modeBtns = { transcript: $('mode-transcript'), terminal: $('mode-terminal'), team: $('mode-team'), settings: $('mode-settings'), timeline: $('mode-timeline') };
   const narrowTimeline = window.matchMedia('(max-width: 959px)');
   let timelineOpen = false, workspace = null;
@@ -1061,26 +1063,52 @@
   const RESTART_COST = 'Restarting the TUI ends this connection, and a quick tunnel comes back at a new address that this link does not reach.';
   function upgradeNotice() {
     if (!heard) return null;
-    if (!upgrade) return { title: 'This clank did not say whether a newer build has replaced it.', how: 'If one has, what this page sends is refused until the TUI is restarted.' };
-    if (upgrade.reach === 'input_only') return { title: upgrade.badge, how: `Chat and Stop still reach the agents. Everything else here (the queue, the stash, the team, block answers, attachments, reopening a pane) is refused until the TUI is restarted. ${RESTART_COST}` };
-    if (upgrade.reach === 'nothing') return { title: upgrade.badge, how: `This TUI takes nothing from this page, not even Chat or Stop, until it is restarted. ${RESTART_COST}` };
+    if (!upgrade) return { reach: 'unreported', title: 'This clank did not say whether a newer build has replaced it.', how: 'If one has, what this page sends is refused until the TUI is restarted.' };
+    if (upgrade.reach === 'input_only') return { reach: upgrade.reach, title: upgrade.badge, how: `Chat and Stop still reach the agents. Everything else here (the queue, the stash, the team, block answers, attachments, reopening a pane) is refused until the TUI is restarted. ${RESTART_COST}` };
+    if (upgrade.reach === 'nothing') return { reach: upgrade.reach, title: upgrade.badge, how: `This TUI takes nothing from this page, not even Chat or Stop, until it is restarted. ${RESTART_COST}` };
     return null;
+  }
+  // The notice carries no build identity, so its reach is all a
+  // dismissal can name. Held in memory too: a browser that refuses
+  // storage still keeps it dismissed for the page's life.
+  const DISMISSED = 'clank.upgrade.dismissed';
+  let dismissed = (() => { try { return localStorage.getItem(DISMISSED); } catch (err) { return null; } })();
+  function dismissNotice(reach) {
+    dismissed = reach;
+    try { localStorage.setItem(DISMISSED, reach); } catch (err) {}
+  }
+  function forgetDismissal() {
+    dismissed = null;
+    try { localStorage.removeItem(DISMISSED); } catch (err) {}
+  }
+  function paintNotice(notice) {
+    const title = notice ? notice.title : '', how = notice ? notice.how : '';
+    if ($('upgrade-title').textContent !== title) $('upgrade-title').textContent = title;
+    if ($('upgrade-how').textContent !== how) $('upgrade-how').textContent = how;
+    upgradeEl.hidden = !notice;
   }
   function paintStrip() {
     const asks = facts ? facts.ledger.blocks : [];
     const fix = facts && facts.correction;
     const notice = upgradeNotice();
-    const signature = JSON.stringify([asks, fix, notice]);
+    const showing = notice && notice.reach !== dismissed ? notice : null;
+    paintNotice(showing);
+    stripEl.hidden = !showing && !asks.length && !fix;
+    // The notice paints apart from the forms: rebuilding them would
+    // throw away a typed answer, or one still in flight.
+    const signature = JSON.stringify([asks, fix]);
     if (signature === stripDrawn) return;
     stripDrawn = signature;
-    if (!asks.length && !fix && !notice) { stripEl.hidden = true; stripEl.innerHTML = ''; return; }
-    stripEl.hidden = false;
-    stripEl.innerHTML = [
-      notice ? `<div class="upgrade" role="status">${esc(notice.title)}<span class="how">${esc(notice.how)}</span></div>` : '',
+    workEl.innerHTML = [
       ...asks.map((b) => `<form class="block" data-name="${esc(b.name)}" data-occurrence="${esc(b.occurrence ?? '')}"><div class="block-context">${esc(b.name)}</div><div class="block-question">${esc(b.question)}</div><textarea name="answer" aria-label="Answer block ${esc(b.name)}" required></textarea><button type="submit">Answer block</button><span class="block-error" role="alert"></span></form>`),
       fix ? `${esc(fix)}<span class="how">${esc(masterLabel() || 'master')}'s to repair.</span>` : '',
     ].filter(Boolean).join('');
   }
+  $('upgrade-dismiss').addEventListener('click', () => {
+    const notice = upgradeNotice();
+    if (notice) dismissNotice(notice.reach);
+    paintStrip();
+  });
   stripEl.addEventListener('submit', async (e) => {
     const form = e.target.closest('form.block'); if (!form) return;
     e.preventDefault();
@@ -2680,6 +2708,9 @@
       for (const label of prunedLabels) paintTranscript(label);
     }
     heard = true;
+    // Only a status frame can say no notice is needed: before one,
+    // upgradeNotice is null for want of news, not because the TUI is current.
+    if (!upgradeNotice()) forgetDismissal();
     reconcileQuestions();
     for (const label of views.keys()) paintTranscript(label);
     document.documentElement.style.setProperty('--state-hue', facts.hue || '#5f5fff');
