@@ -1,0 +1,41 @@
+Observed captures, not edited except as stated. They back the shell-mode exit
+a person's order from the remote takes (pane_input::shell_exit) and its
+`shell_mode_exit` launch claims in docs/harness-support.toml.
+
+Captured 2026-12-20 on macOS in throwaway detached zellij 0.46.0 sessions, one
+50-column, 48-row pane running the harness in a fresh scratch workspace, read
+with `zellij action dump-screen --pane-id <pane> --ansi`, as clank's
+dump_pane_screen reads a pane. Keys were sent with `zellij action write-chars`
+and `zellij action write` as clank sends them. Nothing was submitted to a
+model. The user-wide clank hooks were answered by a PATH shim that only logged
+and exited 0.
+
+  claude/  Claude Code 2.1.353 (its --version)
+  agy/     agy 1.6.1 (its --version)
+  codex/   Codex CLI 0.179.0 (its --version)
+
+Redacted: the account email is user@example.com, and the user name in paths is
+`user`.
+
+Each harness, these screens:
+
+bang-git              `!` typed into the empty input (shell mode), then
+                      `git status --short`.
+after-exit            from the shell command, Ctrl+U (write 21) then Backspace
+                      (write 127), sent back to back: out of shell mode, the
+                      input empty. Claude's was left from bang-git's
+                      `! git status --short`, agy's and Codex's from
+                      `! echo hi there` typed afresh.
+typed-after-exit      `probe words` typed after that: an ordinary draft.
+exit-keys-on-empty    one round (Ctrl+U, Backspace) on an ordinary empty
+                      input, which it leaves as it was: Claude's after
+                      bang-multiline-after2, agy's and Codex's after a Ctrl+U
+                      emptied typed-after-exit's draft.
+bang-multiline        `!`, then `echo a`, LF, `echo b` in one write-chars: a
+                      shell command over two lines.
+bang-multiline-after  one round (Ctrl+U, Backspace): only `echo b` and its
+                      line went; still shell mode.
+bang-multiline-after2 a second round: out of shell mode, the input empty.
+
+Esc (write 27), once and again 1.5s later, on Claude's `! echo hi there` left
+it as it was; it was not captured.

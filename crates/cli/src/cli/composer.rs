@@ -1,8 +1,10 @@
 //! What an agent's input line holds, read from its pane's screen.
 //!
-//! A veto only: clank types into a pane only when this reads the input as
-//! empty, and anything it cannot place or read is left alone. It is not a
-//! claim that the input stays empty; someone can type after it is read.
+//! A veto only. clank's own typing goes into a pane only when this reads
+//! the input as empty, and anything it cannot place or read is left alone;
+//! a person's order is held back only by shell mode, which it leaves first.
+//! It is not a claim that the input stays empty; someone can type after it
+//! is read.
 
 use clank_core::Tool;
 
@@ -14,19 +16,12 @@ pub(crate) enum Composer {
     /// Something a person typed.
     Draft,
     /// The input is in the harness's shell mode, where ordinary text runs
-    /// as a command: Claude's and agy's bounded input line opens with `!`
-    /// in place of its prompt, Codex's typed text opens with `!`.
+    /// as a command: Claude's, agy's and Codex 0.179's bounded input line
+    /// opens with `!` in place of its prompt, an older Codex's typed text
+    /// opens with `!`.
     Shell,
     /// The input could not be found, bounded or read.
     Unreadable,
-}
-
-impl Composer {
-    /// Whether ordinary text typed now is positively known to land as a
-    /// prompt rather than a shell command.
-    pub(crate) fn takes_ordinary_text(self) -> bool {
-        matches!(self, Composer::Empty | Composer::Draft)
-    }
 }
 
 /// What opens an input in shell mode.
@@ -89,6 +84,31 @@ struct Cell {
 /// cannot be bounded that way, or with nothing drawn under it, is
 /// unreadable.
 pub(crate) fn composer(tool: Tool, screen: &str) -> Composer {
+    read(tool, screen, Codex179::ShellOnly)
+}
+
+/// Whether `screen` positively shows `tool`'s input out of shell mode, empty
+/// or holding a draft: what a person's order needs to see after it sent
+/// the keys that leave shell mode. Unlike [`composer`], it reads Codex
+/// 0.179's input between its rules, which clank's own typing must not.
+pub(crate) fn out_of_shell(tool: Tool, screen: &str) -> bool {
+    matches!(
+        read(tool, screen, Codex179::Whole),
+        Composer::Empty | Composer::Draft
+    )
+}
+
+/// How much of Codex 0.179's input, drawn between rules, is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Codex179 {
+    /// Its shell mode only: reading its other inputs would let clank's own
+    /// typing into a 0.179 pane, whose submit and record were never
+    /// checked.
+    ShellOnly,
+    Whole,
+}
+
+fn read(tool: Tool, screen: &str, codex_179: Codex179) -> Composer {
     let Some(glyph) = prompt(tool) else {
         return Composer::Unreadable;
     };
@@ -96,21 +116,25 @@ pub(crate) fn composer(tool: Tool, screen: &str) -> Composer {
         return Composer::Unreadable;
     };
     let text = |l: &[Cell]| l.iter().map(|c| c.c).collect::<String>();
-    // Claude and agy draw `!` where their prompt glyph was while in bash
-    // mode, so a line opening with either may be the input.
+    // Claude, agy and Codex 0.179 draw `!` where their prompt glyph was
+    // while in shell mode, so a line opening with either may be the input.
     let opens = |l: &[Cell]| {
         let Some(c) = l.iter().find(|c| !c.c.is_whitespace()) else {
             return false;
         };
         match tool {
-            Tool::Claude => c.c == glyph || c.c == SHELL,
             Tool::Agy => (c.c == glyph && c.fg.as_deref() == Some(AGY_GLYPH)) || c.c == SHELL,
-            _ => c.c == glyph,
+            _ => c.c == glyph || c.c == SHELL,
         }
     };
     let faint = |c: &Cell| c.dim || (tool == Tool::Agy && c.fg.as_deref() == Some(AGY_FAINT));
+    let rule = |l: &[Cell]| text(l).trim().starts_with("───");
     let Some(start) = lines.iter().rposition(|l| opens(l)) else {
         return Composer::Unreadable;
+    };
+    let start = match tool {
+        Tool::Claude => claude_shell_footer(&lines, start, &opens, &rule).unwrap_or(start),
+        _ => start,
     };
     let first = &lines[start];
     let at = first
@@ -118,21 +142,24 @@ pub(crate) fn composer(tool: Tool, screen: &str) -> Composer {
         .position(|c| c.c == glyph || c.c == SHELL)
         .expect("found");
     let shell = first[at].c == SHELL;
-    let rule = |l: &[Cell]| text(l).trim().starts_with("───");
     let band = first[at].bg.clone();
     let on_band = |l: &[Cell]| !l.is_empty() && band.is_some() && l.iter().all(|c| c.bg == band);
-    let (above, spans) = match tool {
-        // Claude's upper rule is sometimes labelled; its lower one is not
-        // assumed to be.
-        Tool::Claude | Tool::Agy => (
+    let ruled = matches!(tool, Tool::Claude | Tool::Agy)
+        || shell
+        || (codex_179 == Codex179::Whole && start.checked_sub(1).is_some_and(|i| rule(&lines[i])));
+    // Claude's upper rule is sometimes labelled; its lower one is not
+    // assumed to be.
+    let (above, spans) = if ruled {
+        (
             start.checked_sub(1).is_some_and(|i| rule(&lines[i])),
             lines[start + 1..].iter().position(|l| rule(l)),
-        ),
-        _ => (
+        )
+    } else {
+        (
             start.checked_sub(1).is_some_and(|i| on_band(&lines[i]))
                 && first[..at].iter().all(|c| c.bg == band),
             lines[start + 1..].iter().position(|l| !on_band(l)),
-        ),
+        )
     };
     // Without what is drawn above and below it, a prompt is history, or
     // the input is covered or cut off.
@@ -165,6 +192,36 @@ pub(crate) fn composer(tool: Tool, screen: &str) -> Composer {
     } else {
         Composer::Unreadable
     }
+}
+
+/// The input line above `footer` when `footer` is Claude's shell-mode
+/// footer (2.1.353 draws `! for shell mode`): a `!` line straight under
+/// the rule that closes a shell-mode input above it, its `!` drawn in the
+/// input's colour. It opens like the input it describes, so it is told
+/// apart by where it is drawn, not by what it says, which a command could
+/// say too.
+fn claude_shell_footer(
+    lines: &[Vec<Cell>],
+    footer: usize,
+    opens: &impl Fn(&[Cell]) -> bool,
+    rule: &impl Fn(&[Cell]) -> bool,
+) -> Option<usize> {
+    let bang = |l: &[Cell]| {
+        l.iter()
+            .find(|c| !c.c.is_whitespace())
+            .filter(|c| c.c == SHELL)
+            .cloned()
+    };
+    let lower = footer.checked_sub(1)?;
+    let mark = bang(&lines[footer])?;
+    if !rule(&lines[lower]) {
+        return None;
+    }
+    let input = lines[..lower].iter().rposition(|l| opens(l))?;
+    let closed = lines[input + 1..lower].iter().all(|l| !rule(l));
+    let upper = input.checked_sub(1).is_some_and(|i| rule(&lines[i]));
+    let drawn_alike = bang(&lines[input]).is_some_and(|c| c.fg.is_some() && c.fg == mark.fg);
+    (closed && upper && drawn_alike).then_some(input)
 }
 
 /// Whether `screen` shows the footer `tool` draws while a turn runs: only
@@ -515,10 +572,6 @@ mod tests {
         );
         let unbounded = format!("{RULE}\n! git push\n  still going");
         assert_eq!(composer(Tool::Claude, &unbounded), Composer::Unreadable);
-        assert!(!Composer::Shell.takes_ordinary_text());
-        assert!(!Composer::Unreadable.takes_ordinary_text());
-        assert!(Composer::Empty.takes_ordinary_text());
-        assert!(Composer::Draft.takes_ordinary_text());
     }
 
     /// A Codex draft opening with `!` is its shell command, so it reads as
@@ -657,6 +710,108 @@ mod tests {
             composer(Tool::Agy, &placeholder),
             Composer::Unreadable,
             "faint, but not a known placeholder"
+        );
+    }
+
+    /// A screen from the shell-mode exit captures
+    /// (tests/fixtures/shell_exit/CONDITIONS).
+    fn shell_exit(tool: &str, name: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/shell_exit/{tool}/{name}.ansi",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    /// Claude Code 2.1.353, agy 1.6.1 and Codex 0.179.0 in shell mode, one
+    /// line or two, and after one round of the exit keys has emptied only
+    /// the second line, read as shell. Out of it, Claude's and agy's input
+    /// is empty, and a draft once words are typed; Codex 0.179's is
+    /// unreadable, its ordinary input being drawn between rules as no
+    /// reading of it here expects.
+    #[test]
+    fn the_shell_exit_captures_read_as_drawn() {
+        let out = |tool| match tool {
+            Tool::Codex => (Composer::Unreadable, Composer::Unreadable),
+            _ => (Composer::Empty, Composer::Draft),
+        };
+        for (dir, tool) in [
+            ("claude", Tool::Claude),
+            ("agy", Tool::Agy),
+            ("codex", Tool::Codex),
+        ] {
+            let (empty, draft) = out(tool);
+            for (expected, names) in [
+                (
+                    Composer::Shell,
+                    &["bang-git", "bang-multiline", "bang-multiline-after"][..],
+                ),
+                (
+                    empty,
+                    &["after-exit", "bang-multiline-after2", "exit-keys-on-empty"],
+                ),
+                (draft, &["typed-after-exit"]),
+            ] {
+                for name in names {
+                    assert_eq!(
+                        composer(tool, &shell_exit(dir, name)),
+                        expected,
+                        "{dir}/{name}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// After the exit keys, a person's order sees Claude's, agy's and Codex
+    /// 0.179's input out of shell mode, empty or with words typed; in shell
+    /// mode, or on a screen with no input, it does not.
+    #[test]
+    fn the_input_is_seen_out_of_shell_mode_once_left() {
+        for (dir, tool) in [
+            ("claude", Tool::Claude),
+            ("agy", Tool::Agy),
+            ("codex", Tool::Codex),
+        ] {
+            for name in ["after-exit", "bang-multiline-after2", "typed-after-exit"] {
+                assert!(out_of_shell(tool, &shell_exit(dir, name)), "{dir}/{name}");
+            }
+            for name in ["bang-git", "bang-multiline-after"] {
+                assert!(!out_of_shell(tool, &shell_exit(dir, name)), "{dir}/{name}");
+            }
+        }
+        assert!(!out_of_shell(Tool::Codex, "› \n never ends"));
+        assert!(!out_of_shell(Tool::Grok, &claude(&["❯ "])));
+    }
+
+    /// Claude's `! for shell mode` footer, under the rule closing its
+    /// shell-mode input, is not the input: a command spelling the footer's
+    /// words is still shell mode, and the footer with no shell input above
+    /// it, or drawn in another colour than the input's `!`, leaves the
+    /// screen unreadable.
+    #[test]
+    fn claudes_shell_footer_is_told_apart_by_where_it_is_drawn() {
+        let captured = shell_exit("claude", "bang-git");
+        let spelt = captured.replace("git status --short", "for shell mode");
+        assert_eq!(composer(Tool::Claude, &spelt), Composer::Shell);
+        let lines: Vec<&str> = captured.lines().collect();
+        let input = lines
+            .iter()
+            .position(|l| l.contains("git status --short"))
+            .unwrap();
+        let mut without = lines.clone();
+        without.remove(input);
+        without.remove(input - 1);
+        assert_eq!(
+            composer(Tool::Claude, &without.join("\n")),
+            Composer::Unreadable
+        );
+        let mut recoloured = lines.clone();
+        let footer = recoloured.last().unwrap().replace("253;93;177", "1;2;3");
+        *recoloured.last_mut().unwrap() = &footer;
+        assert_eq!(
+            composer(Tool::Claude, &recoloured.join("\n")),
+            Composer::Unreadable
         );
     }
 

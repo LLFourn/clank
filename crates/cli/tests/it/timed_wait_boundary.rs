@@ -195,6 +195,7 @@ const SITES: &[Site] = &[
     site("cli/src/cli/pane_input.rs", "Attempt::confirm", "within", 0, OneShot, "one receipt read, within the attempt's deadline"),
     site("cli/src/cli/pane_input.rs", "Attempt::confirm", "pause", 1, BoundedRetry, "re-reads the receipts until the attempt's deadline, then reports it unconfirmed"),
     site("cli/src/cli/pane_input.rs", "say_on", "sleep", 0, OneShot, "once, Codex's paste window, before submitting"),
+    site("cli/src/cli/pane_input.rs", "Order::after_round", "sleep", 0, BoundedRetry, "re-dumps the pane every POLL for SHELL_EXIT_SETTLE after one round of shell-exit keys, then the last dump decides; only a dump still reading shell mode re-arms it, with another round, at most SHELL_EXIT_ROUNDS"),
     site("cli/src/cli/question_hook.rs", "broker", "timeout", 0, OneShot, "bounds the connect to the question broker"),
     site("cli/src/cli/question_hook.rs", "broker", "timeout", 1, OneShot, "bounds the frame's write"),
     site("cli/src/cli/question_hook.rs", "broker", "timeout", 2, OneShot, "bounds an unparked answer's read"),

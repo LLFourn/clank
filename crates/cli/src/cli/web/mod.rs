@@ -110,8 +110,9 @@ fn refused(stale: crate::upgrade::Stale) -> PaneWrite {
 
 /// Say `text` to `pane` as the pane's own tool, resolved from the agent
 /// table as `stop` resolves it: through Codex's app-server when its bound
-/// thread takes it, else typed by `terminal`, which refuses any pane the
-/// admission rule cannot clear. The text is admitted first.
+/// thread takes it, else typed and submitted by `terminal`, which holds
+/// it back only from a shell mode it cannot leave. The text is admitted
+/// first.
 fn say_with(
     repo: &Path,
     table: &[PaneMeta],

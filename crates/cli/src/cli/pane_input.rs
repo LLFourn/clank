@@ -6,12 +6,14 @@
 //!
 //! - Ordinary text is an [`Admitted`]: structural control bytes are made
 //!   inert and a leading `!` cannot reach a harness's shell-mode trigger.
-//! - An ordinary terminal write proceeds only when the pane's input is
-//!   positively read as not in shell mode. A harness whose input cannot be
-//!   read (Grok, OpenCode) is typed into only by `clank nudge`.
-//! - A prompt typed into Claude or Codex by a nudge, an event wake or a
-//!   recovery send ([`deliver`]) is typed only into an empty input, and is
-//!   delivered only when the harness's own record says so.
+//! - A prompt typed into Claude, Codex or agy by a nudge, an event wake or
+//!   a recovery send ([`deliver`]) is typed only into an empty input, and
+//!   is delivered only when the harness's own record says so. A harness
+//!   whose input cannot be read (Grok, OpenCode) is typed into unread only
+//!   by `clank nudge` and a person's order.
+//! - A person's order from the remote ([`say_to_pane_for_tool`]) is typed
+//!   and submitted whatever the screen shows, except into shell mode: an
+//!   input read as in it is left first, or the order is not typed.
 //! - Every write sequence holds the pane's one cross-process lock
 //!   ([`lock_pane`]) from its look through its last byte.
 //!
@@ -189,32 +191,6 @@ pub(crate) const USER_COMMAND_EVIDENCE: Option<UserCommandEvidence> = Some(UserC
           shell mode`. Each command's output then started a model turn, and a Stop hook fired \
           once per command; UserPromptSubmit never did.",
 });
-
-/// Whether an ordinary sequence may type into the pane now: one dump, taken
-/// under the lock the caller holds, must read its input as taking ordinary
-/// text.
-async fn admit_write(term: &impl Terminal, tool: Tool) -> Result<(), String> {
-    if !readable(tool) {
-        return Err(unreadable(tool));
-    }
-    let read = term
-        .dump()
-        .await
-        .map(|screen| super::composer::composer(tool, &screen))
-        .unwrap_or(Composer::Unreadable);
-    if read.takes_ordinary_text() {
-        Ok(())
-    } else {
-        Err(format!(
-            "its input reads as {}, not as a prompt that takes ordinary text; nothing \
-             was typed",
-            match read {
-                Composer::Shell => "shell mode",
-                _ => "unreadable",
-            }
-        ))
-    }
-}
 
 /// One pane's terminal, as the write sequences reach it.
 pub(crate) trait Terminal {
@@ -878,9 +854,14 @@ impl std::fmt::Display for Unconfirmed {
 
 impl std::error::Error for Unconfirmed {}
 
-/// Type `text` into `pane` and submit it the way `tool` expects, with no
-/// interrupt, from synchronous code off the executor, for the person at
-/// the remote whose words `input` carries.
+/// Type a person's `text` into `pane` and submit it the way `tool`
+/// expects, with no interrupt, from synchronous code off the executor; the
+/// person at the remote ordered it, and `input` carries that order.
+///
+/// What the screen shows does not hold it back, with one exception: an
+/// input read as in shell mode is first left by the keys observed to leave
+/// it, and if it cannot be left the words are not typed. `Ok` means every
+/// key was handed to the terminal, not that the harness took the prompt.
 ///
 /// PANE ONLY: nothing here reads a stored session binding. The web bridge
 /// wraps this with the app-server attempt it is willing to trust; the
@@ -891,12 +872,12 @@ pub(crate) fn say_to_pane_for_tool(
     pane: &str,
     tool: Tool,
     text: &Admitted,
-    _input: &crate::upgrade::RemoteInput,
+    input: &crate::upgrade::RemoteInput,
 ) -> Result<(), PaneWrite> {
     run_sync(async {
         let _lock =
             lock_pane(session, pane).map_err(|e| PaneWrite::NotStarted(format!("{e:#}")))?;
-        say_on(&Zellij { session, pane }, pane, tool, text).await
+        say_on(&Zellij { session, pane }, pane, tool, text, input).await
     })
 }
 
@@ -905,23 +886,162 @@ async fn say_on(
     pane: &str,
     tool: Tool,
     text: &Admitted,
+    input: &crate::upgrade::RemoteInput,
 ) -> Result<(), PaneWrite> {
     let Some(argvs) = say_argvs(pane, text.as_str()) else {
         return Ok(());
     };
-    admit_write(term, tool)
-        .await
-        .map_err(PaneWrite::NotStarted)?;
+    let mut order = Order {
+        term,
+        pane,
+        tool,
+        wrote: false,
+        _input: input,
+    };
+    if order.read().await == Some(Composer::Shell) {
+        order.leave_shell().await?;
+    }
     for (i, mut argv) in argvs.into_iter().enumerate() {
         if i == 1 && tool == Tool::Codex {
             tokio::time::sleep(CODEX_PASTE_WINDOW).await;
             argv = codex_submit_argv(pane);
         }
-        term.write(argv)
-            .await
-            .map_err(|failed| in_sequence(i, failed))?;
+        order.write(argv).await?;
     }
     Ok(())
+}
+
+/// One person's order on its way into a pane. It exists only with the
+/// [`RemoteInput`](crate::upgrade::RemoteInput) that carries the order, so
+/// no automatic writer can type through a screen this way; and it never
+/// asks whether the input is empty, which is [`deliver`]'s rule alone.
+struct Order<'a, T> {
+    term: &'a T,
+    pane: &'a str,
+    tool: Tool,
+    /// A byte of this order may have reached the pane.
+    wrote: bool,
+    _input: &'a crate::upgrade::RemoteInput,
+}
+
+impl<T: Terminal> Order<'_, T> {
+    /// The input as one dump reads it, or `None` when no dump came; a
+    /// harness with no reader is never asked for one.
+    async fn read(&self) -> Option<Composer> {
+        if !readable(self.tool) {
+            return Some(Composer::Unreadable);
+        }
+        let screen = self.term.dump().await?;
+        Some(super::composer::composer(self.tool, &screen))
+    }
+
+    async fn write(&mut self, argv: Vec<String>) -> Result<(), PaneWrite> {
+        match self.term.write(argv).await {
+            Ok(()) => {
+                self.wrote = true;
+                Ok(())
+            }
+            Err(PaneWrite::NotStarted(why)) if !self.wrote => Err(PaneWrite::NotStarted(why)),
+            Err(failed) => {
+                self.wrote = true;
+                Err(PaneWrite::Unknown(failed.to_string()))
+            }
+        }
+    }
+
+    /// Leave shell mode, round by round, until a dump positively shows the
+    /// input out of it. Anything else ends the order untyped: words typed
+    /// into shell mode would run as a command, and once shell mode was
+    /// seen, a screen that cannot be read is no sign it was left.
+    async fn leave_shell(&mut self) -> Result<(), PaneWrite> {
+        let Some(keys) = shell_exit(self.tool) else {
+            return Err(PaneWrite::NotStarted(format!(
+                "its input reads as shell mode, and no way out of {}'s shell mode has been \
+                 observed; nothing was typed",
+                self.tool
+            )));
+        };
+        for _ in 0..SHELL_EXIT_ROUNDS {
+            for key in keys {
+                self.write(byte_argv(self.pane, key)).await?;
+            }
+            match self.after_round().await {
+                AfterRound::Out => return Ok(()),
+                AfterRound::Shell => {}
+                AfterRound::Lost(what) => {
+                    return Err(PaneWrite::Unknown(format!(
+                        "its input was in shell mode and, after the keys that leave it, {what}; \
+                         the words were not typed"
+                    )));
+                }
+            }
+        }
+        Err(PaneWrite::Unknown(format!(
+            "its input still read as shell mode after {SHELL_EXIT_ROUNDS} rounds of the keys \
+             that leave it; the words were not typed"
+        )))
+    }
+
+    /// What the pane shows once a round of exit keys has had time to
+    /// redraw: it is re-dumped until it shows the input out of shell mode or
+    /// [`SHELL_EXIT_SETTLE`] passes, and then the last dump decides.
+    async fn after_round(&self) -> AfterRound {
+        let settled = tokio::time::Instant::now() + SHELL_EXIT_SETTLE;
+        loop {
+            tokio::time::sleep(POLL).await;
+            let screen = self.term.dump().await;
+            if screen
+                .as_deref()
+                .is_some_and(|screen| super::composer::out_of_shell(self.tool, screen))
+            {
+                return AfterRound::Out;
+            }
+            if tokio::time::Instant::now() < settled {
+                continue;
+            }
+            return match screen {
+                Some(screen)
+                    if super::composer::composer(self.tool, &screen) == Composer::Shell =>
+                {
+                    AfterRound::Shell
+                }
+                Some(_) => AfterRound::Lost("it could not be read"),
+                None => AfterRound::Lost("no dump of it came"),
+            };
+        }
+    }
+}
+
+enum AfterRound {
+    Out,
+    Shell,
+    Lost(&'static str),
+}
+
+/// The keys of one round out of `tool`'s shell mode: Ctrl+U empties the
+/// input's line up to the cursor, and Backspace on the emptied `!` input
+/// leaves the mode; on an empty ordinary input both do nothing. A command
+/// over several lines loses one line a round. Observed on Claude Code
+/// 2.1.353, agy 1.6.1 and Codex 0.179.0 (`shell_mode_exit` in
+/// docs/harness-support.toml; tests/fixtures/shell_exit).
+fn shell_exit(tool: Tool) -> Option<[&'static str; 2]> {
+    match tool {
+        Tool::Claude | Tool::Agy | Tool::Codex => Some(["21", "127"]),
+        Tool::Grok | Tool::OpenCode => None,
+    }
+}
+
+/// Enough rounds for a shell command of a few lines; a longer one is
+/// reported rather than typed into.
+const SHELL_EXIT_ROUNDS: usize = 4;
+/// How long one round's redraw is waited for.
+const SHELL_EXIT_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn byte_argv(pane: &str, byte: &str) -> Vec<String> {
+    ["action", "write", "-p", pane, byte]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 
 /// A failure at write `index` of one sequence. Past the first, earlier
@@ -1191,6 +1311,10 @@ mod tests {
 
         fn keys(&self) -> Vec<String> {
             self.written.borrow().iter().map(|(_, a)| key(a)).collect()
+        }
+
+        fn count_keys(&self, k: &str) -> usize {
+            self.keys().iter().filter(|got| *got == k).count()
         }
     }
 
@@ -1948,16 +2072,15 @@ mod tests {
             );
         }
         let say = fake(idle(Tool::Claude));
-        say_on(&say, "7", Tool::Claude, &Admitted::new(raw))
+        say_on(&say, "7", Tool::Claude, &Admitted::new(raw), &person())
             .await
             .unwrap();
         assert_eq!(say.written.borrow()[0].last().unwrap(), expect);
     }
 
-    /// Claude, Codex and agy: every path class is refused, writing nothing,
-    /// on a shell composer, an unreadable dump, a dump that never came, and
-    /// for Codex a `!` draft. Only the web bridge's `say` still types after
-    /// a person's draft.
+    /// Claude, Codex and agy: every automatic path is refused, writing
+    /// nothing, on a shell composer, an unreadable dump, a dump that never
+    /// came, and for Codex a `!` draft.
     #[tokio::test(start_paused = true)]
     async fn readable_harnesses_refuse_a_pane_not_read_as_ordinary() {
         let refused = [
@@ -1987,21 +2110,6 @@ mod tests {
                 );
                 assert!(h.keys().is_empty(), "{tool:?} {path:?}");
             }
-            let say = fake(screen.clone());
-            assert!(matches!(
-                say_on(&say, "7", tool, &Admitted::new("x")).await,
-                Err(PaneWrite::NotStarted(_))
-            ));
-            assert!(say.written.borrow().is_empty());
-        }
-        for (tool, screen) in [
-            (Tool::Claude, claude(&["❯ half a thought"])),
-            (Tool::Codex, codex(&["› half a thought"])),
-            (Tool::Agy, agy(&[">  half a thought"])),
-        ] {
-            let say = fake(Some(screen));
-            say_on(&say, "7", tool, &Admitted::new("x")).await.unwrap();
-            assert_eq!(say.written.borrow().len(), 2, "{tool:?}");
         }
     }
 
@@ -2023,15 +2131,7 @@ mod tests {
                 matches!(&tried, Err(PaneWrite::NotStarted(why)) if unreadable(why)),
                 "{tool:?}: {tried:?}"
             );
-            let term = fake(None);
-            assert!(matches!(
-                say_on(&term, "7", tool, &text).await,
-                Err(PaneWrite::NotStarted(_))
-            ));
-            assert!(
-                h.keys().is_empty() && term.written.borrow().is_empty(),
-                "{tool:?}"
-            );
+            assert!(h.keys().is_empty(), "{tool:?}");
         }
     }
 
@@ -2080,36 +2180,247 @@ mod tests {
         ));
     }
 
-    /// The web bridge's say is a refusal only while nothing of it ran: a
-    /// first write that never started, or one that may have, keeps its
-    /// class; any failure after the text was written is `Unknown`, even
-    /// one whose own write never started.
-    #[tokio::test(start_paused = true)]
-    async fn a_say_is_refused_only_before_its_first_write_ran() {
-        let say = |answer: fn(usize) -> Result<(), PaneWrite>| async move {
-            let term = Fake {
-                screen: idle(Tool::Claude),
-                answer,
-                written: RefCell::new(Vec::new()),
-            };
-            say_on(&term, "7", Tool::Claude, &Admitted::new("x")).await
+    /// The person whose order a test types.
+    fn person() -> crate::upgrade::RemoteInput {
+        crate::upgrade::Authority::unwatched()
+            .remote_input()
+            .unwrap()
+    }
+
+    async fn say(h: &Harness, text: &str) -> Result<(), PaneWrite> {
+        say_on(h, "7", h.tool, &Admitted::new(text), &person()).await
+    }
+
+    const CTRL_U: &str = "21";
+    const BACKSPACE: &str = "127";
+
+    /// A screen from the shell-mode exit captures
+    /// (tests/fixtures/shell_exit/CONDITIONS).
+    fn shell_exit_capture(tool: Tool, name: &str) -> String {
+        let dir = match tool {
+            Tool::Claude => "claude",
+            Tool::Agy => "agy",
+            Tool::Codex => "codex",
+            _ => unreachable!("no capture"),
         };
-        assert!(matches!(
-            say(|_| Err(PaneWrite::NotStarted("no zellij".into()))).await,
-            Err(PaneWrite::NotStarted(_))
-        ));
-        assert!(matches!(
-            say(|_| Err(PaneWrite::Unknown("timed out".into()))).await,
-            Err(PaneWrite::Unknown(_))
-        ));
-        assert!(matches!(
-            say(|n| match n {
-                0 => Ok(()),
-                _ => Err(PaneWrite::NotStarted("gone".into())),
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/shell_exit/{dir}/{name}.ansi",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    fn model_picker() -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/agy_screens/1.6.1/50-model-picker.ansi",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    /// The captured screens of `tool`'s shell mode, played by how many full
+    /// exit rounds (Ctrl+U then Backspace) the pane has been sent: each
+    /// shows what the live harness showed after that many rounds. Any other
+    /// key leaves the screen where it was.
+    fn leaving(tool: Tool, captured: &'static [&'static str]) -> Harness {
+        Harness::new(tool).screen(move |s| {
+            let keys: Vec<String> = s.writes.iter().map(|(_, a)| key(a)).collect();
+            let rounds = keys
+                .windows(2)
+                .filter(|w| w[0] == CTRL_U && w[1] == BACKSPACE)
+                .count();
+            Some(shell_exit_capture(
+                tool,
+                captured[rounds.min(captured.len() - 1)],
+            ))
+        })
+    }
+
+    /// A person's order is typed and submitted, with no other key, on a
+    /// screen clank cannot read (a dialog over Claude's input, Codex's
+    /// input with no end, agy 1.6.1's model picker, a dump that never
+    /// came), into a harness with no reader, and after a draft.
+    #[tokio::test(start_paused = true)]
+    async fn a_persons_order_is_typed_and_submitted_whatever_the_screen_shows() {
+        let screens: Vec<(Tool, Option<String>)> = vec![
+            (Tool::Claude, Some("❯ old\n╭ Allow? ╮".to_string())),
+            (Tool::Claude, None),
+            (Tool::Codex, Some("› \n never ends".to_string())),
+            (Tool::Codex, None),
+            (Tool::Agy, Some(model_picker())),
+            (Tool::Agy, None),
+            (Tool::Grok, None),
+            (Tool::OpenCode, None),
+            (Tool::Claude, Some(claude(&["❯ half a thought"]))),
+            (Tool::Codex, Some(codex(&["› half a thought"]))),
+            (Tool::Agy, Some(agy(&[">  half a thought"]))),
+        ];
+        for (tool, screen) in screens {
+            let shown = screen.clone();
+            let h = Harness::new(tool).screen(move |_| shown.clone());
+            assert!(say(&h, "x").await.is_ok(), "{tool:?} {screen:?}");
+            let submit = match tool {
+                Tool::Codex => KITTY_ENTER,
+                _ => ENTER,
+            };
+            assert_eq!(h.keys(), [TEXT, submit], "{tool:?} {screen:?}");
+            assert_eq!(typed(&h), ["x"], "{tool:?} {screen:?}");
+        }
+    }
+
+    /// The screens a person's order types through that the other tests do
+    /// not already put to the automatic paths, an unrecognised agy 1.6.1
+    /// screen and a draft, refuse every one of them, typing nothing.
+    #[tokio::test(start_paused = true)]
+    async fn the_automatic_paths_refuse_the_screens_a_person_types_through() {
+        for (tool, screen) in [
+            (Tool::Agy, model_picker()),
+            (Tool::Claude, claude(&["❯ half a thought"])),
+            (Tool::Codex, codex(&["› half a thought"])),
+            (Tool::Agy, agy(&[">  half a thought"])),
+        ] {
+            for path in PATHS {
+                let shown = screen.clone();
+                let h = Harness::new(tool).screen(move |_| Some(shown.clone()));
+                assert_eq!(path.send(&h, "x").await, Got::NotSent, "{tool:?} {path:?}");
+                assert!(h.keys().is_empty(), "{tool:?} {path:?}");
+            }
+        }
+    }
+
+    /// Shell mode, as Claude Code 2.1.353, agy 1.6.1 and Codex 0.179.0
+    /// drew it, is left before the words go in: one round of the exit keys
+    /// for a one-line command, a round a line for two, and the words then
+    /// typed and submitted once. An older Codex's `!` draft is left the
+    /// same way.
+    #[tokio::test(start_paused = true)]
+    async fn a_persons_order_leaves_shell_mode_before_typing() {
+        let one: &'static [&'static str] = &["bang-git", "after-exit"];
+        let two: &'static [&'static str] = &[
+            "bang-multiline",
+            "bang-multiline-after",
+            "bang-multiline-after2",
+        ];
+        for tool in [Tool::Claude, Tool::Agy, Tool::Codex] {
+            for (captured, rounds) in [(one, 1), (two, 2)] {
+                let h = leaving(tool, captured);
+                assert!(say(&h, "hello").await.is_ok(), "{tool:?} {captured:?}");
+                let mut keys: Vec<String> = [CTRL_U, BACKSPACE]
+                    .repeat(rounds)
+                    .into_iter()
+                    .map(String::from)
+                    .collect();
+                let submit = match tool {
+                    Tool::Codex => KITTY_ENTER,
+                    _ => ENTER,
+                };
+                keys.extend([TEXT.to_string(), submit.to_string()]);
+                assert_eq!(h.keys(), keys, "{tool:?} {captured:?}");
+                assert_eq!(typed(&h), ["hello"], "{tool:?} {captured:?}");
+            }
+        }
+        let h = Harness::new(Tool::Codex).screen(|s| {
+            Some(match s.count(BACKSPACE) {
+                0 => codex(&["› !git push"]),
+                _ => codex(&["› "]),
             })
-            .await,
+        });
+        assert!(say(&h, "hello").await.is_ok());
+        assert_eq!(h.keys(), [CTRL_U, BACKSPACE, TEXT, KITTY_ENTER]);
+    }
+
+    /// A shell mode still drawn after every round is reported as an order
+    /// of unknown effect, its words never typed.
+    #[tokio::test(start_paused = true)]
+    async fn a_shell_mode_not_left_is_reported_and_never_typed_into() {
+        let stuck = leaving(Tool::Claude, &["bang-git"]);
+        assert!(matches!(
+            say(&stuck, "hello").await,
             Err(PaneWrite::Unknown(_))
         ));
+        assert_eq!(stuck.count_keys(CTRL_U), SHELL_EXIT_ROUNDS);
+        assert!(typed(&stuck).is_empty());
+        assert_eq!(stuck.count_keys(ENTER), 0);
+    }
+
+    /// Once shell mode was read, a screen that turns unreadable after the
+    /// exit keys (agy 1.6.1's model picker, Codex 0.179's ruled input with
+    /// its glyph gone, no dump at all) is no sign it was left: the order
+    /// ends there as of unknown effect, with no further round and its
+    /// words never typed.
+    #[tokio::test(start_paused = true)]
+    async fn an_input_unreadable_after_the_shell_exit_gets_nothing_typed() {
+        let codex_lost = shell_exit_capture(Tool::Codex, "after-exit").replace('›', " ");
+        let after: [(Tool, Option<String>); 3] = [
+            (Tool::Agy, Some(model_picker())),
+            (Tool::Codex, Some(codex_lost)),
+            (Tool::Claude, None),
+        ];
+        for (tool, after) in after {
+            let h = Harness::new(tool).screen(move |s| match s.count(BACKSPACE) {
+                0 => Some(shell_exit_capture(tool, "bang-git")),
+                _ => after.clone(),
+            });
+            assert!(
+                matches!(say(&h, "hello").await, Err(PaneWrite::Unknown(_))),
+                "{tool:?}"
+            );
+            assert_eq!(h.keys(), [CTRL_U, BACKSPACE], "{tool:?}");
+        }
+    }
+
+    /// Codex 0.179's input out of shell mode, empty, is what lets a
+    /// person's order through after the exit keys; to every automatic path
+    /// the same screen is still one to refuse.
+    #[tokio::test(start_paused = true)]
+    async fn codex_0_179s_input_is_read_only_for_a_persons_order() {
+        let h = leaving(Tool::Codex, &["bang-git", "after-exit"]);
+        assert!(say(&h, "hello").await.is_ok());
+        assert_eq!(h.keys(), [CTRL_U, BACKSPACE, TEXT, KITTY_ENTER]);
+        for path in PATHS {
+            let h = Harness::new(Tool::Codex)
+                .screen(|_| Some(shell_exit_capture(Tool::Codex, "after-exit")));
+            assert_eq!(path.send(&h, "x").await, Got::NotSent, "{path:?}");
+            assert!(h.keys().is_empty(), "{path:?}");
+        }
+    }
+
+    /// An order is refused only while nothing of it ran: a failure at the
+    /// shell exit's first key, or at the text where no exit was needed,
+    /// keeps its class; one between the exit and the text, or between the
+    /// text and its submit key, is `Unknown`, even when its own write never
+    /// started.
+    #[tokio::test(start_paused = true)]
+    async fn an_order_is_refused_only_before_its_first_write_ran() {
+        type How = fn(&str) -> PaneWrite;
+        let not_started: How = |why| PaneWrite::NotStarted(why.into());
+        let unknown: How = |why| PaneWrite::Unknown(why.into());
+        let idle = || Harness::new(Tool::Claude);
+        let shell = || leaving(Tool::Claude, &["bang-git", "after-exit"]);
+        for (name, mut h, at, how, refused) in [
+            ("before the text", idle(), 0, not_started, true),
+            ("the text, unknown", idle(), 0, unknown, false),
+            ("between text and submit", idle(), 1, not_started, false),
+            ("before the exit", shell(), 0, not_started, true),
+            ("the exit, unknown", shell(), 0, unknown, false),
+            ("within the exit", shell(), 1, not_started, false),
+            ("between exit and text", shell(), 2, not_started, false),
+            ("between text and submit", shell(), 3, not_started, false),
+        ] {
+            h.answer = Box::new(move |n| if n == at { Err(how("gone")) } else { Ok(()) });
+            let said = say(&h, "hello").await;
+            assert!(said.is_err(), "{name}");
+            assert_eq!(
+                matches!(said, Err(PaneWrite::NotStarted(_))),
+                refused,
+                "{name}: {said:?}"
+            );
+            assert_eq!(
+                h.keys().len(),
+                at + 1,
+                "{name}: nothing follows the failure"
+            );
+        }
     }
 
     /// Two sequences on one pane, one ordinary and one a user command, each
@@ -2143,7 +2454,7 @@ mod tests {
                     let term = Logged(log, who);
                     run_sync(async {
                         if who == "ordinary" {
-                            say_on(&term, "7", Tool::Claude, &Admitted::new("x"))
+                            say_on(&term, "7", Tool::Claude, &Admitted::new("x"), &person())
                                 .await
                                 .unwrap();
                         } else {
