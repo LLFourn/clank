@@ -18,6 +18,7 @@ node messages.js
 node send.js
 node actions.js
 node upgrade.js
+node scroll.js
 ```
 
 `check.js` covers the header, the picker and the draft; `bridge.js` covers multi-megabyte frames, full retained transcript display,
@@ -62,6 +63,16 @@ notice names what else waits for a restart and what a restart costs;
 refusing everything, Send and Stop are withdrawn and a keyboard submit
 sends nothing; a status frame that does not say is warned about rather
 than trusted; and the notice stays off the composer at 390px.
+
+`scroll.js` checks that the transcript moves only when its reader asks: turns
+that arrived while a view was hidden open at the bottom; a follower stays at
+the bottom through an image loading after the paint, a smaller viewport, a
+growing composer and content shrinking; a reader stays on the turn they are on
+(within 1px of its on-screen offset) through appends, a status and pane
+refresh, eviction above, a run re-keyed under them, the turn itself vanishing
+and a trip to Terminal and back; wheel, keyboard, touch and scrollbar each
+leave following and return to it; and a new bound session starts at the
+bottom. It launches chromium with scrollbars shown so one can be dragged.
 
 `messages.js` checks the real page's event timeline against synthetic custody
 rows: the mail badge, an external reply's sent marker and destination, escaped
