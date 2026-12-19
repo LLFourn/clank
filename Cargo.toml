@@ -11,6 +11,12 @@ repository = "https://github.com/LLFourn/clank"
 [workspace.lints.rust]
 unsafe_code = "deny"
 
+# Full debuginfo made each test link spend 10-20 s more in dsymutil (see
+# .cargo/config.toml); limited keeps line tables and full function paths,
+# so panics and backtraces still name the place.
+[profile.dev]
+debug = "limited"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
