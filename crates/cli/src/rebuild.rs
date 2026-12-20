@@ -209,6 +209,11 @@ fn fold_events_recording(
 /// (`state_cache::write` is itself idempotent: an existing checkpoint
 /// file is left in place.)
 fn persist_checkpoints(repo_root: &Path, checkpoints: &[PendingCheckpoint]) {
+    // A replaced build's fold may differ from the installed one's under the
+    // same cache format.
+    let Some(_upkeep) = crate::upgrade::upkeep() else {
+        return;
+    };
     for cp in checkpoints {
         if let Err(e) = state_cache::write(repo_root, &cp.state, cp.depth) {
             tracing::warn!(
@@ -232,6 +237,9 @@ fn persist_checkpoints(repo_root: &Path, checkpoints: &[PendingCheckpoint]) {
 /// two branches checkpointed at the same depth, both go — worth
 /// at most a re-fold.
 fn prune_checkpoints(repo_root: &Path, tip_depth: u64) {
+    let Some(_upkeep) = crate::upgrade::upkeep() else {
+        return;
+    };
     let checkpoints = state_cache::list_checkpoints(repo_root);
     let depths: Vec<u64> = checkpoints.iter().map(|c| c.depth).collect();
     let deletions = clank_core::checkpoint::prune_plan(&depths, tip_depth);

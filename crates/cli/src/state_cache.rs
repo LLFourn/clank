@@ -120,7 +120,9 @@ pub struct CheckpointRef {
 }
 
 /// Try to load the checkpoint `cp` refers to. Any error path
-/// removes the offending file before returning.
+/// removes the offending file before returning, unless this process's
+/// build has been replaced: what it cannot read may be the installed
+/// build's.
 pub fn try_load(repo_root: &Path, cp: &CheckpointRef) -> Result<Option<RepoState>, CacheError> {
     let path = cache_file_for(repo_root, &cp.sha, cp.depth);
     match try_load_inner(&path, &cp.sha) {
@@ -130,7 +132,9 @@ pub fn try_load(repo_root: &Path, cp: &CheckpointRef) -> Result<Option<RepoState
             fold: payload.fold,
         })),
         Err(e) => {
-            let _ = fs::remove_file(&path);
+            if let Some(_upkeep) = crate::upgrade::upkeep() {
+                let _ = fs::remove_file(&path);
+            }
             Err(e)
         }
     }
@@ -556,6 +560,26 @@ mod tests {
         fs::write(&path, &bytes).unwrap();
         let _ = try_load(dir.path(), &cp_for(&state, 3)).unwrap_err();
         assert!(!path.exists());
+    }
+
+    /// A replaced build still reports the checkpoint it cannot read, and
+    /// leaves the file to the installed build, which may read it.
+    #[test]
+    fn a_replaced_build_reports_an_unreadable_checkpoint_and_keeps_it() {
+        use crate::upgrade::tests::{AsProcess, Installed};
+        let dir = fresh_repo();
+        let state = synth_state(dir.path());
+        write(dir.path(), &state, 3).unwrap();
+        let path = cache_file_for(dir.path(), state.head.as_ref().unwrap(), 3);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[0] = b'X';
+        fs::write(&path, &bytes).unwrap();
+        let installed = Installed::current();
+        let authority = installed.authority();
+        let _as = AsProcess::of(&authority);
+        installed.replace(1);
+        let _ = try_load(dir.path(), &cp_for(&state, 3)).unwrap_err();
+        assert!(path.exists());
     }
 
     #[test]

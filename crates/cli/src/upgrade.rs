@@ -81,7 +81,6 @@ struct Inner {
     /// read proves nothing, so it neither sets nor clears this.
     installed: Option<Build>,
     in_flight: usize,
-    refused: u64,
     /// What the last [`Mover`] pass found this process hosting.
     hosting: Hosting,
     /// Changes heard at the installation by any subscription's watch.
@@ -97,7 +96,6 @@ impl std::fmt::Debug for Inner {
             .field("seen", &self.seen)
             .field("installed", &self.installed)
             .field("in_flight", &self.in_flight)
-            .field("refused", &self.refused)
             .field("hosting", &self.hosting)
             .field("subscribers", &self.subscribers.len())
             .finish()
@@ -155,7 +153,6 @@ impl Authority {
             seen: None,
             installed: None,
             in_flight: 0,
-            refused: 0,
             hosting: Hosting::Nothing,
             heard: Arc::default(),
             subscribers: Vec::new(),
@@ -262,13 +259,6 @@ impl Authority {
         }
     }
 
-    /// How many permits have been refused so far. A process that stays
-    /// up while stale compares this around what a person asked of it, so
-    /// a refusal is said on screen whoever swallowed its error.
-    pub fn refusals(&self) -> u64 {
-        self.inner().refused
-    }
-
     /// What the last look found at the installation, for a process that
     /// reports it.
     pub fn seen(&self) -> Option<Install> {
@@ -282,11 +272,25 @@ impl Authority {
         let mut inner = self.inner();
         inner.look();
         if let Some(installed) = inner.installed.clone() {
-            inner.refused += 1;
+            refused_here();
             return Err(Stale { installed });
         }
         inner.in_flight += 1;
         Ok(Permit(self.0.clone()))
+    }
+
+    /// Look, then begin upkeep nobody asked for that a replaced build
+    /// skips: a convergence, a cache, a published copy of what this process
+    /// shows. `None` once a different build is installed. Unlike
+    /// [`Self::permit`] the skip is never a refusal, even under [`asking`].
+    pub fn upkeep(&self) -> Option<Permit> {
+        let mut inner = self.inner();
+        inner.look();
+        if inner.installed.is_some() {
+            return None;
+        }
+        inner.in_flight += 1;
+        Some(Permit(self.0.clone()))
     }
 
     /// Look, then begin carrying a person's input from the remote this
@@ -299,7 +303,7 @@ impl Authority {
         let mut inner = self.inner();
         inner.look();
         if let Some(stale) = inner.remote_input_refused() {
-            inner.refused += 1;
+            refused_here();
             return Err(stale);
         }
         inner.in_flight += 1;
@@ -473,6 +477,67 @@ pub fn process() -> Authority {
 /// through [`remote_input`] instead.
 pub fn writing() -> Result<Permit, Stale> {
     process().permit()
+}
+
+tokio::task_local! {
+    static ASKED: Asked;
+}
+
+#[derive(Default)]
+struct Asked {
+    open: std::cell::Cell<bool>,
+    refused: std::cell::Cell<bool>,
+}
+
+fn refused_here() {
+    let _ = ASKED.try_with(|asked| {
+        if asked.open.get() {
+            asked.refused.set(true);
+        }
+    });
+}
+
+/// Run `task` so that what a person asks of it can be told apart from
+/// everything else the process does: see [`asking`].
+pub async fn attributing<F: std::future::Future>(task: F) -> F::Output {
+    ASKED.scope(Asked::default(), task).await
+}
+
+/// Begin handling what a person asked, on a task run by [`attributing`].
+/// Until the guard drops, a permit refused on this task, on whichever
+/// thread it runs, is refused to that person. Refusals on other tasks and
+/// threads never are: they are this process's own work, not something
+/// asked of it. Outside [`attributing`] nothing is attributed.
+pub fn asking() -> Asking {
+    let _ = ASKED.try_with(|asked| {
+        asked.open.set(true);
+        asked.refused.set(false);
+    });
+    Asking(())
+}
+
+/// What a person asked, being handled: see [`asking`].
+pub struct Asking(());
+
+impl Asking {
+    /// Whether anything asked so far was refused for a newer build.
+    pub fn refused(&self) -> bool {
+        ASKED.try_with(|asked| asked.refused.get()).unwrap_or(false)
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        let _ = ASKED.try_with(|asked| {
+            asked.open.set(false);
+            asked.refused.set(false);
+        });
+    }
+}
+
+/// Begin this process's upkeep. See [`Authority::upkeep`].
+pub fn upkeep() -> Option<Permit> {
+    process().upkeep()
 }
 
 /// Begin carrying a person's input from this process's remote to an
@@ -809,6 +874,16 @@ pub(crate) mod tests {
         }
     }
 
+    /// Run `f` as what a person asked, on a task of its own: whether it
+    /// was refused anything.
+    pub(crate) fn asked<R>(f: impl FnOnce() -> R) -> bool {
+        ASKED.sync_scope(Asked::default(), || {
+            let asking = asking();
+            f();
+            asking.refused()
+        })
+    }
+
     /// A fixture installation whose build a test replaces.
     pub(crate) struct Installed {
         _dir: tempfile::TempDir,
@@ -1131,22 +1206,81 @@ pub(crate) mod tests {
         drop(input);
         assert!(matches!(authority.standing(), Standing::Replaceable { .. }));
 
-        let refused = authority.refusals();
         assert_eq!(mover.pass(Hosting::Typing, never), Pass::Held);
-        assert!(authority.remote_input().is_err());
+        assert!(
+            asked(|| authority.remote_input().is_err()),
+            "said as refused"
+        );
         assert_eq!(authority.remote_reach(), RemoteReach::Nothing);
         assert!(matches!(
             mover.pass(Hosting::Nothing, |_| std::io::Error::other("no exec")),
             Pass::Failed { .. }
         ));
         assert!(authority.remote_input().is_err());
-        assert_eq!(authority.refusals(), refused + 2);
 
         mover.pass(Hosting::Remote, never);
         assert!(authority.remote_input().is_ok(), "kept up for it again");
         installed.install(crate::build_stamp::running());
         mover.pass(Hosting::Nothing, never);
         assert!(authority.remote_input().is_ok());
+    }
+
+    /// Upkeep runs as work in flight while current, and on a replaced
+    /// build, even one kept up for its remote, is skipped and is no refusal
+    /// of what a person asked; a write asked for is one.
+    #[test]
+    fn a_replaced_build_skips_its_upkeep_without_counting_a_refusal() {
+        let installed = Installed::current();
+        let authority = installed.authority();
+        let mut mover = Mover::new(authority.clone());
+        let upkeep = authority.upkeep().expect("current");
+        installed.replace(1);
+        assert!(matches!(
+            authority.look(),
+            Standing::Quiescing { in_flight: 1, .. }
+        ));
+        drop(upkeep);
+
+        assert_eq!(mover.pass(Hosting::Remote, never), Pass::Held);
+        assert!(!asked(|| assert!(authority.upkeep().is_none())));
+        assert!(asked(|| assert!(authority.permit().is_err())));
+        assert!(matches!(authority.standing(), Standing::Replaceable { .. }));
+    }
+
+    /// A refusal is the asking person's only on the task handling what
+    /// they asked, while it handles it, across the task's awaits: a refusal
+    /// on another thread, or on that task before or after, is not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refusal_is_the_persons_only_on_the_task_handling_their_ask() {
+        let installed = Installed::current();
+        let authority = installed.authority();
+        installed.replace(1);
+        attributing(async {
+            assert!(authority.permit().is_err());
+            let asking = asking();
+            let elsewhere = authority.clone();
+            std::thread::spawn(move || assert!(elsewhere.permit().is_err()))
+                .join()
+                .unwrap();
+            let spawned = authority.clone();
+            tokio::spawn(async move { assert!(spawned.permit().is_err()) })
+                .await
+                .unwrap();
+            assert!(!asking.refused(), "background work read as asked");
+            tokio::task::yield_now().await;
+            assert!(authority.permit().is_err());
+            tokio::task::yield_now().await;
+            assert!(asking.refused());
+            drop(asking);
+            assert!(authority.permit().is_err());
+            assert!(!asking_now_refused());
+        })
+        .await;
+        assert!(!asking().refused(), "nothing is attributed outside a scope");
+    }
+
+    fn asking_now_refused() -> bool {
+        asking().refused()
     }
 
     /// Every kind of shared durable state sits behind the one authority:

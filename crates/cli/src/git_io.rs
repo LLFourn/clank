@@ -2698,6 +2698,15 @@ fn read_git_stdout(repo: &Path, args: &[&str]) -> Result<Vec<u8>, GitIoError> {
     Ok(out.stdout)
 }
 
+/// `git worktree list --porcelain`: the main worktree first, then every
+/// linked one. A subprocess because callers parse git's porcelain text;
+/// rebuilding it from gix's worktree proxies is the same future work as
+/// the reads above.
+pub fn worktree_list_porcelain(repo: &Path) -> Result<String, GitIoError> {
+    let stdout = read_git_stdout(repo, &["worktree", "list", "--porcelain"])?;
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
+
 /// `git diff-tree --no-commit-id --name-status [-M] -r HEAD` → the
 /// non-empty `<status>\t<path>[\t<path2>]` lines. `detect_renames`
 /// adds `-M`. Used by `purge --amend` and `unfinish`'s finish-shape

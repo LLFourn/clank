@@ -308,8 +308,7 @@ fn validated_clone_fork(main_root: &Path, name: &str) -> Option<PathBuf> {
 /// not being a fork.
 fn linked_worktree_on_branch(repo: &Path, name: &str) -> anyhow::Result<Option<PathBuf>> {
     let main = canonical(&main_repo_root(repo)?);
-    let stdout =
-        crate::git_plumbing::worktree_list_porcelain(repo).context("resolving worktrees")?;
+    let stdout = crate::git_io::worktree_list_porcelain(repo).context("resolving worktrees")?;
     Ok(parse_worktrees(&stdout)
         .into_iter()
         .find(|(path, branch)| *branch == name && canonical(Path::new(path)) != main)
@@ -498,7 +497,7 @@ pub fn list_forks(repo: &Path) -> anyhow::Result<Vec<(ForkKind, String, PathBuf)
             out.push((ForkKind::Clone, name.to_string(), path.clone()));
         }
     }
-    let stdout = crate::git_plumbing::worktree_list_porcelain(repo)?;
+    let stdout = crate::git_io::worktree_list_porcelain(repo)?;
     let main_c = canonical(&main);
     for (path, branch) in parse_worktrees(&stdout) {
         if canonical(Path::new(&path)) != main_c {
@@ -1219,8 +1218,8 @@ pub(crate) fn fetch_pr_head(source: &Path, pr: u32) -> anyhow::Result<String> {
 /// flat under `<main>/.clank/worktrees/` instead of nesting under the
 /// current one (fork-worktree-nesting).
 pub(crate) fn main_repo_root(repo: &Path) -> anyhow::Result<PathBuf> {
-    let stdout = crate::git_plumbing::worktree_list_porcelain(repo)
-        .context("resolving the main worktree")?;
+    let stdout =
+        crate::git_io::worktree_list_porcelain(repo).context("resolving the main worktree")?;
     let path = stdout
         .lines()
         .next()
@@ -1247,8 +1246,7 @@ fn resolve_dest(path_arg: Option<&Path>, default: PathBuf, cwd: &Path) -> PathBu
 /// idempotent re-fork from a genuine collision (open-and-fork-
 /// idempotent Part 4).
 fn registered_worktree_branch(repo: &Path, worktree_path: &Path) -> anyhow::Result<Option<String>> {
-    let stdout =
-        crate::git_plumbing::worktree_list_porcelain(repo).context("resolving worktrees")?;
+    let stdout = crate::git_io::worktree_list_porcelain(repo).context("resolving worktrees")?;
     // git records worktree paths absolute + symlink-resolved, so a
     // symlinked or `..`-laden `dest` won't match textually —
     // canonicalize both sides before comparing (codex d86f702).
@@ -2049,7 +2047,7 @@ detached
         .expect("a clean worktree fork removes");
 
         assert!(!dest.exists(), "the worktree directory is gone");
-        let branches = crate::git_plumbing::worktree_list_porcelain(repo).unwrap();
+        let branches = crate::git_io::worktree_list_porcelain(repo).unwrap();
         assert!(!branches.contains("worktrees/wt"), "and is deregistered");
         let out = std::process::Command::new("git")
             .arg("-C")

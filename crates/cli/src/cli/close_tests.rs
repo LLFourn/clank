@@ -1038,7 +1038,7 @@ fn on_roster(dir: &Path) {
 
 fn deregistered_keeping_its_branch(main: &Path, fork: &Path, branch: &str) {
     assert!(!fork.exists());
-    let listed = crate::git_plumbing::worktree_list_porcelain(main).unwrap();
+    let listed = crate::git_io::worktree_list_porcelain(main).unwrap();
     assert!(!listed.contains(branch), "{listed}");
     assert!(crate::git_io::branch_tip(main, branch).is_some());
 }

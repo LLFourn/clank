@@ -433,6 +433,7 @@ impl BridgeInstance {
             }
         };
         let (verify_tx, verify_rx) = tokio::sync::mpsc::unbounded_channel();
+        let site = super::Site::of(&repo);
         let backend = Arc::new(
             super::repo_session::RepoSession::new(
                 repo.clone(),
@@ -445,7 +446,8 @@ impl BridgeInstance {
             )
             .with_questions(questions.clone())
             .with_claude_questions(claude_questions.clone())
-            .with_verify(verify_tx),
+            .with_verify(verify_tx)
+            .with_site(site.clone()),
         );
         let mut tasks = JoinSet::new();
         let (attached_tx, mut attached_rx) =
@@ -497,7 +499,8 @@ impl BridgeInstance {
             attached_tx,
             cancelled,
         ));
-        let builder = SiteBuilder::start(repo.clone(), home.clone());
+        let builder =
+            SiteBuilder::start(repo.clone(), home.clone(), site, crate::upgrade::process());
         let mut instance = Self {
             url,
             public_url: ready.public_url,
@@ -596,6 +599,12 @@ impl BridgeInstance {
         if let Some(builder) = &self.builder {
             builder.request();
         }
+    }
+
+    /// The status the page was last sent.
+    #[cfg(test)]
+    pub(crate) fn published_status(&self) -> Option<serde_json::Value> {
+        self.feed.snapshot().status
     }
 
     /// What the owned host would have its owner told now.
