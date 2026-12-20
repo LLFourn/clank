@@ -4,9 +4,11 @@
 //!
 //! Claude writes a `user` record when it takes a prompt idle and a
 //! `queue-operation` enqueue when it takes one busy, each holding the whole
-//! text; Codex's rollout records a `user_message`. agy writes a
-//! `USER_INPUT` step when the prompt's turn starts, so a prompt queued
-//! behind a running turn is recorded only once that turn is over (1.5.30,
+//! text. Codex's rollout records an `item_completed` event whose item is
+//! the `UserMessage` (0.149.0 to 0.179.0; no rollout on this machine holds
+//! a `user_message` event), and agy a `USER_INPUT` step, each when the
+//! prompt's turn starts, so a prompt queued behind a running turn is
+//! recorded only once that turn is over (agy 1.5.30, Codex 0.179.0;
 //! `docs/harness-support.toml`). Nothing else here says a prompt arrived.
 
 use clank_core::Tool;
@@ -250,11 +252,19 @@ pub(crate) fn input(tool: Tool, line: &str) -> Option<String> {
         Tool::Claude => claude_input(&v)?,
         Tool::Codex => {
             if v.get("type")?.as_str()? != "event_msg"
-                || v.pointer("/payload/type")?.as_str()? != "user_message"
+                || v.pointer("/payload/type")?.as_str()? != "item_completed"
+                || v.pointer("/payload/item/type")?.as_str()? != "UserMessage"
             {
                 return None;
             }
-            v.pointer("/payload/message")?.as_str()?.to_string()
+            // A typed prompt was one text element every time it was
+            // recorded; a message with more holds what clank never types.
+            match v.pointer("/payload/item/content")?.as_array()?.as_slice() {
+                [only] if only.get("type")?.as_str()? == "text" => {
+                    only.get("text")?.as_str()?.to_string()
+                }
+                _ => return None,
+            }
         }
         Tool::Agy => {
             if v.get("type")?.as_str()? != "USER_INPUT" || v.get("status")?.as_str()? != "DONE" {
@@ -375,11 +385,22 @@ pub(crate) mod fixtures {
         .to_string()
     }
 
-    /// Codex's record of a prompt.
+    /// Codex's record of a prompt, as 0.179.0 wrote one
+    /// (tests/fixtures/codex_screens/0.179.0/rollout-prompts.jsonl).
     pub(crate) fn codex_user(text: &str) -> String {
         serde_json::json!({
+            "timestamp": "2026-12-20T00:02:38.462Z",
             "type": "event_msg",
-            "payload": {"type": "user_message", "message": text},
+            "payload": {
+                "type": "item_completed",
+                "thread_id": "01a290c0-a06a-7b93-a738-c82418e928bb",
+                "turn_id": "01a290c1-edb6-72d3-ac63-d573c777fcd6",
+                "item": {
+                    "type": "UserMessage",
+                    "id": "01a290c1-eefe-7f52-bc66-71eb5ba8432a",
+                    "content": [{"type": "text", "text": text, "text_elements": []}],
+                },
+            },
         })
         .to_string()
     }
@@ -566,7 +587,9 @@ mod tests {
     }
 
     /// A person's prompt, taken idle or busy, is input; hook feedback, a
-    /// compaction summary, a task notification and a tool result are not.
+    /// compaction summary, a task notification, a tool result, a Codex
+    /// message of anything but one text element, and a Codex item that is
+    /// not the user's message, are not.
     #[test]
     fn only_a_prompt_is_input() {
         assert_eq!(
@@ -592,6 +615,26 @@ mod tests {
             assert_eq!(input(Tool::Claude, &line), None, "{line}");
         }
         assert_eq!(input(Tool::Codex, &claude_user("hi")), None);
+        let item = |content: serde_json::Value| {
+            serde_json::json!({
+                "type": "event_msg",
+                "payload": {"type": "item_completed", "item": {"type": "UserMessage", "content": content}},
+            })
+            .to_string()
+        };
+        for content in [
+            serde_json::json!([{"type": "text", "text": "hi"}, {"type": "text", "text": "there"}]),
+            serde_json::json!([{"type": "text", "text": "hi"}, {"type": "image", "url": "x"}]),
+            serde_json::json!([{"type": "image", "text": "hi"}]),
+        ] {
+            assert_eq!(
+                input(Tool::Codex, &item(content.clone())),
+                None,
+                "{content}"
+            );
+        }
+        let agent = codex_user("hi").replace("UserMessage", "AgentMessage");
+        assert_eq!(input(Tool::Codex, &agent), None);
         assert_eq!(input(Tool::Agy, &agy_user("hi")).as_deref(), Some("hi"));
         assert_eq!(
             input(Tool::Agy, &agy_user("line one\nline two")).as_deref(),
@@ -607,6 +650,42 @@ mod tests {
             assert_eq!(input(Tool::Agy, line), None, "{line}");
         }
         assert_eq!(input(Tool::Agy, &codex_user("hi")), None);
+    }
+
+    /// Codex 0.179.0's rollout, as it recorded seven prompts typed the ways
+    /// clank types them (tests/fixtures/codex_screens/0.179.0/CONDITIONS),
+    /// yields each prompt once, in order, its leading whitespace gone and
+    /// its line break kept: the `UserMessage` items, and not the
+    /// `response_item` carrying the same words, the agent's message or the
+    /// turn events between them.
+    #[test]
+    fn codex_0_179s_record_yields_each_prompt_once() {
+        let rollout = std::fs::read_to_string(format!(
+            "{}/tests/fixtures/codex_screens/0.179.0/rollout-prompts.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let got: Vec<String> = rollout
+            .lines()
+            .filter_map(|l| input(Tool::Codex, l))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "Reply with just the word OK.",
+                "Clank has pending events for this session. This is only a delivery test: \
+                 reply with just the word OK and run nothing.",
+                "two-space lead (delivery test, reply OK)\nsecond line of the same prompt",
+                "Write the numbers 1 to 80, one per line, with no tools and nothing else.",
+                "say PING-QUEUED (delivery test)",
+                "Write the numbers 1 to 120, one per line, with no tools and nothing else.",
+                "Woken after an interrupt (delivery test): reply with just OK.",
+            ]
+        );
+        assert!(is_payload(
+            "  two-space lead (delivery test, reply OK)\nsecond line of the same prompt",
+            &got[2]
+        ));
     }
 
     /// Claude's paste wrapping comes off, at the start, in the middle with

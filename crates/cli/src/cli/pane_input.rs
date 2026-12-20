@@ -1081,7 +1081,7 @@ pub(crate) async fn type_user_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::composer::fixtures::{agy, claude, codex};
+    use crate::cli::composer::fixtures::{agy, claude, codex, codex_0_179};
     use crate::cli::prompt_record::{
         self,
         fixtures::{agy_user, claude_enqueue, claude_user, codex_user},
@@ -2369,19 +2369,109 @@ mod tests {
         }
     }
 
-    /// Codex 0.179's input out of shell mode, empty, is what lets a
-    /// person's order through after the exit keys; to every automatic path
-    /// the same screen is still one to refuse.
+    /// A Codex 0.179.0 pane whose screen is the capture `before` until the
+    /// first Esc and `after` from then on, its record the default.
+    fn codex_0_179_pane(before: &'static str, after: &'static str) -> Harness {
+        Harness::new(Tool::Codex).screen(move |s| {
+            Some(codex_0_179(match s.count(ESC) {
+                0 => before,
+                _ => after,
+            }))
+        })
+    }
+
+    /// Codex 0.179.0's empty input, as captured idle after a turn and after
+    /// the Esc an interrupting path sends, or while a turn runs and after
+    /// the Esc that interrupted it: every path types the message once,
+    /// submits it with its own key once, and the record, written as 0.179.0
+    /// writes one, confirms it.
     #[tokio::test(start_paused = true)]
-    async fn codex_0_179s_input_is_read_only_for_a_persons_order() {
-        let h = leaving(Tool::Codex, &["bang-git", "after-exit"]);
-        assert!(say(&h, "hello").await.is_ok());
-        assert_eq!(h.keys(), [CTRL_U, BACKSPACE, TEXT, KITTY_ENTER]);
+    async fn codex_0_179s_empty_input_is_typed_into_and_confirmed() {
+        for (before, after) in [
+            ("50-idle-after-turn", "50-after-idle-esc"),
+            ("50-running-empty-input", "50-after-running-esc"),
+        ] {
+            for path in PATHS {
+                let h = codex_0_179_pane(before, after);
+                assert_eq!(
+                    path.send(&h, PAYLOAD).await,
+                    Got::Delivered(Delivered::Whole),
+                    "{before} {path:?}"
+                );
+                assert_eq!(
+                    h.keys(),
+                    path.then(Tool::Codex, &[TEXT, path.submit_key(Tool::Codex)]),
+                    "{before} {path:?}"
+                );
+                assert_eq!(typed(&h), [format!(" {PAYLOAD}")], "{before} {path:?}");
+            }
+        }
+    }
+
+    /// Codex 0.179.0 screens captured with a draft, idle or while a turn
+    /// runs, in shell mode, under the launch notice, with the slash menu
+    /// or the model picker open, and browsing past prompts: every path is
+    /// refused before any key.
+    #[tokio::test(start_paused = true)]
+    async fn codex_0_179s_other_inputs_get_no_write_at_all() {
+        for name in [
+            "50-draft-single",
+            "50-running-draft",
+            "120-bang-echo-hi",
+            "50-launch-notice",
+            "50-slash-menu",
+            "50-model-picker",
+            "50-browsing",
+        ] {
+            for path in PATHS {
+                let h = codex_0_179_pane(name, name);
+                assert_eq!(
+                    path.send(&h, PAYLOAD).await,
+                    Got::NotSent,
+                    "{name} {path:?}"
+                );
+                assert!(h.keys().is_empty(), "{name} {path:?}");
+            }
+        }
+    }
+
+    /// An idle Codex 0.179.0 whose Esc lands on an input already armed by
+    /// someone's Esc browses past prompts, where typed letters move and
+    /// Enter rewinds: the interrupting paths send nothing after their Esc,
+    /// and say so as an unconfirmed message.
+    #[tokio::test(start_paused = true)]
+    async fn codex_0_179_browsing_after_the_interrupt_gets_nothing_typed() {
+        let text = Admitted::new(PAYLOAD);
+        for path in [Path::Wake, Path::Nudge] {
+            let h = codex_0_179_pane("50-after-idle-esc", "50-browsing");
+            let tried = match path {
+                Path::Wake => {
+                    interrupt_and_submit_on(&h, &mut reading(&h), target(Tool::Codex), &text).await
+                }
+                _ => interrupt_then_type(&h, &mut reading(&h), target(Tool::Codex), &text).await,
+            };
+            assert!(
+                matches!(tried, Err(Unconfirmed::Submit(_))),
+                "{path:?}: {tried:?}"
+            );
+            assert_eq!(h.keys(), [ESC], "{path:?}");
+        }
+    }
+
+    /// Typed into Codex 0.179.0's empty input and submitted, with no record
+    /// of it in time: the outcome is indeterminate and nothing is sent
+    /// again.
+    #[tokio::test(start_paused = true)]
+    async fn codex_0_179s_unrecorded_submit_is_not_replayed() {
         for path in PATHS {
-            let h = Harness::new(Tool::Codex)
-                .screen(|_| Some(shell_exit_capture(Tool::Codex, "after-exit")));
-            assert_eq!(path.send(&h, "x").await, Got::NotSent, "{path:?}");
-            assert!(h.keys().is_empty(), "{path:?}");
+            let h =
+                codex_0_179_pane("50-idle-after-turn", "50-after-idle-esc").records(|_| Vec::new());
+            assert_eq!(path.send(&h, PAYLOAD).await, Got::Indeterminate, "{path:?}");
+            assert_eq!(
+                h.keys(),
+                path.then(Tool::Codex, &[TEXT, path.submit_key(Tool::Codex)]),
+                "{path:?}"
+            );
         }
     }
 

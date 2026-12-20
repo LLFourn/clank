@@ -1,0 +1,89 @@
+Observed captures, not edited except as stated. Synthetic negative cases are
+built from them in crates/cli/src/cli/composer.rs's tests, never stored here.
+
+Codex CLI 0.179.0 (its --version; the binary
+~/.codex/packages/standalone/releases/0.179.0-aarch64-apple-darwin/bin/codex,
+run by that path), captured 2026-12-20 on macOS in a throwaway detached zellij
+0.46.0 session, one pane running Codex in a fresh, empty scratch workspace,
+read with `zellij action dump-screen --pane-id terminal_0 --ansi`, as clank's
+dump_pane_screen reads a pane. Keys were sent with `zellij action write-chars`
+and `zellij action write` as clank sends them. Launched with
+`-m gpt-6-luna -c model_reasoning_effort="low" -c notify=[]` under the user's
+own CODEX_HOME (its hooks and theme), with the agent environment variables
+removed and the user-wide clank hooks answered by a PATH shim that only logged
+and exited 0. TERM=xterm-256color, COLORTERM=truecolor.
+
+Codex's background query (OSC 11) was answered about 0.5s late by zellij, so
+Codex drew its no-background layout: the input between rules. Answered at
+once outside zellij, 0.179.0 drew it on a band instead (../older/CONDITIONS).
+
+Redacted: the user name in paths is `user`. No email was drawn.
+
+50-*   a 50-column, 50-row pane: the detached session's own size.
+120-*  the same pane at 120 columns, with a client attached at that size.
+
+50-launch-notice        at launch: the `Your 2026 Codex Recap` notice, its
+                        `› Watch now` row in reverse video, above the empty
+                        input (`› Ask Codex to do anything`, dim, between
+                        two `─` rules in 128;128;128).
+50-launch-notice-draft  ` probe` typed with the notice up: the text went into
+                        the input and the notice stayed. Esc with that draft
+                        left the notice; Esc on the emptied input dismissed
+                        it.
+50-slash-menu           `/` typed: the command menu above the input, its
+                        chosen row reversed.
+50-fresh-idle           the menu closed and the input emptied.
+50-draft-single         ` a draft line not sent` typed.
+50-draft-wrapped        continued until it wraps onto a second row.
+50-cleared-idle         Ctrl+U twice: the placeholder back.
+50-placeholder-text-typed  `Ask Codex to do anything` typed: drawn undimmed.
+50-draft-under-blank    LF, then ` continued under a blank line`, in one
+                        write-chars.
+50-running-first-turn   0.4s after ` Reply with just the word OK.`, 1s, Tab
+                        (recovery's typed send): `Working (0s • esc to
+                        interrupt)` above the empty input.
+50-idle-after-turn      that turn over: the prompt is in the history on a
+                        band (48;2;68;68;68), a band row above and below it,
+                        its `›` bold and dim; the live input's `›` is bold
+                        and not dim.
+50-after-idle-esc       one Esc there: `esc again to edit previous message`.
+50-browsing             a second Esc: the history's prompt reversed, the
+                        input's `›` and its rules dim, footer `Browsing ·
+                        ↑↓/jk ←→/hl · ↵ rewind · esc`.
+50-multiline-typed      `   two-space lead (delivery test, reply OK)`, LF,
+                        `second line of the same prompt` in one write-chars,
+                        1s later; then Tab submitted it.
+50-running-empty-input  0.8s after ` Write the numbers 1 to 80, ...`, 1s, Tab.
+50-running-draft        ` a draft typed while it runs`: footer `tab to queue
+                        message · esc to interrupt`.
+50-queued-after-tab     the draft cleared, ` say PING-QUEUED (delivery
+                        test)`, 1s, Tab: `Queued follow-up inputs` above the
+                        empty input.
+50-queued-later         2s on: the queued prompt's turn started.
+50-after-running-esc    0.25s after Esc into a running turn (the
+                        interrupting paths' key): `Conversation interrupted`.
+50-model-picker         `/model` and CR: the picker replaces the input.
+120-idle-after-turn     after the turns, at 120 columns.
+120-draft-wrapped       a draft wrapping onto a second row.
+120-cleared-idle        Ctrl+U twice.
+120-bang-empty          `!` typed: shell mode, `Shell mode` in the footer.
+120-bang-echo-hi        `echo hi` typed after it.
+120-after-bang          Ctrl+U then Backspace: out of shell mode.
+
+rollout-prompts.jsonl   lines of that session's rollout, unedited, chosen as
+                        follows: every `task_started`, `task_complete` and
+                        `turn_aborted` event, every `item_completed` event
+                        whose item is a `UserMessage`, the first whose item is
+                        an `AgentMessage`, and every `response_item` user
+                        message but the environment context. The seven
+                        prompts were typed as clank types them: the text
+                        after a space with write-chars, then after 1s Tab
+                        (recovery's typed send: the first, the multi-line
+                        third, the fourth, and the fifth queued behind the
+                        fourth's running turn) or Esc first and the kitty
+                        Enter `CSI 13;1:1u` (the interrupting paths: the
+                        second from idle, the seventh into the sixth's
+                        running turn, which it aborted). Each was recorded
+                        once, its leading whitespace gone, its LF kept; the
+                        queued one when its turn started, 2s after its Tab.
+                        No `user_message` event was written.

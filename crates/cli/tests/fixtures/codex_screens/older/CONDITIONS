@@ -1,0 +1,25 @@
+Observed captures, not edited except as stated.
+
+The four Codex CLI releases the user's live Codex agents ran on 2026-12-20,
+each run by its release path
+(~/.codex/packages/standalone/releases/<version>-aarch64-apple-darwin/bin/codex)
+in a pane of the same throwaway detached zellij 0.46.0 session as ../0.179.0
+(its CONDITIONS), each in its own empty scratch workspace, read with
+`zellij action dump-screen --ansi` once its update offer had been skipped with
+Esc. Tiled beside other panes, so each is as small as it was dumped: 0.174.0
+60 columns by 9 rows, 0.177.3 120 by 21, 0.172.0 and 0.169.1 about 60 wide.
+
+Redacted: the user name in paths is `user`.
+
+0.174.0-fresh-idle  the empty input between two `─` rules, as 0.179.0 draws it.
+0.177.3-fresh-idle  the same.
+0.172.0-fresh-idle  the empty input with neither rules nor a band: nothing
+0.169.1-fresh-idle  bounds it.
+
+Why no band: run outside zellij in a pty that answered its OSC 11 background
+query at once, 0.169.1 and 0.179.0 each drew the input on a band of
+background (48;2;57;57;57 for a 1e1e1e background), 0.179.0 with no rules;
+with the query unanswered, 0.179.0 drew the rules and 0.169.1 neither. Inside
+zellij 0.46.0 a pane's OSC 11 query was answered about 0.5s late even with an
+attached client answering at once, and Codex launched there drew the
+unanswered layout. Those raw streams are not stored.
