@@ -235,6 +235,12 @@ const UNFOLLOWABLE: &[Unfollowable] = &[
         why: "logs that the result could not be forwarded",
     },
     Unfollowable {
+        at: "crate::upgrade::refused_here",
+        form: "unresolved",
+        subject: "`ASKED`",
+        why: "a task-local flag marking whether the calling task is handling a person's ask",
+    },
+    Unfollowable {
         at: "crate::upgrade::Replacing::pass",
         form: "debug!",
         subject: "debug!",
