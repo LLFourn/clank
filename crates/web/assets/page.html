@@ -1185,10 +1185,9 @@
       pin: { follow: true, offset: 0, at: null }, hist: null, past: null, pastOf: null };
     views.set(label, v);
     transcript.addEventListener('scroll', () => readerMoved(v));
-    for (const el of [transcript, transcript.querySelector('.turns')]) { sized.set(el, v); resized.observe(el); }
     terminal.addEventListener('scroll', () => paneMoved(v));
     terminal.querySelector('.earlier').addEventListener('click', () => askHistory(v));
-    for (const el of [terminal, ...terminal.children]) { paneSized.set(el, v); paneResized.observe(el); }
+    watch(v);
   }
   const TERM = { disableStdin: true, cursorBlink: false, fontFamily: 'ui-monospace, Menlo, "SF Mono", Consolas, monospace', fontSize: 13, allowProposedApi: true, theme: { background: '#1a1917', foreground: '#e8e4dc' } };
 
@@ -1856,7 +1855,17 @@
   const resized = new ResizeObserver((entries) => {
     for (const v of new Set(entries.map((e) => sized.get(e.target)))) place(v);
   });
-  const rendered = (el) => el.clientHeight > 0;
+  // A page the reader cannot see is a view they cannot see. Asleep, a
+  // phone can lay the page out at other sizes and back without painting
+  // it, and a scroll clamped there, or a position the browser restores,
+  // is no reader's. The sizes can come back exactly as they were, which
+  // an observer does not report, so waking asks for them afresh.
+  const rendered = (el) => document.visibilityState === 'visible' && el.clientHeight > 0;
+  function watch(v) {
+    for (const el of [v.transcript, v.transcript.querySelector('.turns')]) { sized.set(el, v); resized.unobserve(el); resized.observe(el); }
+    for (const el of [v.terminal, ...v.terminal.children]) { paneSized.set(el, v); paneResized.unobserve(el); paneResized.observe(el); }
+  }
+  function asleep() { for (const v of views.values()) { v.at = null; v.pin.at = null; } }
   const atEnd = (el) => el.scrollHeight - el.scrollTop - el.clientHeight <= 4;
   function startFollowing(label) {
     const v = views.get(label);
@@ -2193,12 +2202,14 @@
   // Coming back: reconnect, so the host replays every retained screen
   // and this page catches up on what it missed, then ask at once.
   function resync() {
-    if (document.visibilityState !== 'visible') { verifyTick(); return; }
+    if (document.visibilityState !== 'visible') { asleep(); verifyTick(); return; }
+    for (const v of views.values()) watch(v);
     if (socket && socket.readyState === 1) reconnect();
     verifyTick(true);
   }
   document.addEventListener('visibilitychange', resync);
   window.addEventListener('pageshow', resync);
+  window.addEventListener('pagehide', asleep);
 
   // ---- the queue ----
   // Page locations arrive with the exact handles in the status frame.
