@@ -94,10 +94,15 @@ reads zellij's scrollback once, which draws above the live screen without
 moving it, reaches its oldest line, keeps a line wider than the pane, and
 says when it was read, that older or later output is missing, that the read
 failed, or that zellij held nothing; a reply for a pane the agent has left
-is dropped, and a new pane drops the old one's history; a reader keeps
-their place through repaints, a status line growing, history replaced or
-shrunk under them and a pane shrinking; and a follower stays at the bottom
-through history arriving, a taller pane and repaints.
+is dropped, and a new pane drops the old one's history and opens at its
+bottom even mid-scroll; a reader keeps their place through repaints, a
+status line growing, history replaced or shrunk under them, history that
+grows after xterm has written it and a pane shrinking; and a follower
+stays at the bottom through history arriving or growing late, a taller
+pane and repaints. The page turns Chromium's scroll anchoring off for the
+terminal (and the check asserts it), so these hold the page's own
+placement to account rather than the browser's; that removes a dependency
+Chromium demonstrated, not proof of any other browser's behaviour.
 
 `resume.js` checks a phone put to sleep and woken (phone size, touch). Chromium
 never really hides a page, so it fakes the visibility and page-transition
