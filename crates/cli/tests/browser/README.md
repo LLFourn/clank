@@ -22,6 +22,7 @@ node upgrade.js
 node blocks.js
 node scroll.js
 node terminal.js
+node resume.js
 ```
 
 `check.js` covers the header, the picker and the draft; `bridge.js` covers multi-megabyte frames, full retained transcript display,
@@ -97,6 +98,19 @@ is dropped, and a new pane drops the old one's history; a reader keeps
 their place through repaints, a status line growing, history replaced or
 shrunk under them and a pane shrinking; and a follower stays at the bottom
 through history arriving, a taller pane and repaints.
+
+`resume.js` checks a phone put to sleep and woken (phone size, touch). Chromium
+never really hides a page, so it fakes the visibility and page-transition
+events and, between them and inside one task, does what a sleeping phone may
+do: lay the page out wider and back, or restore a scroll position, so the
+clamp's scroll event arrives only after waking and no size change is
+observed. A follower wakes at the bottom and a reader on their turn (or, in
+the terminal, with the live screen where they left it) through either, with
+only one pair of events, with a turn painted while asleep, with the
+reconnect's snapshot of new turns landing before or after the first paint,
+and with sizes that changed and came back while it painted asleep; and a
+swipe after waking still leaves following. This reproduces in Chromium the
+mechanism the fix addresses; it does not prove which one iOS Safari hits.
 
 `messages.js` checks the real page's event timeline against synthetic custody
 rows: the mail badge, an external reply's sent marker and destination, escaped
