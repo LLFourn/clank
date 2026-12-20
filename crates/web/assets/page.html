@@ -302,7 +302,11 @@
   .terminal .fresh { font: 12px var(--mono); color: var(--muted); padding: 0 6px 4px 0; }
   .terminal .fresh.live { color: var(--accent-ink); }
   .terminal { -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y pinch-zoom; padding: 6px 0 0 6px; background: var(--pane); color: var(--pane-ink); }
-  .terminal .term { width: max-content; }
+  .terminal .term, .terminal .past { width: max-content; }
+  /* Held at the left edge, so a reader panned sideways still sees what
+     the history above the live screen is and is not. */
+  .terminal .history, .terminal .seam { position: sticky; left: 0; max-width: calc(100vw - 24px); font: 12px var(--mono); color: var(--muted); padding: 0 6px 6px 0; }
+  .terminal .seam { padding-top: 6px; }
   .terminal .gone { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; color: var(--pane-ink); background: color-mix(in srgb, var(--pane) 78%, transparent); }
   .terminal.closed .gone { display: flex; }
 
@@ -1170,18 +1174,23 @@
   function ensureViews(label) {
     if (views.has(label)) return;
     const transcript = document.createElement('div'); transcript.className = 'view transcript'; transcript.innerHTML = '<div class="native-recovery empty-note" hidden><span></span> <button class="native-reconnect" type="button">Reconnect questions</button></div><div class="turns"></div>';
-    const terminal = document.createElement('div'); terminal.className = 'view terminal'; terminal.innerHTML = '<div class="fresh" role="status"></div><div class="term"></div><div class="gone"></div>';
+    const terminal = document.createElement('div'); terminal.className = 'view terminal'; terminal.innerHTML = '<div class="history"><span class="note" role="status"></span> <button class="earlier" type="button">Show earlier output</button></div><div class="past"></div><div class="seam" hidden></div><div class="fresh" role="status"></div><div class="term"></div><div class="gone"></div>';
     viewsEl.append(transcript, terminal);
-    const term = new Terminal({ cols: 80, rows: 24, disableStdin: true, cursorBlink: false, scrollback: 0, fontFamily: 'ui-monospace, Menlo, "SF Mono", Consolas, monospace', fontSize: 13, allowProposedApi: true, theme: { background: '#1a1917', foreground: '#e8e4dc' } });
+    const term = new Terminal({ ...TERM, cols: 80, rows: 24, scrollback: 0 });
     term.open(terminal.querySelector('.term'));
     // Focusable, so a click in it gives the keyboard's scrolling to it
     // rather than to the tab panel around it, which has nothing to scroll.
     transcript.tabIndex = -1;
-    const v = { transcript, terminal, term, follow: true, marks: [], at: null };
+    const v = { label, transcript, terminal, term, follow: true, marks: [], at: null,
+      pin: { follow: true, offset: 0, at: null }, hist: null, past: null, pastOf: null };
     views.set(label, v);
     transcript.addEventListener('scroll', () => readerMoved(v));
     for (const el of [transcript, transcript.querySelector('.turns')]) { sized.set(el, v); resized.observe(el); }
+    terminal.addEventListener('scroll', () => paneMoved(v));
+    terminal.querySelector('.earlier').addEventListener('click', () => askHistory(v));
+    for (const el of [terminal, ...terminal.children]) { paneSized.set(el, v); paneResized.observe(el); }
   }
+  const TERM = { disableStdin: true, cursorBlink: false, fontFamily: 'ui-monospace, Menlo, "SF Mono", Consolas, monospace', fontSize: 13, allowProposedApi: true, theme: { background: '#1a1917', foreground: '#e8e4dc' } };
 
   function hasTranscript(label) { return !!roster().find((a) => a.label === label)?.transcript; }
   function hasChat(label) { return hasTranscript(label)
@@ -1250,7 +1259,7 @@
   function show(label) {
     // Only a new agent opens at its newest turn: show(shown) is also
     // every status and pane refresh, and must leave a reader be.
-    if (shown !== label && label) startFollowing(label);
+    if (shown !== label && label) { startFollowing(label); if (views.has(label)) views.get(label).pin.follow = true; }
     if (shown !== label) {
       if (shown) drafts.set(shown, input.value);
       input.value = drafts.get(label) || '';
@@ -1287,8 +1296,7 @@
     paintRoster();
     syncSend();
     input.placeholder = label ? `Say something to ${label}` : 'Say something';
-    const p = panes.get(label && paneOf.get(label));
-    if (label) { paintTranscript(label); if (p && !p.closed) views.get(label).term.scrollToBottom(); }
+    if (label) paintTranscript(label);
     paintHeader();
   }
   for (const [m, btn] of Object.entries(modeBtns)) btn.addEventListener('click', () => {
@@ -2010,6 +2018,9 @@
       v.terminal.querySelector('.gone').textContent = `${meta.label}'s pane closed`;
     }
     for (const id of [...panes.keys()]) if (!seen.has(id)) panes.delete(id);
+    for (const v of views.values()) if (v.hist && paneOf.get(v.label) !== v.hist.pane) {
+      v.hist = null; v.pin.follow = true; paintHistory(v); placePane(v);
+    }
     if (shown) show(shown);
     if (facts) paintTeam(facts.agents);
   }
@@ -2019,6 +2030,88 @@
     const f = freshness.get(d.pane_id) || {};
     freshness.set(d.pane_id, { ...f, revision: d.revision ?? 0, ageMs: d.age_ms ?? 0, at: performance.now() });
     paintFresh();
+  }
+
+  // ---- reading the terminal: its place and its history ----
+  // The terminal's scroller keeps the transcript's rule: only the
+  // reader's own scrolling changes whether it follows the live screen's
+  // bottom or holds the live screen where they left it, whatever the
+  // history above it does.
+  const paneSized = new WeakMap();
+  const paneResized = new ResizeObserver((entries) => {
+    for (const v of new Set(entries.map((e) => paneSized.get(e.target)))) placePane(v);
+  });
+  const liveTop = (v) => v.terminal.querySelector('.term').getBoundingClientRect().top - v.terminal.getBoundingClientRect().top;
+  function paneMoved(v) {
+    const el = v.terminal, pin = v.pin;
+    if (!rendered(el)) { pin.at = null; return; }
+    if (pin.at === null || el.scrollTop === pin.at) return;
+    const end = el.scrollHeight - el.clientHeight;
+    if (pin.at > end && el.scrollTop >= end - 1) { placePane(v); return; }
+    pin.follow = atEnd(el);
+    pin.offset = liveTop(v);
+    pin.at = el.scrollTop;
+    // Reaching the top is asking for what is above it, once per pane;
+    // after that the button reads it again.
+    if (el.scrollTop <= 0 && !pin.follow && !v.hist) askHistory(v);
+  }
+  function placePane(v) {
+    const el = v.terminal, pin = v.pin;
+    if (!rendered(el)) { pin.at = null; return; }
+    el.scrollTop = pin.follow ? el.scrollHeight : el.scrollTop + liveTop(v) - pin.offset;
+    pin.at = el.scrollTop;
+  }
+  // zellij's scrollback, read when the reader asks and never on a
+  // repaint: a repaint redraws the screen, and none of it is history.
+  // It belongs to the pane it was read from, and is dropped with it.
+  async function askHistory(v) {
+    const pane = paneOf.get(v.label);
+    if (!pane || v.hist?.asking) return;
+    const was = v.hist?.pane === pane ? v.hist : null;
+    v.hist = { ...was, pane, asking: true };
+    paintHistory(v);
+    let read;
+    try {
+      const d = await act('/terminal/history', { pane, label: v.label }, (r) => r.json());
+      if (d?.pane !== pane || !Array.isArray(d.lines)) throw new Error('the bridge did not answer with this pane’s history');
+      read = { pane, lines: d.lines, older: !!d.older, at: new Date() };
+    } catch (err) {
+      read = { ...was, pane, why: unsure(err, 'the terminal') };
+    }
+    if (v.hist?.pane !== pane || paneOf.get(v.label) !== pane) return;
+    v.hist = read;
+    paintHistory(v);
+  }
+  function paintHistory(v) {
+    const h = v.hist, box = v.terminal.querySelector('.past'), seam = v.terminal.querySelector('.seam');
+    const button = v.terminal.querySelector('.earlier'), note = v.terminal.querySelector('.history .note');
+    const at = h?.at ? h.at.toLocaleTimeString() : '';
+    button.disabled = !!h?.asking;
+    button.textContent = h?.why ? 'Try again' : h?.lines ? 'Read again' : 'Show earlier output';
+    note.textContent = h?.asking ? 'Reading earlier output…'
+      : h?.why ? `Earlier output is unavailable: ${h.why}.`
+      : !h?.lines ? ''
+      : !h.lines.length ? `zellij held no earlier output for this pane at ${at}.`
+      : `The last ${h.lines.length} lines zellij held at ${at}${h.older ? '; older output is not shown' : ''}.`;
+    seam.hidden = !h?.lines?.length;
+    seam.textContent = seam.hidden ? '' : `The live screen. What scrolled off it after ${at} is not above.`;
+    if (v.pastOf !== (h?.lines || null)) {
+      v.past?.dispose();
+      v.past = null; v.pastOf = h?.lines || null;
+      if (h?.lines?.length) {
+        const cols = panes.get(h.pane)?.meta.columns || 80;
+        // xterm evicts whatever overflows its scrollback while writing, so
+        // it has to hold every wrapped row before the write: no line takes
+        // more rows than two columns per code unit fill.
+        const wrapped = h.lines.reduce((n, l) => n + Math.max(1, Math.ceil(2 * l.length / cols)), 0);
+        const past = new Terminal({ ...TERM, cols, rows: h.lines.length, scrollback: wrapped });
+        past.open(box);
+        v.past = past;
+        past.write(h.lines.join('\r\n'), () => {
+          if (past.buffer.active.length > past.rows) past.resize(past.cols, past.buffer.active.length);
+        });
+      }
+    }
   }
 
   // ---- whether the terminal shows its pane as it is now ----

@@ -21,6 +21,7 @@ node actions.js
 node upgrade.js
 node blocks.js
 node scroll.js
+node terminal.js
 ```
 
 `check.js` covers the header, the picker and the draft; `bridge.js` covers multi-megabyte frames, full retained transcript display,
@@ -84,6 +85,18 @@ refresh, eviction above, a run re-keyed under them, the turn itself vanishing
 and a trip to Terminal and back; wheel, keyboard, touch and scrollbar each
 leave following and return to it; and a new bound session starts at the
 bottom. It launches chromium with scrollbars shown so one can be dragged.
+
+`terminal.js` checks the terminal view on a phone (390px, touch, the
+vendored xterm itself rather than the stub): a finger on the xterm pans a
+pane larger than the screen both ways; reaching the top, or the button,
+reads zellij's scrollback once, which draws above the live screen without
+moving it, reaches its oldest line, keeps a line wider than the pane, and
+says when it was read, that older or later output is missing, that the read
+failed, or that zellij held nothing; a reply for a pane the agent has left
+is dropped, and a new pane drops the old one's history; a reader keeps
+their place through repaints, a status line growing, history replaced or
+shrunk under them and a pane shrinking; and a follower stays at the bottom
+through history arriving, a taller pane and repaints.
 
 `messages.js` checks the real page's event timeline against synthetic custody
 rows: the mail badge, an external reply's sent marker and destination, escaped

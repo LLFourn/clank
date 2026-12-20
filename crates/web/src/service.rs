@@ -166,6 +166,7 @@ impl WebService {
                     | "upload"
                     | "transcript/image"
                     | "verify"
+                    | "terminal/history"
             ) | (Method::GET, "agents/candidates")
         ) || (method == Method::GET && path.starts_with("html/"));
         if !recognized {
@@ -221,7 +222,8 @@ impl WebService {
                 | "questions/reconnect"
                 | "questions/answer"
                 | "agents/reopen"
-                | "verify",
+                | "verify"
+                | "terminal/history",
                 // Image reads use the same admission and bridge action path.
             )
             | (Method::GET, "agents/candidates")
@@ -434,6 +436,11 @@ struct ReopenInput {
     label: String,
 }
 #[derive(Deserialize)]
+struct HistoryInput {
+    pane: String,
+    label: String,
+}
+#[derive(Deserialize)]
 struct BlockInput {
     name: String,
     occurrence: Option<String>,
@@ -496,6 +503,13 @@ fn parse_action(path: &str, bytes: &[u8]) -> anyhow::Result<BrowserRequest> {
         "agents/reopen" => {
             let input: ReopenInput = serde_json::from_slice(bytes)?;
             BrowserRequest::Reopen { label: input.label }
+        }
+        "terminal/history" => {
+            let input: HistoryInput = serde_json::from_slice(bytes)?;
+            BrowserRequest::TerminalHistory {
+                pane: input.pane,
+                label: input.label,
+            }
         }
         "transcript/image" => BrowserRequest::TranscriptImage {
             ask: serde_json::from_slice(bytes)?,
@@ -713,6 +727,21 @@ mod tests {
             r#"{"tab":"t","id":"i","panes":["p"],"retry":true}"#
         )));
         assert!(!retry(parse(r#"{"tab":"t","id":"i","panes":["p"]}"#)));
+    }
+
+    #[test]
+    fn a_history_read_names_the_pane_and_its_agent() {
+        assert_eq!(
+            super::parse_action(
+                "terminal/history",
+                br#"{"pane":"terminal_3","label":"grok"}"#
+            )
+            .unwrap(),
+            crate::request::BrowserRequest::TerminalHistory {
+                pane: "terminal_3".into(),
+                label: "grok".into(),
+            }
+        );
     }
 
     /// A quiet pane that arrived in the connector's snapshot and sat in

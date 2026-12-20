@@ -234,6 +234,7 @@ impl RepoSession {
                 )
             }
             BrowserRequest::Reopen { label } => self.reopen(label).await,
+            BrowserRequest::TerminalHistory { pane, label } => self.history(pane, label).await,
             BrowserRequest::Site { path } => {
                 let pages = Pages {
                     repo: self.repo.clone(),
@@ -283,6 +284,38 @@ impl RepoSession {
             })
             .await;
         pane_reply(result)
+    }
+
+    /// Answered here rather than as a later frame: only the asking page
+    /// wants it, and `HISTORY_DEADLINE` bounds how long it holds the
+    /// connector.
+    async fn history(&self, pane: String, label: String) -> BrowserReply {
+        if self.feed.pane_label(&pane).as_deref() != Some(label.as_str()) {
+            return BrowserReply::refused(format!(
+                "the pane for `{label}` changed before its history was asked for"
+            ));
+        }
+        let panes = self.panes.clone();
+        let read = self
+            .blocking
+            .run({
+                let pane = pane.clone();
+                move || panes.history(&pane, HISTORY_LINES, HISTORY_DEADLINE)
+            })
+            .await;
+        match read {
+            Some(Some(lines)) => {
+                let (lines, older) = bounded_history(lines);
+                json(
+                    200,
+                    serde_json::json!({"pane": pane, "lines": lines, "older": older}).to_string(),
+                )
+            }
+            Some(None) => {
+                BrowserReply::refused(format!("zellij did not return `{label}`'s scrollback"))
+            }
+            None => plain(500, "the history read panicked"),
+        }
     }
 
     async fn reopen(&self, label: String) -> BrowserReply {
@@ -415,6 +448,32 @@ fn store_attachment(repo: &Path, media_type: &str, bytes: &[u8]) -> anyhow::Resu
         }
     }
     anyhow::bail!("cannot find a free attachment name")
+}
+
+/// Lines of scrollback asked of zellij, which bounds what it sends.
+const HISTORY_LINES: std::num::NonZeroUsize = std::num::NonZeroUsize::new(1000).unwrap();
+/// Bytes of history sent to a browser; a styled line can run to kilobytes.
+const HISTORY_BYTES: usize = 256 * 1024;
+const HISTORY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The newest of `lines` that fit `HISTORY_BYTES`, and whether older
+/// output may exist that is not among them.
+fn bounded_history(mut lines: Vec<String>) -> (Vec<String>, bool) {
+    let mut older = lines.len() >= HISTORY_LINES.get();
+    let mut total = 0;
+    let keep = lines
+        .iter()
+        .rev()
+        .take_while(|line| {
+            total += line.len() + 1;
+            total <= HISTORY_BYTES
+        })
+        .count();
+    if keep < lines.len() {
+        lines.drain(..lines.len() - keep);
+        older = true;
+    }
+    (lines, older)
 }
 
 fn check_target(
@@ -1216,14 +1275,6 @@ mod tests {
             label: "grok".into(),
             session: None,
         };
-        let body = |answer: &BrowserReply| {
-            assert_eq!(
-                answer.content,
-                clank_web::request::Content::Json,
-                "{answer:?}"
-            );
-            serde_json::from_str::<serde_json::Value>(&answer.body).unwrap()
-        };
         for request in [say, stop] {
             *panes.next.lock().unwrap() = Some(Write::Fails(PaneWrite::NotStarted(
                 "a replaced build refuses".into(),
@@ -1256,5 +1307,147 @@ mod tests {
         assert_eq!(moved.status, 409);
         assert!(body(&moved)["why"].as_str().unwrap().contains("changed"));
         assert!(panes.sent.lock().unwrap().is_empty());
+    }
+
+    fn body(answer: &BrowserReply) -> serde_json::Value {
+        assert_eq!(
+            answer.content,
+            clank_web::request::Content::Json,
+            "{answer:?}"
+        );
+        serde_json::from_str(&answer.body).unwrap()
+    }
+
+    struct HistoryPanes {
+        held: Option<Vec<String>>,
+        asked: Mutex<Vec<(String, usize)>>,
+    }
+
+    impl Panes for HistoryPanes {
+        fn session(&self) -> &str {
+            "fixture"
+        }
+        fn table(&self) -> Option<Vec<PaneMeta>> {
+            None
+        }
+        fn subscribe(&self, _: &[String]) -> Option<SubscribeChild> {
+            None
+        }
+        fn say(&self, _: &str, _: &str) -> Result<(), PaneWrite> {
+            Ok(())
+        }
+        fn stop(&self, _: &str) -> Result<(), PaneWrite> {
+            Ok(())
+        }
+        fn history(
+            &self,
+            pane: &str,
+            lines: std::num::NonZeroUsize,
+            _: std::time::Duration,
+        ) -> Option<Vec<String>> {
+            self.asked.lock().unwrap().push((pane.into(), lines.get()));
+            self.held.clone()
+        }
+    }
+
+    async fn ask_history(
+        held: Option<Vec<String>>,
+        pane: &str,
+        label: &str,
+    ) -> (BrowserReply, Vec<(String, usize)>) {
+        let panes = Arc::new(HistoryPanes {
+            held,
+            asked: Mutex::new(Vec::new()),
+        });
+        let feed = Feed::new();
+        feed.panes(vec![PaneMeta {
+            id: "terminal_1".into(),
+            label: "grok".into(),
+            columns: 80,
+            rows: 24,
+            exited: false,
+        }]);
+        let (_cancel, cancelled) = tokio::sync::watch::channel(false);
+        let backend = RepoSession::new(
+            std::path::PathBuf::from("/nonexistent"),
+            None,
+            panes.clone(),
+            feed,
+            None,
+            Arc::new(Blocking::default()),
+            cancelled,
+        );
+        let answer = reply(
+            backend
+                .dispatch(
+                    BrowserRequest::TerminalHistory {
+                        pane: pane.into(),
+                        label: label.into(),
+                    }
+                    .into_action(),
+                )
+                .await,
+        );
+        let asked = panes.asked.lock().unwrap().clone();
+        (answer, asked)
+    }
+
+    /// History is read only for the pane the page shows that agent in, and
+    /// zellij is asked for the bounded count, never its whole scrollback.
+    #[tokio::test]
+    async fn history_is_read_for_the_shown_pane_within_the_bound() {
+        let held = Some(vec!["\u{1b}[1mfirst\u{1b}[m".to_string(), "second".into()]);
+        let (answer, asked) = ask_history(held.clone(), "terminal_1", "grok").await;
+        assert_eq!(answer.status, 200);
+        assert_eq!(
+            body(&answer),
+            serde_json::json!({"pane":"terminal_1","lines":["\u{1b}[1mfirst\u{1b}[m","second"],"older":false})
+        );
+        assert_eq!(
+            asked,
+            vec![("terminal_1".to_string(), super::HISTORY_LINES.get())]
+        );
+
+        for (pane, label) in [("terminal_2", "grok"), ("terminal_1", "codex")] {
+            let (answer, asked) = ask_history(held.clone(), pane, label).await;
+            assert_eq!(answer.status, 409, "{pane} {label}");
+            assert!(body(&answer)["why"].as_str().unwrap().contains("changed"));
+            assert!(asked.is_empty(), "{pane} {label}: zellij was asked");
+        }
+    }
+
+    /// zellij not answering is a refusal that says so, not an empty history.
+    #[tokio::test]
+    async fn history_zellij_did_not_give_is_not_an_empty_one() {
+        let (answer, _) = ask_history(None, "terminal_1", "grok").await;
+        assert_eq!(answer.status, 409);
+        assert!(
+            body(&answer)["why"]
+                .as_str()
+                .unwrap()
+                .contains("scrollback")
+        );
+        let (answer, _) = ask_history(Some(Vec::new()), "terminal_1", "grok").await;
+        assert_eq!(answer.status, 200);
+        assert_eq!(body(&answer)["lines"], serde_json::json!([]));
+    }
+
+    /// The newest lines are kept to the byte bound, and losing any, or
+    /// zellij filling its line bound, says older output may exist.
+    #[test]
+    fn history_keeps_the_newest_lines_within_its_bytes() {
+        let short = vec!["a".to_string(), "b".into()];
+        assert_eq!(super::bounded_history(short.clone()), (short, false));
+
+        let full = vec![String::new(); super::HISTORY_LINES.get()];
+        assert!(super::bounded_history(full).1);
+
+        let line = "x".repeat(1023);
+        let big: Vec<String> = (0..300).map(|i| format!("{i:03}{line}")).collect();
+        let (kept, older) = super::bounded_history(big);
+        assert!(older);
+        assert_eq!(kept.len(), super::HISTORY_BYTES / 1027);
+        assert!(kept.last().unwrap().starts_with("299"));
+        assert!(kept.iter().map(|l| l.len() + 1).sum::<usize>() <= super::HISTORY_BYTES);
     }
 }

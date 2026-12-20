@@ -5,11 +5,17 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
-const PAGE = fs.readFileSync(path.join(__dirname, '../../../web/assets/page.html'), 'utf8')
+const ASSETS = path.join(__dirname, '../../../web/assets');
+const SOURCE = fs.readFileSync(path.join(ASSETS, 'page.html'), 'utf8')
   .replace('/*__CLANK_DOOR__*/', fs.readFileSync(path.join(__dirname, '../../../web-cloudflare/assets/door.js'), 'utf8'))
-  .replace('/*__CLANK_COMPOSER__*/', fs.readFileSync(path.join(__dirname, '../../../web/assets/composer.js'), 'utf8'))
+  .replace('/*__CLANK_COMPOSER__*/', fs.readFileSync(path.join(ASSETS, 'composer.js'), 'utf8'));
+const PAGE = SOURCE
   .replace(/<link[^>]*>/g, '')
-  .replace(/<script src=[^>]*><\/script>/g, '<script>window.Terminal=function(){return{open(){},write(){},resize(){},scrollToBottom(){}}};</script>');
+  .replace(/<script src=[^>]*><\/script>/g, '<script>window.Terminal=function(){return{open(){},write(){},resize(){},scrollToBottom(){},dispose(){}}};</script>');
+// The vendored xterm itself, for checks of what it does with a touch.
+const XTERM_PAGE = SOURCE
+  .replace(/<link[^>]*>/g, () => `<style>${fs.readFileSync(path.join(ASSETS, 'vendor/xterm.css'), 'utf8')}</style>`)
+  .replace(/<script src=[^>]*><\/script>/g, () => `<script>${fs.readFileSync(path.join(ASSETS, 'vendor/xterm.js'), 'utf8')}</script>`);
 
 const STUB = `
   window.__frames = [];
@@ -46,9 +52,10 @@ const panes = (labels) => ({ panes: labels.map((l) => ({ id: 'pane-' + l, label:
 let server, port, browser;
 // `deny`: a browser that refuses site data, where even READING
 // either store throws — a private window, or storage blocked.
-async function open(deny) {
+// `phone`: a touch screen at a phone's size, drawing with the real xterm.
+async function open(deny, { phone = false } = {}) {
   if (!server) {
-    server = http.createServer((req, res) => { res.setHeader('content-type', 'text/html'); res.end(PAGE); });
+    server = http.createServer((req, res) => { res.setHeader('content-type', 'text/html'); res.end(req.url.startsWith('/xterm') ? XTERM_PAGE : PAGE); });
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     port = server.address().port;
     // CLANK_CHROMIUM points at an already-downloaded build; without
@@ -56,7 +63,9 @@ async function open(deny) {
     const exe = process.env.CLANK_CHROMIUM;
     browser = await chromium.launch(exe ? { executablePath: exe } : {});
   }
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 780 } });
+  const ctx = await browser.newContext(phone
+    ? { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true }
+    : { viewport: { width: 390, height: 780 } });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -66,7 +75,7 @@ async function open(deny) {
       Object.defineProperty(window, name, { get() { throw new Error('Access is denied for this document.'); } });
     }
   `);
-  await page.goto(`http://127.0.0.1:${port}/`);
+  await page.goto(`http://127.0.0.1:${port}/${phone ? 'xterm' : ''}`);
   // A page that died on load never gets here: the socket is the
   // first thing its script does.
   await page.waitForFunction(() => !!window.__sock, null, { timeout: 5000 });

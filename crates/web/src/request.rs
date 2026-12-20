@@ -51,6 +51,12 @@ pub enum BrowserRequest {
     Reopen {
         label: String,
     },
+    /// What `label`'s `pane` scrolled off its screen, as zellij still holds
+    /// it, within the repo's bound.
+    TerminalHistory {
+        pane: String,
+        label: String,
+    },
     Site {
         path: String,
     },
