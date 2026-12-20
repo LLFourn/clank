@@ -530,7 +530,7 @@ fn fork_path(source: &Path, name: &str) -> anyhow::Result<PathBuf> {
 /// structurally cannot see clones). This is the `--all` target set:
 /// the repo itself and all its forks.
 fn worktree_paths(repo: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    let stdout = crate::git_plumbing::worktree_list_porcelain(repo)?;
+    let stdout = crate::git_io::worktree_list_porcelain(repo)?;
     let mut targets = parse_worktree_list(&stdout);
     targets.extend(crate::cli::fork::clone_fork_paths(repo));
     Ok(targets)

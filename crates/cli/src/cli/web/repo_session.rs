@@ -9,7 +9,7 @@ use clank_web::bridge::{Action, ActionResult, Backend, Snapshot, Update};
 use clank_web::request::{BrowserReply, BrowserRequest, Content};
 use tokio::sync::{broadcast, watch};
 
-use super::{AgentAsk, Blocking, Feed, Pages, Panes, QueueAsk, Reopener, StashAsk};
+use super::{AgentAsk, Blocking, Feed, Pages, Panes, QueueAsk, Reopener, Site, StashAsk};
 use crate::cli::open_zellij::PaneWrite;
 
 pub(crate) struct RepoSession {
@@ -24,6 +24,7 @@ pub(crate) struct RepoSession {
     claude_questions: Option<Arc<super::claude_questions::Registry>>,
     images: super::transcript_images::Images,
     verify: Option<tokio::sync::mpsc::UnboundedSender<super::Verify>>,
+    site: Site,
 }
 
 impl RepoSession {
@@ -37,6 +38,7 @@ impl RepoSession {
         cancelled: watch::Receiver<bool>,
     ) -> Self {
         Self {
+            site: Site::of(&repo),
             repo,
             home,
             panes,
@@ -49,6 +51,12 @@ impl RepoSession {
             images: Default::default(),
             verify: None,
         }
+    }
+
+    /// Where the site's pages are read from.
+    pub(crate) fn with_site(mut self, site: Site) -> Self {
+        self.site = site;
+        self
     }
 
     /// Where `verify` requests go: the pane supervisor.
@@ -211,7 +219,7 @@ impl RepoSession {
             BrowserRequest::Site { path } => {
                 let pages = Pages {
                     repo: self.repo.clone(),
-                    site: super::site_dir(&self.repo),
+                    site: self.site.served(),
                 };
                 match self
                     .blocking

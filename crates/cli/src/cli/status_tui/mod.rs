@@ -1387,6 +1387,56 @@ fn apply_refresh(
     }
 }
 
+/// The coalesced refresh: `snapshot` rebuilt from the repo as it is now,
+/// with `window` log rows read alongside, then handed to `observe`, which
+/// carries it to the remote's page and site. A failed rebuild keeps the
+/// last view (see [`apply_refresh`]) and is `false`.
+#[allow(clippy::too_many_arguments)]
+async fn refresh_snapshot(
+    repo: &std::path::Path,
+    basename: &str,
+    home: Option<&std::path::Path>,
+    policy: crate::rebuild::CachePolicy,
+    git_status: &crate::cli::status::GitStatus,
+    window: usize,
+    snapshot: &mut StatusSnapshot,
+    failures: &mut u32,
+    observe: impl FnOnce(&StatusSnapshot),
+) -> bool {
+    let rebuilt = StatusSnapshot::build_with(repo, basename, home, policy, None, true, git_status)
+        .await
+        .map_err(|e| format!("{e:#}"));
+    // Restore the user's scroll depth and re-open paging in
+    // case history grew; the loop top tops up the viewport.
+    let adopted_at = rebuilt
+        .as_ref()
+        .ok()
+        .and_then(|fresh| fresh.log_adopted_at.as_ref())
+        .or(snapshot.log_adopted_at.as_ref());
+    // Eligibility from the REBUILT state where there is
+    // one, the retained snapshot where the rebuild
+    // failed. Reading it from neither — which is what an
+    // empty map here did — collapsed a plan on first load
+    // and gave it back its header on the next refresh
+    // (codex on f99d42a).
+    let stands_for = rebuilt
+        .as_ref()
+        .ok()
+        .map(|fresh| fresh.log_stands_for.clone())
+        .unwrap_or_else(|| snapshot.log_stands_for.clone());
+    let fresh =
+        crate::cli::status::tui_log_with_events(repo, window, adopted_at, &stands_for).await;
+    let refresh_ok = apply_refresh(snapshot, fresh.rows, rebuilt, failures);
+    observe(snapshot);
+    // Rows and events must come from the SAME read —
+    // event_idx targets this list (set after apply so a
+    // replaced snapshot's own build-time read never
+    // misaligns them; the kept-frame arm needs them too).
+    snapshot.github_events = fresh.github_events;
+    snapshot.log_next = fresh.next;
+    refresh_ok
+}
+
 /// Does the finished plan's own range still span >1 commit? (An
 /// autosquashed plan is one commit — squash would be a no-op row.)
 /// Errors degrade to `true`: offering a squash that no-ops is better
@@ -3229,21 +3279,41 @@ fn restart_breaks(hosting_remote: bool, mid_input: bool) -> crate::upgrade::Host
     }
 }
 
-/// What a TUI kept running on a replaced build shows when something it
-/// was asked this turn was refused. Read off the authority's own count,
-/// not off each action's result: most of them discard it.
-fn refusal_notice(before: u64, after: u64) -> Option<Overlay> {
-    (after > before).then(|| {
-        Overlay::error(
-            crate::upgrade::STALE_BADGE.to_string(),
-            "That was not done. This clank was replaced by a newer build while it was \
-             running, and it stayed up only so that a remote session or what you were \
-             typing was not cut off. Until it is restarted it changes nothing, except \
-             that what a person says or stops from its remote still reaches the agents: \
-             quit it and run `clank tui` again."
-                .to_string(),
-        )
-    })
+/// What a person asked on one turn of the loop, so that its refusal is
+/// said on screen whichever way the turn ended, and nothing else's is:
+/// see [`crate::upgrade::asking`].
+#[derive(Default)]
+struct Asked(Option<crate::upgrade::Asking>);
+
+impl Asked {
+    /// The person's input is about to be read and handled on this task.
+    fn begin(&mut self) {
+        self.0 = Some(crate::upgrade::asking());
+    }
+
+    /// The notice owed for the last turn's input, ending that turn.
+    fn notice(&mut self) -> Option<Overlay> {
+        self.0
+            .take()
+            .filter(|asked| asked.refused())
+            .map(|_| refusal_notice())
+    }
+}
+
+/// What a TUI kept running on a replaced build shows when something a
+/// person asked of it this turn was refused. Known from
+/// [`crate::upgrade::asking`], not from each action's result: most of them
+/// discard it.
+fn refusal_notice() -> Overlay {
+    Overlay::error(
+        crate::upgrade::STALE_BADGE.to_string(),
+        "That was not done. This clank was replaced by a newer build while it was \
+         running, and it stayed up only so that a remote session or what you were \
+         typing was not cut off. Until it is restarted it changes nothing, except \
+         that what a person says or stops from its remote still reaches the agents: \
+         quit it and run `clank tui` again."
+            .to_string(),
+    )
 }
 
 /// The panel's own probe for a waker that died.
@@ -3446,16 +3516,16 @@ struct Batch {
 /// What one event arriving BEHIND an overlay owes the page beneath.
 ///
 /// The overlay answers the event itself — scrolling on a key — and
-/// then `continue`s
-/// past the loop bottom where the main page's refresh flush and log
-/// fill live. So the flags those need are raised from here, or never:
-/// a refresh consumed by an overlay used to leave the main page
-/// painting the snapshot from before the overlay opened until the
-/// NEXT watcher wake, which on a quiet repo is a restart.
+/// then `continue`s past the main page's receive, where the flags the
+/// refresh flush and the log fill read are otherwise raised. So they are
+/// raised from here, or never: a refresh consumed by an overlay used to
+/// leave the main page and the remote's on the snapshot from before the
+/// overlay opened until the NEXT watcher wake, which on a quiet repo is a
+/// restart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct BehindOverlay {
-    /// Flag the coalesced snapshot rebuild for the first pass after
-    /// the overlay closes.
+    /// Flag the coalesced snapshot rebuild, which the loop top runs
+    /// whether or not the overlay is still open.
     refresh: bool,
     /// Top up the log viewport, as a resize on the main page would.
     fill: bool,
@@ -3525,7 +3595,7 @@ pub async fn run(args: crate::cli::TuiArgs) -> anyhow::Result<()> {
         crate::rebuild::CachePolicy::Use
     };
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    run_tui(repo, basename, home, policy).await
+    crate::upgrade::attributing(run_tui(repo, basename, home, policy)).await
 }
 
 pub(crate) async fn run_tui(
@@ -3799,6 +3869,7 @@ pub(crate) async fn run_tui(
     let mut admin_refresh = false;
     // Labeled so a `Quit` key inside the per-key drain loop exits the
     // event loop, not just the inner `for`.
+    let mut asked = Asked::default();
     'evloop: loop {
         // Every pass, whatever woke it: an install changes none of the
         // inputs the rebuild below is gated on, so a quiet repo would
@@ -3816,7 +3887,536 @@ pub(crate) async fn run_tui(
             remote_reach = reach;
             remote.observe(&snapshot);
         }
-        let refused_before = crate::upgrade::process().refusals();
+        // Before the flush, which is the loop's own work and not theirs.
+        if let Some(notice) = asked.notice() {
+            detail = Some(notice);
+        }
+        let (rows, cols) = term_size();
+        // Every turn closes here, whatever woke the last one, ahead of
+        // the overlay's `continue`. See `close_turn`.
+        refresh_pending = close_turn(
+            &mut waker_probe,
+            std::time::Instant::now(),
+            REBUILD_MIN,
+            refresh_pending,
+            || crate::cli::status::process_health(&repo),
+        )
+        .refresh_pending;
+
+        // Ahead of the overlay too: its `continue` would otherwise hold
+        // back the remote's page along with the panel.
+        // Trailing-edge refresh flush: the COALESCED snapshot rebuild, run
+        // at most once per REBUILD_MIN (the only throttled work; keys and
+        // resize above stay responsive). `deferred_wait` shortens the recv
+        // timeout so a pending flush fires within the interval.
+        if refresh_pending && last_rebuild.elapsed() >= REBUILD_MIN {
+            refresh_pending = false;
+            last_rebuild = std::time::Instant::now();
+            // Nothing-changed gate (lloyd's invariant): a wake that touched
+            // no snapshot input is dropped — no rebuild, no log re-fold, no
+            // repaint. The probe is far cheaper than the work it guards.
+            let sig = crate::cli::status::input_signature(&repo, &git_status).ok();
+            if let Some(due) = gate.due(sig) {
+                // Capture index-addressed targets by LABEL from the OLD
+                // state before rebuilding — external roster/library edits
+                // can reorder rows, so kept indices could silently retarget
+                // different agents/candidates. We re-locate the same labels
+                // below.
+                let detail_label = match mode {
+                    Mode::AgentDetail { idx, .. }
+                    | Mode::Confirm {
+                        action: ConfirmAction::RemoveAgent { idx },
+                    }
+                    | Mode::SwapPicker { out: idx, .. } => {
+                        snapshot.agents.get(idx).map(|a| a.label.clone())
+                    }
+                    _ => None,
+                };
+                // EVERY mode that holds a candidate by index, including
+                // the step that asks what they review: a refresh there
+                // without the label drops the list and sends the
+                // operator back to the panel mid-choice.
+                let picker_label =
+                    candidate_index(mode).and_then(|i| picker.get(i).map(|c| c.label.clone()));
+                let selected_draft = selected_draft(mode, &snapshot);
+                let selected_member = selected_member(mode, source_group.as_ref(), &snapshot);
+                let selected_timer = selected_timer(mode, &snapshot);
+                let selected_source = selected_source_row(mode, source_page.as_ref(), &snapshot);
+                let keep_picker = candidate_index(mode).is_some();
+                // Same identity rule for a panel cursor on a QUEUE row: a
+                // reprioritise renames the queue file, so THIS refresh is
+                // often self-inflicted and re-sorts the list — capture the
+                // selected item's NAME so the cursor follows it.
+                let panel_anchor = match mode {
+                    Mode::AgentPanel { sel } => {
+                        Some(crate::cli::status_tui::input::capture_anchor(
+                            sel,
+                            &panel_row_list(&snapshot, cols as usize),
+                            &snapshot.agents,
+                            &snapshot
+                                .stash
+                                .iter()
+                                .map(|i| i.stem.clone())
+                                .collect::<Vec<_>>(),
+                            &snapshot
+                                .queue
+                                .iter()
+                                .map(|q| q.name.clone())
+                                .collect::<Vec<_>>(),
+                            &snapshot.sources,
+                        ))
+                    }
+                    _ => None,
+                };
+                // A FAILED rebuild must not kill the TUI (a gix
+                // status walk racing a worktree mutation is routine)
+                // and must not advance the accepted signature — see
+                // [`apply_refresh`].
+                let held = held_entry(mode, &snapshot, cols, &log);
+                let refresh_ok = refresh_snapshot(
+                    &repo,
+                    &basename,
+                    home.as_deref(),
+                    policy,
+                    &git_status,
+                    log.window,
+                    &mut snapshot,
+                    &mut refresh_failures,
+                    |snapshot| remote.observe(snapshot),
+                )
+                .await;
+                log.next = snapshot.log_next.clone();
+                refind_entry(&mut log, held, &snapshot, cols);
+                if refresh_ok {
+                    gate.accept(due);
+                    exits.track(&repo);
+                } else {
+                    gate.failed(due);
+                }
+                reconcile_worker.observe(&snapshot);
+                log.complete = log.next.is_none();
+                log.request_fill();
+                if keep_picker {
+                    picker =
+                        crate::cli::status::available_agents(home.as_deref(), &snapshot.agents);
+                } else {
+                    picker.clear();
+                }
+                mode = match mode {
+                    Mode::LogScroll => Mode::LogScroll,
+                    Mode::PauseInput => Mode::PauseInput,
+                    // The token has no index to rebind. A session list
+                    // can shrink under the cursor, so it is clamped
+                    // against the refreshed count rather than trusted.
+                    Mode::TokenPage { scroll } => Mode::TokenPage { scroll },
+                    Mode::PriorityPage { value } => Mode::PriorityPage { value },
+                    Mode::DraftsList { sel } => Mode::DraftsList {
+                        sel: input::rebind_draft_sel(
+                            sel,
+                            selected_draft.as_deref(),
+                            &snapshot.drafts,
+                        ),
+                    },
+                    Mode::TimersList { sel } => {
+                        let timers = input::active_timers(&snapshot.sources);
+                        if timers.is_empty() {
+                            Mode::AgentPanel {
+                                sel: input::add_row_index(&panel_row_list(
+                                    &snapshot,
+                                    cols as usize,
+                                )),
+                            }
+                        } else {
+                            Mode::TimersList {
+                                sel: input::rebind_list_sel(sel, selected_timer.as_ref(), &timers),
+                            }
+                        }
+                    }
+                    Mode::SourceMembers { sel } => {
+                        let members = source_group
+                            .as_ref()
+                            .map(|g| g.members(&snapshot.sources))
+                            .unwrap_or_default();
+                        if members.is_empty() {
+                            source_group = None;
+                            Mode::AgentPanel {
+                                sel: input::add_row_index(&panel_row_list(
+                                    &snapshot,
+                                    cols as usize,
+                                )),
+                            }
+                        } else {
+                            Mode::SourceMembers {
+                                sel: input::rebind_list_sel(
+                                    sel,
+                                    selected_member.as_ref(),
+                                    &members,
+                                ),
+                            }
+                        }
+                    }
+                    // The candidate is re-located by label the way the
+                    // picker's is; a list that changed under the step
+                    // must not add a DIFFERENT agent.
+                    // A clone names its source by label; it is set up
+                    // until that agent leaves the roster.
+                    Mode::CloneName
+                    | Mode::AddReviews {
+                        from: AddFrom::Clone,
+                        ..
+                    }
+                    | Mode::Confirm {
+                        action: ConfirmAction::CloneAgent { .. },
+                    } => {
+                        if clone_page
+                            .as_ref()
+                            .and_then(|p| relocate_detail(&p.from, &snapshot.agents))
+                            .is_some()
+                        {
+                            mode
+                        } else {
+                            clone_page = None;
+                            Mode::AgentPanel {
+                                sel: input::add_row_index(&panel_row_list(
+                                    &snapshot,
+                                    cols as usize,
+                                )),
+                            }
+                        }
+                    }
+                    Mode::AddReviews {
+                        from: AddFrom::Candidate(candidate),
+                        kind,
+                        sel,
+                    } => match rebind_picker_sel_by_label(
+                        candidate,
+                        picker_label.as_deref(),
+                        &picker,
+                    ) {
+                        Some(candidate) => Mode::AddReviews {
+                            from: AddFrom::Candidate(candidate),
+                            kind,
+                            sel,
+                        },
+                        None => Mode::AgentPanel {
+                            sel: crate::cli::status_tui::input::add_row_index(&panel_row_list(
+                                &snapshot,
+                                cols as usize,
+                            )),
+                        },
+                    },
+                    Mode::SessionsPage { sel } => Mode::SessionsPage {
+                        sel: sel.min(
+                            admin_page_cache
+                                .as_ref()
+                                .map(|p| p.sessions.len())
+                                .unwrap_or(0)
+                                .saturating_sub(1),
+                        ),
+                    },
+                    // The page holds its ask, not a place in the list,
+                    // and judges it against the fresh blocks when drawn.
+                    Mode::BlockPage => Mode::BlockPage,
+                    // Both identities are re-LOCATED by label, never
+                    // trusted as indices: a roster or library edit can
+                    // reorder either list, and a stale index would swap
+                    // a different pair than the one on screen. If either
+                    // label is gone, the swap it described is gone too.
+                    Mode::SwapPicker { sel, .. } => {
+                        match (
+                            detail_label
+                                .as_deref()
+                                .and_then(|l| relocate_detail(l, &snapshot.agents)),
+                            rebind_picker_sel_by_label(sel, picker_label.as_deref(), &picker),
+                        ) {
+                            (Some(out), Some(sel)) => Mode::SwapPicker { out, sel },
+                            _ => Mode::AgentPanel { sel: 0 },
+                        }
+                    }
+                    // The wait page is bound to an attendance
+                    // INSTANCE. Re-locate the agent by label, then
+                    // demand the same task, `at`, PID and birth: a
+                    // replacement record is a different wait, and
+                    // silently retargeting the page at it is how a
+                    // confirmed action lands on something the user
+                    // never chose.
+                    Mode::WaitDetail { sel, .. } => {
+                        match wait_page
+                            .as_ref()
+                            .and_then(|p| relocate_wait(p, &snapshot.agents))
+                            .map(|i| (i, sel))
+                        {
+                            Some((agent, sel)) => Mode::WaitDetail { agent, sel },
+                            None => {
+                                wait_page = None;
+                                Mode::AgentPanel { sel: 0 }
+                            }
+                        }
+                    }
+                    // The plan page doesn't depend on the roster — it
+                    // must survive an empty-roster refresh (its arms are
+                    // below); everything agent-shaped drops to the log.
+                    Mode::AgentPanel { .. } | Mode::AgentDetail { .. }
+                        if snapshot.agents.is_empty() =>
+                    {
+                        Mode::LogScroll
+                    }
+                    Mode::Confirm {
+                        action:
+                            ConfirmAction::RemoveAgent { .. } | ConfirmAction::ClearSession { .. },
+                    } if snapshot.agents.is_empty() => Mode::LogScroll,
+                    Mode::AgentPanel { sel } => Mode::AgentPanel {
+                        sel: panel_anchor
+                            .as_ref()
+                            .map(|a| {
+                                crate::cli::status_tui::input::rebind_anchor(
+                                    a,
+                                    &panel_row_list(&snapshot, cols as usize),
+                                    &snapshot.agents,
+                                    &snapshot
+                                        .stash
+                                        .iter()
+                                        .map(|i| i.stem.clone())
+                                        .collect::<Vec<_>>(),
+                                    &snapshot
+                                        .queue
+                                        .iter()
+                                        .map(|q| q.name.clone())
+                                        .collect::<Vec<_>>(),
+                                    &snapshot.sources,
+                                )
+                            })
+                            .unwrap_or(sel),
+                    },
+                    // The detail page tracks ONE agent by identity:
+                    // re-locate the captured label in the (possibly
+                    // reordered) new roster, so an external reorder can
+                    // never retarget it; if the agent is gone, close to
+                    // the panel.
+                    Mode::AgentDetail { sel, .. } => {
+                        match detail_label
+                            .as_deref()
+                            .and_then(|l| relocate_detail(l, &snapshot.agents))
+                        {
+                            Some(idx) => Mode::AgentDetail { idx, sel },
+                            None => Mode::AgentPanel {
+                                sel: crate::cli::status_tui::input::add_row_index(&panel_row_list(
+                                    &snapshot,
+                                    cols as usize,
+                                )),
+                            },
+                        }
+                    }
+                    // The add picker and add confirm track ONE global-library
+                    // candidate by identity: if the selected candidate is
+                    // still available after a config refresh, keep the page;
+                    // otherwise close to the panel.
+                    Mode::AddPicker { sel } => rebind_add_picker_after_refresh(
+                        sel,
+                        picker_label.as_deref(),
+                        &picker,
+                        crate::cli::status_tui::input::add_row_index(&panel_row_list(
+                            &snapshot,
+                            cols as usize,
+                        )),
+                    ),
+                    Mode::Confirm {
+                        action: ConfirmAction::AddCandidate { idx, tier },
+                    } => rebind_add_confirm_after_refresh(
+                        idx,
+                        picker_label.as_deref(),
+                        &picker,
+                        crate::cli::status_tui::input::add_row_index(&panel_row_list(
+                            &snapshot,
+                            cols as usize,
+                        )),
+                        tier,
+                    ),
+                    // Remove confirms also track the agent by identity, so a
+                    // tier change/reorder cannot make "yes" remove the wrong
+                    // row. If the target vanished, close to the panel.
+                    Mode::Confirm {
+                        action: ConfirmAction::RemoveAgent { .. },
+                    } => rebind_remove_confirm_after_refresh(
+                        detail_label.as_deref(),
+                        &snapshot.agents,
+                        crate::cli::status_tui::input::add_row_index(&panel_row_list(
+                            &snapshot,
+                            cols as usize,
+                        )),
+                    ),
+                    // The clear confirm's target is the captured
+                    // `clear_target`, fixed across refreshes, so a rebind
+                    // under it cannot change what "yes" releases. It
+                    // stays up while its agent is on the roster.
+                    Mode::Confirm {
+                        action: ConfirmAction::ClearSession { scroll },
+                    } => match clear_target
+                        .as_ref()
+                        .and_then(|t| relocate_detail(&t.label, &snapshot.agents))
+                    {
+                        Some(_) => Mode::Confirm {
+                            action: ConfirmAction::ClearSession { scroll },
+                        },
+                        None => Mode::AgentPanel {
+                            sel: crate::cli::status_tui::input::add_row_index(&panel_row_list(
+                                &snapshot,
+                                cols as usize,
+                            )),
+                        },
+                    },
+                    // The plan page tracks its plan by STEM: recompute
+                    // the facts against the fresh snapshot (block state /
+                    // finished-ness can flip under us); a vanished plan
+                    // (stashed, purged, dropped) closes the page to the
+                    // log. The chooser and plan-page confirms collapse
+                    // back to the page (their target may have changed).
+                    // The event page retargets through its retained
+                    // member-key set; a vanished component closes to
+                    // the log (tui-github-event-page).
+                    Mode::EventDetail { sel } => {
+                        match retarget_event_page(
+                            &mut event_page,
+                            &snapshot.github_events,
+                            &repo,
+                            sel,
+                            &mut content_generation,
+                        ) {
+                            Some(r) => {
+                                if let Some((repo_slug, target, generation)) = r.fetch {
+                                    spawn_content_fetch(
+                                        &ev_tx_async,
+                                        repo_slug,
+                                        target,
+                                        generation,
+                                    );
+                                }
+                                Mode::EventDetail { sel: r.sel }
+                            }
+                            None => event_beneath.take().unwrap_or(Mode::LogScroll),
+                        }
+                    }
+                    Mode::SourcePage { sel, lift } => {
+                        match source_page.as_ref().and_then(|r| r.find(&snapshot.sources)) {
+                            Some(source) => Mode::SourcePage {
+                                sel: input::rebind_source_sel(
+                                    selected_source.as_ref(),
+                                    sel,
+                                    &source_rows_in(source, &snapshot),
+                                    &snapshot.github_events,
+                                ),
+                                lift,
+                            },
+                            None => {
+                                source_page = None;
+                                source_group = None;
+                                Mode::AgentPanel {
+                                    sel: input::add_row_index(&panel_row_list(
+                                        &snapshot,
+                                        cols as usize,
+                                    )),
+                                }
+                            }
+                        }
+                    }
+                    Mode::CommitPage { sel } => match commit_page.as_mut() {
+                        Some(cp) => refresh_commit_page(&repo, cp, sel, &snapshot),
+                        None => Mode::LogScroll,
+                    },
+                    Mode::PlanDetail { sel } => {
+                        let before = plan_page.as_ref().map(|pp| plan_actions(pp.st));
+                        match refetch_or_close(
+                            &repo,
+                            &mut plan_page,
+                            &mut commit_beneath,
+                            &mut commit_page,
+                            &snapshot,
+                        )
+                        .await
+                        {
+                            Ok(()) => {
+                                let after = plan_actions(plan_page.as_ref().expect("kept").st);
+                                Mode::PlanDetail {
+                                    sel: rebind_page_sel(
+                                        before.as_deref().unwrap_or(&after),
+                                        sel,
+                                        &after,
+                                    ),
+                                }
+                            }
+                            Err(closed) => closed,
+                        }
+                    }
+                    Mode::PurgeChoice { .. } => {
+                        match refetch_or_close(
+                            &repo,
+                            &mut plan_page,
+                            &mut commit_beneath,
+                            &mut commit_page,
+                            &snapshot,
+                        )
+                        .await
+                        {
+                            Ok(()) => Mode::PlanDetail { sel: 0 },
+                            Err(closed) => closed,
+                        }
+                    }
+                    // A half-typed input SURVIVES a background refresh
+                    // (the watcher fires constantly in a live session —
+                    // clearing it would eat the user's text); it closes
+                    // only when its plan vanished.
+                    Mode::PlanInput { kind } => {
+                        match refetch_or_close(
+                            &repo,
+                            &mut plan_page,
+                            &mut commit_beneath,
+                            &mut commit_page,
+                            &snapshot,
+                        )
+                        .await
+                        {
+                            Ok(()) => Mode::PlanInput { kind },
+                            Err(closed) => {
+                                plan_input = None;
+                                closed
+                            }
+                        }
+                    }
+                    Mode::Confirm { action } if action.is_plan_page() => {
+                        match refetch_or_close(
+                            &repo,
+                            &mut plan_page,
+                            &mut commit_beneath,
+                            &mut commit_page,
+                            &snapshot,
+                        )
+                        .await
+                        {
+                            Ok(()) => Mode::PlanDetail { sel: 0 },
+                            Err(closed) => closed,
+                        }
+                    }
+                    // A refresh cancels the confirm back to the panel.
+                    // `agents.len()` is not the add row once a wait is
+                    // drawn — and a KILL confirm necessarily has one,
+                    // so this landed on another agent or wait every
+                    // time (codex on a561012).
+                    Mode::Confirm { .. } => Mode::AgentPanel {
+                        sel: crate::cli::status_tui::input::add_row_index(&panel_row_list(
+                            &snapshot,
+                            cols as usize,
+                        )),
+                    },
+                    // The page reads the door each frame; nothing in
+                    // the snapshot is its.
+                    Mode::RemotePage { sel } => Mode::RemotePage { sel },
+                };
+                // Retitles are the worker's: derive pure glyph data
+                // here, send, never touch zellij on the loop
+                // (tui-reconcile-off-loop).
+                reconcile_worker.update_glyphs(&snapshot);
+            }
+        }
         if !said_fault
             && let Some(why) = watchers
                 .git
@@ -3890,7 +4490,6 @@ pub(crate) async fn run_tui(
             mount_notice(&mut snapshot.log_rows, OWNERSHIP_NOTICE, &notice);
         }
         mount_reach_notice(&mut snapshot.log_rows, &reconcile_worker.reach());
-        let (rows, cols) = term_size();
         // Every pass, before any render: see the fn's invariant doc.
         enforce_panel_tops_log(mode, &mut log);
 
@@ -3937,12 +4536,21 @@ pub(crate) async fn run_tui(
                 }
             };
             paint(&lines);
-            let ev = recv_until(&ev_rx, hint.wait());
+            // A refresh deferred behind REBUILD_MIN still runs at the
+            // loop top while the overlay stays open.
+            let wait = [
+                hint.wait(),
+                deferred_wait(refresh_pending, last_rebuild.elapsed(), REBUILD_MIN),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            let ev = recv_until(&ev_rx, wait);
             // The page beneath is hidden, not gone: what a wake means
             // for it is decided once, here, and carried out of this
-            // loop — the flush at the loop bottom is never reached
-            // while an overlay is open, so a flag not raised here is a
-            // wake lost for good (an-overlay-does-not-eat-the-refresh).
+            // branch — the main page's receive is never reached while
+            // an overlay is open, so a flag not raised here is a wake
+            // lost for good (an-overlay-does-not-eat-the-refresh).
             if let Ok(ev) = &ev {
                 let step = behind_overlay(ev);
                 if step.refresh {
@@ -4242,6 +4850,10 @@ pub(crate) async fn run_tui(
             crate::age::now(),
         );
 
+        // Only this task's refusals while it handles the person's input
+        // are theirs; the site builder's, the worker's and every other
+        // thread's never are.
+        asked.begin();
         match recv_until(&ev_rx, wait) {
             // Drain the whole queued burst in ONE pass: keystrokes apply
             // in arrival order, and any number of Refresh/Resize fold to a
@@ -5840,566 +6452,6 @@ pub(crate) async fn run_tui(
                 anyhow::bail!("event channel disconnected")
             }
         }
-
-        // Every turn ends here, whatever woke it. See `close_turn`.
-        refresh_pending = close_turn(
-            &mut waker_probe,
-            std::time::Instant::now(),
-            REBUILD_MIN,
-            refresh_pending,
-            || crate::cli::status::process_health(&repo),
-        )
-        .refresh_pending;
-
-        if let Some(notice) = refusal_notice(refused_before, crate::upgrade::process().refusals()) {
-            detail = Some(notice);
-        }
-
-        // Trailing-edge refresh flush: the COALESCED snapshot rebuild, run
-        // at most once per REBUILD_MIN (the only throttled work; keys and
-        // resize above stay responsive). `deferred_wait` shortens the recv
-        // timeout so a pending flush fires within the interval.
-        if refresh_pending && last_rebuild.elapsed() >= REBUILD_MIN {
-            refresh_pending = false;
-            last_rebuild = std::time::Instant::now();
-            // Nothing-changed gate (lloyd's invariant): a wake that touched
-            // no snapshot input is dropped — no rebuild, no log re-fold, no
-            // repaint. The probe is far cheaper than the work it guards.
-            let sig = crate::cli::status::input_signature(&repo, &git_status).ok();
-            if let Some(due) = gate.due(sig) {
-                // Capture index-addressed targets by LABEL from the OLD
-                // state before rebuilding — external roster/library edits
-                // can reorder rows, so kept indices could silently retarget
-                // different agents/candidates. We re-locate the same labels
-                // below.
-                let detail_label = match mode {
-                    Mode::AgentDetail { idx, .. }
-                    | Mode::Confirm {
-                        action: ConfirmAction::RemoveAgent { idx },
-                    }
-                    | Mode::SwapPicker { out: idx, .. } => {
-                        snapshot.agents.get(idx).map(|a| a.label.clone())
-                    }
-                    _ => None,
-                };
-                // EVERY mode that holds a candidate by index, including
-                // the step that asks what they review: a refresh there
-                // without the label drops the list and sends the
-                // operator back to the panel mid-choice.
-                let picker_label =
-                    candidate_index(mode).and_then(|i| picker.get(i).map(|c| c.label.clone()));
-                let selected_draft = selected_draft(mode, &snapshot);
-                let selected_member = selected_member(mode, source_group.as_ref(), &snapshot);
-                let selected_timer = selected_timer(mode, &snapshot);
-                let selected_source = selected_source_row(mode, source_page.as_ref(), &snapshot);
-                let keep_picker = candidate_index(mode).is_some();
-                // Same identity rule for a panel cursor on a QUEUE row: a
-                // reprioritise renames the queue file, so THIS refresh is
-                // often self-inflicted and re-sorts the list — capture the
-                // selected item's NAME so the cursor follows it.
-                let panel_anchor = match mode {
-                    Mode::AgentPanel { sel } => {
-                        Some(crate::cli::status_tui::input::capture_anchor(
-                            sel,
-                            &panel_row_list(&snapshot, cols as usize),
-                            &snapshot.agents,
-                            &snapshot
-                                .stash
-                                .iter()
-                                .map(|i| i.stem.clone())
-                                .collect::<Vec<_>>(),
-                            &snapshot
-                                .queue
-                                .iter()
-                                .map(|q| q.name.clone())
-                                .collect::<Vec<_>>(),
-                            &snapshot.sources,
-                        ))
-                    }
-                    _ => None,
-                };
-                // A FAILED rebuild must not kill the TUI (a gix
-                // status walk racing a worktree mutation is routine)
-                // and must not advance the accepted signature — see
-                // [`apply_refresh`].
-                let held = held_entry(mode, &snapshot, cols, &log);
-                let rebuilt = StatusSnapshot::build_with(
-                    &repo,
-                    &basename,
-                    home.as_deref(),
-                    policy,
-                    None,
-                    true,
-                    &git_status,
-                )
-                .await
-                .map_err(|e| format!("{e:#}"));
-                // Restore the user's scroll depth and re-open paging in
-                // case history grew; the loop top tops up the viewport.
-                let adopted_at = rebuilt
-                    .as_ref()
-                    .ok()
-                    .and_then(|fresh| fresh.log_adopted_at.as_ref())
-                    .or(snapshot.log_adopted_at.as_ref());
-                // Eligibility from the REBUILT state where there is
-                // one, the retained snapshot where the rebuild
-                // failed. Reading it from neither — which is what an
-                // empty map here did — collapsed a plan on first load
-                // and gave it back its header on the next refresh
-                // (codex on f99d42a).
-                let stands_for = rebuilt
-                    .as_ref()
-                    .ok()
-                    .map(|fresh| fresh.log_stands_for.clone())
-                    .unwrap_or_else(|| snapshot.log_stands_for.clone());
-                let fresh = crate::cli::status::tui_log_with_events(
-                    &repo,
-                    log.window,
-                    adopted_at,
-                    &stands_for,
-                )
-                .await;
-                let refresh_ok =
-                    apply_refresh(&mut snapshot, fresh.rows, rebuilt, &mut refresh_failures);
-                remote.observe(&snapshot);
-                // Rows and events must come from the SAME read —
-                // event_idx targets this list (set after apply so a
-                // replaced snapshot's own build-time read never
-                // misaligns them; the kept-frame arm needs them too).
-                snapshot.github_events = fresh.github_events;
-                snapshot.log_next = fresh.next.clone();
-                log.next = fresh.next;
-                refind_entry(&mut log, held, &snapshot, cols);
-                if refresh_ok {
-                    gate.accept(due);
-                    exits.track(&repo);
-                } else {
-                    gate.failed(due);
-                }
-                reconcile_worker.observe(&snapshot);
-                log.complete = log.next.is_none();
-                log.request_fill();
-                if keep_picker {
-                    picker =
-                        crate::cli::status::available_agents(home.as_deref(), &snapshot.agents);
-                } else {
-                    picker.clear();
-                }
-                mode = match mode {
-                    Mode::LogScroll => Mode::LogScroll,
-                    Mode::PauseInput => Mode::PauseInput,
-                    // The token has no index to rebind. A session list
-                    // can shrink under the cursor, so it is clamped
-                    // against the refreshed count rather than trusted.
-                    Mode::TokenPage { scroll } => Mode::TokenPage { scroll },
-                    Mode::PriorityPage { value } => Mode::PriorityPage { value },
-                    Mode::DraftsList { sel } => Mode::DraftsList {
-                        sel: input::rebind_draft_sel(
-                            sel,
-                            selected_draft.as_deref(),
-                            &snapshot.drafts,
-                        ),
-                    },
-                    Mode::TimersList { sel } => {
-                        let timers = input::active_timers(&snapshot.sources);
-                        if timers.is_empty() {
-                            Mode::AgentPanel {
-                                sel: input::add_row_index(&panel_row_list(
-                                    &snapshot,
-                                    cols as usize,
-                                )),
-                            }
-                        } else {
-                            Mode::TimersList {
-                                sel: input::rebind_list_sel(sel, selected_timer.as_ref(), &timers),
-                            }
-                        }
-                    }
-                    Mode::SourceMembers { sel } => {
-                        let members = source_group
-                            .as_ref()
-                            .map(|g| g.members(&snapshot.sources))
-                            .unwrap_or_default();
-                        if members.is_empty() {
-                            source_group = None;
-                            Mode::AgentPanel {
-                                sel: input::add_row_index(&panel_row_list(
-                                    &snapshot,
-                                    cols as usize,
-                                )),
-                            }
-                        } else {
-                            Mode::SourceMembers {
-                                sel: input::rebind_list_sel(
-                                    sel,
-                                    selected_member.as_ref(),
-                                    &members,
-                                ),
-                            }
-                        }
-                    }
-                    // The candidate is re-located by label the way the
-                    // picker's is; a list that changed under the step
-                    // must not add a DIFFERENT agent.
-                    // A clone names its source by label; it is set up
-                    // until that agent leaves the roster.
-                    Mode::CloneName
-                    | Mode::AddReviews {
-                        from: AddFrom::Clone,
-                        ..
-                    }
-                    | Mode::Confirm {
-                        action: ConfirmAction::CloneAgent { .. },
-                    } => {
-                        if clone_page
-                            .as_ref()
-                            .and_then(|p| relocate_detail(&p.from, &snapshot.agents))
-                            .is_some()
-                        {
-                            mode
-                        } else {
-                            clone_page = None;
-                            Mode::AgentPanel {
-                                sel: input::add_row_index(&panel_row_list(
-                                    &snapshot,
-                                    cols as usize,
-                                )),
-                            }
-                        }
-                    }
-                    Mode::AddReviews {
-                        from: AddFrom::Candidate(candidate),
-                        kind,
-                        sel,
-                    } => match rebind_picker_sel_by_label(
-                        candidate,
-                        picker_label.as_deref(),
-                        &picker,
-                    ) {
-                        Some(candidate) => Mode::AddReviews {
-                            from: AddFrom::Candidate(candidate),
-                            kind,
-                            sel,
-                        },
-                        None => Mode::AgentPanel {
-                            sel: crate::cli::status_tui::input::add_row_index(&panel_row_list(
-                                &snapshot,
-                                cols as usize,
-                            )),
-                        },
-                    },
-                    Mode::SessionsPage { sel } => Mode::SessionsPage {
-                        sel: sel.min(
-                            remote_page
-                                .as_ref()
-                                .map(|p| p.sessions.len())
-                                .unwrap_or(0)
-                                .saturating_sub(1),
-                        ),
-                    },
-                    // The page holds its ask, not a place in the list,
-                    // and judges it against the fresh blocks when drawn.
-                    Mode::BlockPage => Mode::BlockPage,
-                    // Both identities are re-LOCATED by label, never
-                    // trusted as indices: a roster or library edit can
-                    // reorder either list, and a stale index would swap
-                    // a different pair than the one on screen. If either
-                    // label is gone, the swap it described is gone too.
-                    Mode::SwapPicker { sel, .. } => {
-                        match (
-                            detail_label
-                                .as_deref()
-                                .and_then(|l| relocate_detail(l, &snapshot.agents)),
-                            rebind_picker_sel_by_label(sel, picker_label.as_deref(), &picker),
-                        ) {
-                            (Some(out), Some(sel)) => Mode::SwapPicker { out, sel },
-                            _ => Mode::AgentPanel { sel: 0 },
-                        }
-                    }
-                    // The wait page is bound to an attendance
-                    // INSTANCE. Re-locate the agent by label, then
-                    // demand the same task, `at`, PID and birth: a
-                    // replacement record is a different wait, and
-                    // silently retargeting the page at it is how a
-                    // confirmed action lands on something the user
-                    // never chose.
-                    Mode::WaitDetail { sel, .. } => {
-                        match wait_page
-                            .as_ref()
-                            .and_then(|p| relocate_wait(p, &snapshot.agents))
-                            .map(|i| (i, sel))
-                        {
-                            Some((agent, sel)) => Mode::WaitDetail { agent, sel },
-                            None => {
-                                wait_page = None;
-                                Mode::AgentPanel { sel: 0 }
-                            }
-                        }
-                    }
-                    // The plan page doesn't depend on the roster — it
-                    // must survive an empty-roster refresh (its arms are
-                    // below); everything agent-shaped drops to the log.
-                    Mode::AgentPanel { .. } | Mode::AgentDetail { .. }
-                        if snapshot.agents.is_empty() =>
-                    {
-                        Mode::LogScroll
-                    }
-                    Mode::Confirm {
-                        action:
-                            ConfirmAction::RemoveAgent { .. } | ConfirmAction::ClearSession { .. },
-                    } if snapshot.agents.is_empty() => Mode::LogScroll,
-                    Mode::AgentPanel { sel } => Mode::AgentPanel {
-                        sel: panel_anchor
-                            .as_ref()
-                            .map(|a| {
-                                crate::cli::status_tui::input::rebind_anchor(
-                                    a,
-                                    &panel_row_list(&snapshot, cols as usize),
-                                    &snapshot.agents,
-                                    &snapshot
-                                        .stash
-                                        .iter()
-                                        .map(|i| i.stem.clone())
-                                        .collect::<Vec<_>>(),
-                                    &snapshot
-                                        .queue
-                                        .iter()
-                                        .map(|q| q.name.clone())
-                                        .collect::<Vec<_>>(),
-                                    &snapshot.sources,
-                                )
-                            })
-                            .unwrap_or(sel),
-                    },
-                    // The detail page tracks ONE agent by identity:
-                    // re-locate the captured label in the (possibly
-                    // reordered) new roster, so an external reorder can
-                    // never retarget it; if the agent is gone, close to
-                    // the panel.
-                    Mode::AgentDetail { sel, .. } => {
-                        match detail_label
-                            .as_deref()
-                            .and_then(|l| relocate_detail(l, &snapshot.agents))
-                        {
-                            Some(idx) => Mode::AgentDetail { idx, sel },
-                            None => Mode::AgentPanel {
-                                sel: crate::cli::status_tui::input::add_row_index(&panel_row_list(
-                                    &snapshot,
-                                    cols as usize,
-                                )),
-                            },
-                        }
-                    }
-                    // The add picker and add confirm track ONE global-library
-                    // candidate by identity: if the selected candidate is
-                    // still available after a config refresh, keep the page;
-                    // otherwise close to the panel.
-                    Mode::AddPicker { sel } => rebind_add_picker_after_refresh(
-                        sel,
-                        picker_label.as_deref(),
-                        &picker,
-                        crate::cli::status_tui::input::add_row_index(&panel_row_list(
-                            &snapshot,
-                            cols as usize,
-                        )),
-                    ),
-                    Mode::Confirm {
-                        action: ConfirmAction::AddCandidate { idx, tier },
-                    } => rebind_add_confirm_after_refresh(
-                        idx,
-                        picker_label.as_deref(),
-                        &picker,
-                        crate::cli::status_tui::input::add_row_index(&panel_row_list(
-                            &snapshot,
-                            cols as usize,
-                        )),
-                        tier,
-                    ),
-                    // Remove confirms also track the agent by identity, so a
-                    // tier change/reorder cannot make "yes" remove the wrong
-                    // row. If the target vanished, close to the panel.
-                    Mode::Confirm {
-                        action: ConfirmAction::RemoveAgent { .. },
-                    } => rebind_remove_confirm_after_refresh(
-                        detail_label.as_deref(),
-                        &snapshot.agents,
-                        crate::cli::status_tui::input::add_row_index(&panel_row_list(
-                            &snapshot,
-                            cols as usize,
-                        )),
-                    ),
-                    // The clear confirm's target is the captured
-                    // `clear_target`, fixed across refreshes, so a rebind
-                    // under it cannot change what "yes" releases. It
-                    // stays up while its agent is on the roster.
-                    Mode::Confirm {
-                        action: ConfirmAction::ClearSession { scroll },
-                    } => match clear_target
-                        .as_ref()
-                        .and_then(|t| relocate_detail(&t.label, &snapshot.agents))
-                    {
-                        Some(_) => Mode::Confirm {
-                            action: ConfirmAction::ClearSession { scroll },
-                        },
-                        None => Mode::AgentPanel {
-                            sel: crate::cli::status_tui::input::add_row_index(&panel_row_list(
-                                &snapshot,
-                                cols as usize,
-                            )),
-                        },
-                    },
-                    // The plan page tracks its plan by STEM: recompute
-                    // the facts against the fresh snapshot (block state /
-                    // finished-ness can flip under us); a vanished plan
-                    // (stashed, purged, dropped) closes the page to the
-                    // log. The chooser and plan-page confirms collapse
-                    // back to the page (their target may have changed).
-                    // The event page retargets through its retained
-                    // member-key set; a vanished component closes to
-                    // the log (tui-github-event-page).
-                    Mode::EventDetail { sel } => {
-                        match retarget_event_page(
-                            &mut event_page,
-                            &snapshot.github_events,
-                            &repo,
-                            sel,
-                            &mut content_generation,
-                        ) {
-                            Some(r) => {
-                                if let Some((repo_slug, target, generation)) = r.fetch {
-                                    spawn_content_fetch(
-                                        &ev_tx_async,
-                                        repo_slug,
-                                        target,
-                                        generation,
-                                    );
-                                }
-                                Mode::EventDetail { sel: r.sel }
-                            }
-                            None => event_beneath.take().unwrap_or(Mode::LogScroll),
-                        }
-                    }
-                    Mode::SourcePage { sel, lift } => {
-                        match source_page.as_ref().and_then(|r| r.find(&snapshot.sources)) {
-                            Some(source) => Mode::SourcePage {
-                                sel: input::rebind_source_sel(
-                                    selected_source.as_ref(),
-                                    sel,
-                                    &source_rows_in(source, &snapshot),
-                                    &snapshot.github_events,
-                                ),
-                                lift,
-                            },
-                            None => {
-                                source_page = None;
-                                source_group = None;
-                                Mode::AgentPanel {
-                                    sel: input::add_row_index(&panel_row_list(
-                                        &snapshot,
-                                        cols as usize,
-                                    )),
-                                }
-                            }
-                        }
-                    }
-                    Mode::CommitPage { sel } => match commit_page.as_mut() {
-                        Some(cp) => refresh_commit_page(&repo, cp, sel, &snapshot),
-                        None => Mode::LogScroll,
-                    },
-                    Mode::PlanDetail { sel } => {
-                        let before = plan_page.as_ref().map(|pp| plan_actions(pp.st));
-                        match refetch_or_close(
-                            &repo,
-                            &mut plan_page,
-                            &mut commit_beneath,
-                            &mut commit_page,
-                            &snapshot,
-                        )
-                        .await
-                        {
-                            Ok(()) => {
-                                let after = plan_actions(plan_page.as_ref().expect("kept").st);
-                                Mode::PlanDetail {
-                                    sel: rebind_page_sel(
-                                        before.as_deref().unwrap_or(&after),
-                                        sel,
-                                        &after,
-                                    ),
-                                }
-                            }
-                            Err(closed) => closed,
-                        }
-                    }
-                    Mode::PurgeChoice { .. } => {
-                        match refetch_or_close(
-                            &repo,
-                            &mut plan_page,
-                            &mut commit_beneath,
-                            &mut commit_page,
-                            &snapshot,
-                        )
-                        .await
-                        {
-                            Ok(()) => Mode::PlanDetail { sel: 0 },
-                            Err(closed) => closed,
-                        }
-                    }
-                    // A half-typed input SURVIVES a background refresh
-                    // (the watcher fires constantly in a live session —
-                    // clearing it would eat the user's text); it closes
-                    // only when its plan vanished.
-                    Mode::PlanInput { kind } => {
-                        match refetch_or_close(
-                            &repo,
-                            &mut plan_page,
-                            &mut commit_beneath,
-                            &mut commit_page,
-                            &snapshot,
-                        )
-                        .await
-                        {
-                            Ok(()) => Mode::PlanInput { kind },
-                            Err(closed) => {
-                                plan_input = None;
-                                closed
-                            }
-                        }
-                    }
-                    Mode::Confirm { action } if action.is_plan_page() => {
-                        match refetch_or_close(
-                            &repo,
-                            &mut plan_page,
-                            &mut commit_beneath,
-                            &mut commit_page,
-                            &snapshot,
-                        )
-                        .await
-                        {
-                            Ok(()) => Mode::PlanDetail { sel: 0 },
-                            Err(closed) => closed,
-                        }
-                    }
-                    // A refresh cancels the confirm back to the panel.
-                    // `agents.len()` is not the add row once a wait is
-                    // drawn — and a KILL confirm necessarily has one,
-                    // so this landed on another agent or wait every
-                    // time (codex on a561012).
-                    Mode::Confirm { .. } => Mode::AgentPanel {
-                        sel: crate::cli::status_tui::input::add_row_index(&panel_row_list(
-                            &snapshot,
-                            cols as usize,
-                        )),
-                    },
-                    // The page reads the door each frame; nothing in
-                    // the snapshot is its.
-                    Mode::RemotePage { sel } => Mode::RemotePage { sel },
-                };
-                // Retitles are the worker's: derive pure glyph data
-                // here, send, never touch zellij on the loop
-                // (tui-reconcile-off-loop).
-                reconcile_worker.update_glyphs(&snapshot);
-            }
-        }
     }
     remote.stop().await;
     Ok(())
@@ -7626,8 +7678,8 @@ pub(crate) mod tests {
     }
 
     /// A wake behind an overlay must still reach the page beneath:
-    /// the refresh flag for the flush the overlay loop skips, the fill
-    /// for a resize. Keys, worker wakes and body fetches owe it
+    /// the refresh flag for the flush at the loop top, the fill for a
+    /// resize. Keys, worker wakes and body fetches owe it
     /// nothing (an-overlay-does-not-eat-the-refresh).
     #[test]
     fn a_wake_behind_an_overlay_is_carried_to_the_page_beneath() {
@@ -8895,10 +8947,12 @@ pub(crate) mod tests {
 
     /// A TUI kept running on a replaced build does nothing it is asked
     /// that would change shared state, and what it refused is said on
-    /// screen though the action itself swallowed the error. On its own
-    /// build again, the same key works.
-    #[test]
-    fn a_stale_tui_refuses_what_it_is_asked_and_says_so() {
+    /// screen though the action itself swallowed the error. A refusal
+    /// made while it waits for input, on another thread or another task
+    /// of its process, is no one's ask and says nothing. On its own build
+    /// again, the same key works.
+    #[tokio::test]
+    async fn a_stale_tui_refuses_what_it_is_asked_and_says_so() {
         use crate::upgrade::tests::{AsProcess, Installed};
         let repo = detail_repo();
         let mut s = two_agent_snap();
@@ -8917,54 +8971,373 @@ pub(crate) mod tests {
         };
 
         installed.replace(1);
-        let before = crate::upgrade::process().refusals();
-        toggle(&mut s);
-        assert_eq!(
-            armed(repo.path()),
-            None,
-            "a stale TUI wrote an agent's config"
-        );
-        assert_eq!(s.agents[1].auto_mode, shown, "and the row claims no change");
-        let Some(Overlay {
-            data: OverlayData::Error { title, message },
-            ..
-        }) = refusal_notice(before, crate::upgrade::process().refusals())
-        else {
-            panic!("a refused action said nothing");
-        };
-        assert_eq!(title, crate::upgrade::STALE_BADGE);
-        assert!(message.contains("was not done"), "{message}");
-        assert!(
-            refusal_notice(3, 3).is_none(),
-            "nothing refused, nothing said"
-        );
+        crate::upgrade::attributing(async {
+            let mut asked = Asked::default();
+            asked.begin();
+            refused_in_the_background(&authority).await;
+            assert!(asked.notice().is_none(), "background work read as asked");
+
+            asked.begin();
+            toggle(&mut s);
+            assert_eq!(
+                armed(repo.path()),
+                None,
+                "a stale TUI wrote an agent's config"
+            );
+            assert_eq!(s.agents[1].auto_mode, shown, "and the row claims no change");
+            let Some(Overlay {
+                data: OverlayData::Error { title, message },
+                ..
+            }) = asked.notice()
+            else {
+                panic!("a refused action said nothing");
+            };
+            assert_eq!(title, crate::upgrade::STALE_BADGE);
+            assert!(message.contains("was not done"), "{message}");
+            assert!(asked.notice().is_none(), "said once, for its own turn");
+        })
+        .await;
 
         installed.install(crate::build_stamp::running());
         toggle(&mut s);
         assert_eq!(armed(repo.path()), Some(flip_auto(shown)));
     }
 
-    /// The loop takes the count at the top of a turn and compares it once
-    /// the turn's input is done, before the flush.
-    #[test]
-    fn the_loop_says_what_a_turn_refused() {
+    /// `authority` refuses a write on a thread of its own, as the site
+    /// builder does, and on another task, as the remote's do.
+    async fn refused_in_the_background(authority: &crate::upgrade::Authority) {
+        let thread = authority.clone();
+        std::thread::spawn(move || {
+            let _as = crate::upgrade::tests::AsProcess::of(&thread);
+            assert!(crate::upgrade::writing().is_err());
+        })
+        .join()
+        .unwrap();
+        tokio::spawn(async { assert!(crate::upgrade::writing().is_err()) })
+            .await
+            .unwrap();
+    }
+
+    /// A zellij with no panes, for a remote whose host is the test's own.
+    struct NoPanes;
+
+    impl crate::cli::web::Panes for NoPanes {
+        fn session(&self) -> &str {
+            "stale-host"
+        }
+        fn table(&self) -> Option<Vec<crate::cli::open_zellij::PaneMeta>> {
+            Some(Vec::new())
+        }
+        fn subscribe(&self, _: &[String]) -> Option<crate::cli::open_zellij::SubscribeChild> {
+            None
+        }
+        fn say(&self, _: &str, _: &str) -> Result<(), crate::cli::open_zellij::PaneWrite> {
+            Ok(())
+        }
+        fn stop(&self, _: &str) -> Result<(), crate::cli::open_zellij::PaneWrite> {
+            Ok(())
+        }
+    }
+
+    /// The site page at `path` as a signed-in browser gets it, once it
+    /// contains `wanted`; the last body otherwise, after a minute.
+    async fn served_once(url: &str, home: &std::path::Path, path: &str, wanted: &str) -> String {
+        let door = crate::cli::web::door::Door::new(
+            Some(home.to_path_buf()),
+            crate::cli::team::check_user_config,
+        );
+        let cookie = format!(
+            "{}={}",
+            crate::cli::web::door::COOKIE,
+            door.open_session("stale-host").unwrap()
+        );
+        let client = reqwest::Client::new();
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let body = client
+                .get(format!("{url}/{path}"))
+                .header("cookie", &cookie)
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            if body.contains(wanted) || std::time::Instant::now() > until {
+                return body;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// The loop's refresh, with `instance` as its remote.
+    async fn refreshed(
+        repo: &std::path::Path,
+        home: &std::path::Path,
+        instance: &crate::cli::web::BridgeInstance,
+        snapshot: &mut StatusSnapshot,
+        failures: &mut u32,
+    ) -> bool {
+        refresh_snapshot(
+            repo,
+            "x",
+            Some(home),
+            crate::rebuild::CachePolicy::Use,
+            &crate::cli::status::GitStatus::default(),
+            30,
+            snapshot,
+            failures,
+            |snapshot| instance.observe(snapshot),
+        )
+        .await
+    }
+
+    /// A TUI kept up on a replaced build for the remote it hosts keeps its
+    /// page current: a refresh after the install, through the loop's own
+    /// rebuild and its remote's observation, brings the plan and commit that
+    /// landed since into the snapshot, the page's status and the site the
+    /// host serves, under the stale notice. A refusal on another thread or
+    /// task while the loop waits for input mounts no notice over the panel,
+    /// and the snapshot keeps the worktree fork it lists by a read.
+    /// The stale host builds into a site of its own and leaves
+    /// the shared one, which it served while current, and the fold cache to
+    /// the installed build. A queue add is still refused, and said.
+    #[tokio::test]
+    async fn a_stale_remote_host_keeps_its_page_current() {
+        use crate::upgrade::tests::{AsProcess, Installed};
+        use crate::upgrade::{Hosting, Mover, Pass};
+        const OLD: &str = r#"data-umbrella-key="old""#;
+        const NEW: &str = r#"data-umbrella-key="new""#;
+        let git = |repo: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let home = tempfile::tempdir().unwrap();
+        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["config", "user.email", "t@t"]);
+        git(repo, &["config", "user.name", "t"]);
+        std::fs::create_dir_all(repo.join(".clank/plans")).unwrap();
+        std::fs::write(repo.join(".clank/plans/old.md"), "# old\n").unwrap();
+        crate::agent_store::repo_config::store(
+            repo,
+            &crate::cli::teams_config::RepoConfigFile::default(),
+        );
+        git(repo, &["add", "-A"]);
+        git(repo, &["commit", "-qm", "[old] intro"]);
+
+        let installed = Installed::current();
+        let authority = installed.authority();
+        let _as = AsProcess::of(&authority);
+        let instance = crate::cli::web::BridgeInstance::start(
+            repo.to_path_buf(),
+            Some(home.path().to_path_buf()),
+            std::sync::Arc::new(NoPanes),
+            crate::cli::web::Startup {
+                tunnel: None,
+                grace: Duration::from_secs(2),
+                seed: serde_json::json!({"phase": "ready"}),
+                reopen: None,
+                wake: None,
+            },
+        )
+        .await
+        .unwrap();
+        let mut snapshot = StatusSnapshot::build_async(
+            repo,
+            "x",
+            Some(home.path()),
+            crate::rebuild::CachePolicy::Use,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        let mut failures = 0;
+        assert!(refreshed(repo, home.path(), &instance, &mut snapshot, &mut failures).await);
+        let shared = repo.join(".clank/html/index.html");
+        let current = served_once(&instance.url, home.path(), "html/index.html", OLD).await;
+        assert!(current.contains(OLD), "{current}");
+        assert_eq!(
+            std::fs::read_to_string(&shared).unwrap(),
+            current,
+            "a current host serves the shared site"
+        );
+
+        installed.replace(1);
+        let mut mover = Mover::new(authority.clone());
+        // The current build's site may still be writing its pages.
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while mover.pass(Hosting::Remote, |_| panic!("it was replaced")) == Pass::Deferred
+            && std::time::Instant::now() < until
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            mover.pass(Hosting::Remote, |_| panic!("it was replaced")),
+            Pass::Held
+        );
+        std::fs::create_dir_all(repo.join(".clank/finished")).unwrap();
+        std::fs::rename(
+            repo.join(".clank/plans/old.md"),
+            repo.join(".clank/finished/old.md"),
+        )
+        .unwrap();
+        git(repo, &["add", "-A"]);
+        git(repo, &["commit", "-qm", "[old] finish"]);
+        std::fs::write(repo.join(".clank/plans/new.md"), "# new\n").unwrap();
+        git(repo, &["add", "-A"]);
+        git(repo, &["commit", "-qm", "[new] intro"]);
+        let forked = tempfile::tempdir().unwrap();
+        git(
+            repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                forked.path().join("side").to_str().unwrap(),
+            ],
+        );
+
+        let checkpoints = |repo: &std::path::Path| {
+            let mut names: Vec<_> = std::fs::read_dir(repo.join(".clank/cache/repo-state"))
+                .map(|dir| dir.flatten().map(|e| e.file_name()).collect())
+                .unwrap_or_default();
+            names.sort();
+            names
+        };
+        let cached = checkpoints(repo);
+        assert!(!cached.is_empty(), "a current fold caches its checkpoint");
+        let mut asked = Asked::default();
+        crate::upgrade::attributing(async {
+            asked.begin();
+            refused_in_the_background(&authority).await;
+            assert!(
+                asked.notice().is_none(),
+                "a background refusal mounted the stale notice"
+            );
+        })
+        .await;
+        assert!(refreshed(repo, home.path(), &instance, &mut snapshot, &mut failures).await);
+        let page = served_once(&instance.url, home.path(), "html/index.html", NEW).await;
+        assert!(page.contains(NEW), "the served site froze: {page}");
+        assert_eq!(
+            snapshot.active_plan.as_ref().map(|p| p.plan.as_str()),
+            Some("new")
+        );
+        assert_eq!(
+            snapshot.forks,
+            [("side".to_string(), "worktree")],
+            "a stale snapshot lost its forks"
+        );
+        let status = instance.published_status().unwrap();
+        assert_eq!(status["snapshot"]["active_plan"]["plan"], "new", "{status}");
+        assert_eq!(status["snapshot"]["head_subject"], "[new] intro");
+        assert_eq!(status["upgrade"]["reach"], "input_only");
+        assert_eq!(status["upgrade"]["badge"], crate::upgrade::STALE_BADGE);
+        assert_eq!(
+            std::fs::read_to_string(&shared).unwrap(),
+            current,
+            "a stale host wrote the installed build's site"
+        );
+        assert_eq!(
+            checkpoints(repo),
+            cached,
+            "a stale fold wrote the installed build's cache"
+        );
+
+        crate::upgrade::attributing(async {
+            asked.begin();
+            let queued = crate::cli::queue::add(
+                repo,
+                "later",
+                500,
+                crate::cli::queue::BodySource {
+                    raw: "a plan\n".into(),
+                    kind: crate::cli::queue::BodySourceKind::Inline,
+                },
+            )
+            .unwrap_err();
+            assert!(
+                format!("{queued:#}").contains(crate::upgrade::STALE_BADGE),
+                "{queued:#}"
+            );
+            assert!(asked.notice().is_some(), "a refused queue add said nothing");
+        })
+        .await;
+        instance.stop().await;
+    }
+
+    /// The loop's own text, flattened, without its tests.
+    fn the_loop_flat() -> String {
         let whole = include_str!("mod.rs");
         let prod = &whole[..whole
             .find("\n#[cfg(test)]\npub(crate) mod tests {")
             .expect("the test module still opens with that attribute")];
+        let opens = "'evloop:loop{";
         let flat: String = prod.split_whitespace().collect();
-        let taken = flat
-            .find("letrefused_before=crate::upgrade::process().refusals();")
-            .expect("the count is taken");
-        let recv = flat
-            .find("matchrecv_until(&ev_rx,wait){")
-            .expect("the panel's own receive");
+        flat[flat.find(opens).expect("the loop")..].to_string()
+    }
+
+    /// `clank tui` runs its loop where asks are attributed. A turn's ask
+    /// opens just before the panel's receive and is read at the top of the
+    /// next pass, before the flush, so a turn that ends in a `continue` is
+    /// still said and the flush's own work never is.
+    #[test]
+    fn the_loop_says_what_a_turn_refused() {
+        let whole = include_str!("mod.rs");
+        let prod: String = whole[..whole
+            .find("\n#[cfg(test)]\npub(crate) mod tests {")
+            .expect("the test module still opens with that attribute")]
+            .split_whitespace()
+            .collect();
+        assert!(
+            prod.contains("crate::upgrade::attributing(run_tui(repo,basename,home,policy)).await"),
+            "the loop runs where its asks are attributed"
+        );
+        let flat = the_loop_flat();
         let said = flat
-            .find(
-                "ifletSome(notice)=refusal_notice(refused_before,crate::upgrade::process().refusals()){detail=Some(notice);}",
-            )
+            .find("ifletSome(notice)=asked.notice(){detail=Some(notice);}")
             .expect("the notice is mounted");
-        assert!(taken < recv && recv < said);
+        let flush = flat
+            .find("ifrefresh_pending&&last_rebuild.elapsed()>=REBUILD_MIN{")
+            .expect("the flush");
+        assert!(
+            flat.contains("asked.begin();matchrecv_until(&ev_rx,wait){"),
+            "the ask opens at the panel's receive"
+        );
+        assert!(said < flush);
+    }
+
+    /// The loop's coalesced flush is [`refresh_snapshot`] with the remote
+    /// as its observer, so what `a_stale_remote_host_keeps_its_page_current`
+    /// drives is what a wake runs. The turn's close and the flush come
+    /// before the overlay's branch, whose `continue` would skip them, and
+    /// the overlay's receive wakes for a deferred flush: an overlay left
+    /// open pauses the panel, never the remote's page.
+    #[test]
+    fn the_loops_flush_runs_under_an_overlay() {
+        let flat = the_loop_flat();
+        let closed = flat
+            .find("refresh_pending=close_turn(")
+            .expect("the turn's close");
+        let flush = flat
+            .find("letrefresh_ok=refresh_snapshot(&repo,&basename,home.as_deref(),policy,&git_status,log.window,&mutsnapshot,&mutrefresh_failures,|snapshot|remote.observe(snapshot),).await;")
+            .expect("the flush refreshes through the remote");
+        let overlay = flat.find("ifdetail.is_some(){").expect("the overlay");
+        assert!(closed < flush && flush < overlay);
+        let overlay_wait = flat
+            .find("letwait=[hint.wait(),deferred_wait(refresh_pending,last_rebuild.elapsed(),REBUILD_MIN),].into_iter().flatten().min();letev=recv_until(&ev_rx,wait);")
+            .expect("the overlay wakes for a deferred flush");
+        assert!(overlay < overlay_wait);
     }
 
     /// The loop asks on every pass, ahead of the gate an install never
@@ -9000,7 +9373,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_loop_closes_every_turn_after_its_receive_and_before_the_flush() {
+    fn the_loop_closes_every_turn_before_the_flush_and_the_overlay() {
         // Compiler anchors for every name the token patterns below
         // spell, the fingerprint dependency included. A rename must
         // stop this test BUILDING rather than leave it hunting a dead
@@ -9018,17 +9391,8 @@ pub(crate) mod tests {
         let _close: Close = close_turn;
         let _health: Health = crate::cli::status::process_health;
 
-        const RECV: &[&str] = &[
-            "match",
-            "recv_until",
-            "(",
-            "&",
-            "ev_rx",
-            ",",
-            "wait",
-            ")",
-            "{",
-        ];
+        const PASS: &[&str] = &["replacing", ".", "pass", "("];
+        const OVERLAY: &[&str] = &["if", "detail", ".", "is_some", "(", ")", "{"];
         const CLOSE: &[&str] = &["refresh_pending", "=", "close_turn", "("];
         const FLUSH: &[&str] = &[
             "if",
@@ -9055,37 +9419,32 @@ pub(crate) mod tests {
             .expect("the test module still opens with that attribute")];
         let toks = tokens(prod);
 
-        // The MAIN receive. Not the detail overlay's earlier
-        // `recv_timeout`, which belongs to a different loop.
-        let recv = find_seq(&toks, RECV).expect("the panel's own receive");
-        let arms = recv + RECV.len() - 1;
-        let arms_end = pair_end(&toks, arms, "{", "}").expect("the match block closes");
-
+        // Every pass starts with the install pass, unconditionally, and
+        // both receives, the overlay's and the panel's, end their pass by
+        // going round to it: the close after it is after every receive.
+        let pass = find_seq(&toks, PASS).expect("the pass at the loop top");
         let close = find_seq(&toks, CLOSE)
             .expect("the turn's completion, assigned back to refresh_pending");
         let flush = find_seq(&toks, FLUSH).expect("the trailing refresh flush");
+        let overlay = find_seq(&toks, OVERLAY).expect("the overlay's branch");
 
         assert!(
-            recv < close,
-            "the completion must come AFTER the receive, or a change arriving during \
-             the blocking receive is not seen until the turn after next"
+            pass < close && close < flush,
+            "the completion must come BEFORE the flush, or its answer reaches the \
+             rebuild one turn late"
         );
         assert!(
-            arms_end <= close,
-            "and OUTSIDE every arm, or it is conditional on which input arrived"
-        );
-        assert!(
-            close < flush,
-            "and BEFORE the flush, or its answer reaches the rebuild one turn late"
+            flush < overlay,
+            "and both before the overlay, whose `continue` would skip them"
         );
         // Ordering is not enough: `if refresh_pending { … }` wrapped
         // around the call also sits between the two. Depth is what
-        // separates "at the turn's end" from "inside a branch there".
+        // separates "every pass" from "inside a branch there".
         assert_eq!(
-            depth_of(&toks[arms_end..close]),
+            depth_of(&toks[pass..close]),
             0,
-            "no block may open between the receive's end and the completion, or the \
-             probe is conditional on which input arrived"
+            "no block may open between the pass and the completion, or the probe is \
+             conditional"
         );
 
         // The call's own arguments, by balancing its parentheses over

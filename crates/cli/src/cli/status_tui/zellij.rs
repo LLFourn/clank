@@ -1550,8 +1550,8 @@ impl WorkerState {
         // named. On a replaced build it does none of that: it goes on
         // listing, which is all the display needs, and answers a reopen
         // with why not.
-        let permit = crate::upgrade::writing();
-        let (roster, glyphs) = match permit.is_ok() {
+        let upkeep = crate::upgrade::upkeep();
+        let (roster, glyphs) = match upkeep.is_some() {
             true => (roster, glyphs),
             false => (None, None),
         };
@@ -1571,7 +1571,7 @@ impl WorkerState {
             .into_iter()
             .map(|label| {
                 let outcome = match &self.last_roster {
-                    _ if permit.is_err() => ReopenOutcome::Stale,
+                    _ if upkeep.is_none() => ReopenOutcome::Stale,
                     Some(view) => self.reconciler.reopen(view, &label, io),
                     None => ReopenOutcome::NotOnRoster,
                 };
@@ -1585,7 +1585,7 @@ impl WorkerState {
             self.tab.want(&g.tab);
             self.glyphs = Some(g);
         }
-        let retitle = permit.is_ok() && self.glyphs.is_some() && self.glyphs != self.listed_for;
+        let retitle = upkeep.is_some() && self.glyphs.is_some() && self.glyphs != self.listed_for;
         let listed = probe || retitle;
         let listing = if listed {
             let record = io.owned();
@@ -1597,7 +1597,7 @@ impl WorkerState {
         } else {
             None
         };
-        if let (true, true, Some(g)) = (listed, permit.is_ok(), &self.glyphs) {
+        if let (true, true, Some(g)) = (listed, upkeep.is_some(), &self.glyphs) {
             let rows = listing.as_ref().map(|snap| io.title_rows(snap));
             // A refused rename leaves nothing listed for, so the next
             // batch lists and tries that pane again.
@@ -1607,7 +1607,7 @@ impl WorkerState {
                 (true, false) => {}
             }
         }
-        if let (Some(snap), true) = (&listing, permit.is_ok()) {
+        if let (Some(snap), true) = (&listing, upkeep.is_some()) {
             self.tab.reconcile(|caller| io.tab_of(snap, caller), tabs);
         }
         if listed {

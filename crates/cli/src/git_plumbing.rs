@@ -970,21 +970,6 @@ pub fn worktree_remove(repo: &Path, path: &Path, force: bool) -> anyhow::Result<
     Ok(())
 }
 
-pub fn worktree_list_porcelain(repo: &Path) -> anyhow::Result<String> {
-    let out = output(
-        git(repo).args(["worktree", "list", "--porcelain"]),
-        GIT_HOOKED_BUDGET,
-    )
-    .context("spawning git worktree list")?;
-    if !out.status.success() {
-        anyhow::bail!(
-            "`git worktree list` failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
 /// `git fetch origin <refspec>`. gix CAN fetch, but only with its
 /// network+TLS features (a real dependency/binary-size cost) AND
 /// explicit credential-helper wiring; the subprocess inherits the

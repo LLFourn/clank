@@ -389,19 +389,118 @@ impl Tails {
 /// a connection mid-response.
 pub(crate) const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Where this process publishes the repo's site and serves it from.
+///
+/// The shared site under `.clank/html` belongs to the installed build:
+/// its markup, style and builder version are that build's. A process
+/// whose build was replaced, kept up for its remote, builds into a
+/// directory of its own instead and serves that, so its page keeps up
+/// with the repo without overwriting a newer build's pages. Clones share
+/// one destination.
+#[derive(Clone)]
+pub(crate) struct Site(Arc<SiteInner>);
+
+struct SiteInner {
+    shared: PathBuf,
+    own: Mutex<Option<OwnSite>>,
+}
+
+/// A replaced build's own site, removed with the [`Site`].
+struct OwnSite {
+    dir: tempfile::TempDir,
+    /// A build into it has finished, so its pages are whole enough to serve.
+    built: bool,
+}
+
+/// Where one build of the site goes.
+struct Publishing {
+    dir: PathBuf,
+    /// Held while the shared site is written, so the process is not
+    /// replaced mid-build. `None` for a build into its own directory.
+    upkeep: Option<crate::upgrade::Permit>,
+}
+
+impl Site {
+    pub(crate) fn of(repo: &Path) -> Self {
+        Site(Arc::new(SiteInner {
+            shared: site_dir(repo),
+            own: Mutex::new(None),
+        }))
+    }
+
+    fn own(&self) -> std::sync::MutexGuard<'_, Option<OwnSite>> {
+        self.0.own.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Where the next build goes: the shared site while `authority` is
+    /// current, else this process's own directory.
+    fn publishing(&self, authority: &crate::upgrade::Authority) -> std::io::Result<Publishing> {
+        if let Some(upkeep) = authority.upkeep() {
+            return Ok(Publishing {
+                dir: self.0.shared.clone(),
+                upkeep: Some(upkeep),
+            });
+        }
+        let mut own = self.own();
+        let dir = match &*own {
+            Some(site) => site.dir.path().to_path_buf(),
+            None => {
+                let dir = tempfile::Builder::new().prefix("clank-site-").tempdir()?;
+                let path = dir.path().to_path_buf();
+                *own = Some(OwnSite { dir, built: false });
+                path
+            }
+        };
+        Ok(Publishing { dir, upkeep: None })
+    }
+
+    /// `publishing`'s build finished: its directory is the one served.
+    fn published(&self, publishing: Publishing) {
+        let mut own = self.own();
+        match publishing.upkeep {
+            Some(_) => *own = None,
+            None => {
+                if let Some(site) = own.as_mut() {
+                    site.built = true;
+                }
+            }
+        }
+    }
+
+    /// The directory the site's pages are read from: this process's own
+    /// once a build into it has finished, else the shared one.
+    fn served(&self) -> PathBuf {
+        match &*self.own() {
+            Some(OwnSite { dir, built: true }) => dir.path().to_path_buf(),
+            _ => self.0.shared.clone(),
+        }
+    }
+}
+
 /// The site, rebuilt off the loop on a thread of its own (the
 /// builder's snapshot future is not `Send`, so not a task): one
 /// request per rebuild, a burst folded into one build, ended and
-/// joined by `stop`.
+/// joined by `stop`. Each build goes where `authority` says when it
+/// starts; see [`Site`].
 struct SiteBuilder {
     request: std::sync::mpsc::SyncSender<()>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl SiteBuilder {
-    fn start(repo: PathBuf, home: Option<PathBuf>) -> Self {
+    fn start(
+        repo: PathBuf,
+        home: Option<PathBuf>,
+        site: Site,
+        authority: crate::upgrade::Authority,
+    ) -> Self {
         let (request, requests) = std::sync::mpsc::sync_channel::<()>(1);
         let thread = std::thread::spawn(move || {
+            // A test's stand-in authority belongs to the thread that set it;
+            // this thread answers to the one the builder was started under,
+            // as every thread of a real process does.
+            #[cfg(test)]
+            let _as = crate::upgrade::tests::AsProcess::of(&authority);
             let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -410,12 +509,17 @@ impl SiteBuilder {
             };
             while requests.recv().is_ok() {
                 while requests.try_recv().is_ok() {}
-                if let Err(e) = rt.block_on(crate::cli::html::generate(
-                    &repo,
-                    &site_dir(&repo),
-                    home.as_deref(),
-                    false,
-                )) {
+                let built = site.publishing(&authority).map_err(anyhow::Error::from);
+                let built = built.and_then(|publishing| {
+                    rt.block_on(crate::cli::html::generate(
+                        &repo,
+                        &publishing.dir,
+                        home.as_deref(),
+                        false,
+                    ))
+                    .map(|()| site.published(publishing))
+                });
+                if let Err(e) = built {
                     eprintln!("remote: site build failed: {e:#}");
                 }
             }
@@ -1243,7 +1347,7 @@ const ATTACHMENTS_KEPT: usize = 20;
 
 /// Delete all but the newest [`ATTACHMENTS_KEPT`] files in `dir`.
 fn prune_attachments(dir: &Path) {
-    let Ok(_permit) = crate::upgrade::writing() else {
+    let Some(_upkeep) = crate::upgrade::upkeep() else {
         return;
     };
     let Ok(entries) = std::fs::read_dir(dir) else {

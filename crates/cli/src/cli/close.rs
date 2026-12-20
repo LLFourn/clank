@@ -798,7 +798,7 @@ fn removal_target(given: &Path, here: &Here, confirmed: bool) -> anyhow::Result<
         };
         fork.map_or(Target::Worktree { main }, Target::Fork)
     } else {
-        let worktrees = crate::git_plumbing::worktree_list_porcelain(&path)?
+        let worktrees = crate::git_io::worktree_list_porcelain(&path)?
             .lines()
             .filter(|l| l.starts_with("worktree "))
             .count();
