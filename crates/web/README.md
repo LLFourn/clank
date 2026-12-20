@@ -167,6 +167,7 @@ also check the browser's `Origin` against `Host`.
 | `POST /queue`, `/stash`, `/agents` | `Queue` / `Stash` / `Agent`, retaining the request's handle and revision fields |
 | `GET /agents/candidates` | `AgentCandidates` |
 | `POST /blocks/answer`, `/agents/reopen` | `BlockAnswer` / `Reopen` |
+| `POST /terminal/history` | `TerminalHistory`: a pane's bounded scrollback, for the pane and label the page shows |
 | `GET /html/<approved resource>` | `Site`; repo-generated plan, queue, stash, commit, index, or style resource |
 | `POST /upload` | `Backend::upload`; the resulting attachment path belongs to the repo machine |
 

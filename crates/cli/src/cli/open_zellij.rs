@@ -2278,15 +2278,38 @@ impl SubscribeChild {
     }
 }
 
+/// The argv of a subscription to `pane` whose first delivery carries the
+/// last `lines` of its scrollback. Never 0, which zellij reads as all of it.
+pub(crate) fn scrollback_argv(pane: &str, lines: std::num::NonZeroUsize) -> Vec<String> {
+    let mut argv = subscribe_argv(&[pane.to_string()]).expect("one pane");
+    // One token: the flag's value is optional, so a separate one could be
+    // read as a pane id or dropped.
+    argv.push(format!("--scrollback={lines}"));
+    argv
+}
+
 /// Start streaming `panes`' viewports from `ep`. `None` for no panes, or
 /// when zellij could not be started. A stream outlives any one name, so
 /// the name is looked up once, at its start.
 pub(crate) fn subscribe_panes(ep: &Endpoint, panes: &[String]) -> Option<SubscribeChild> {
-    let argv = subscribe_argv(panes)?;
+    start_subscription(ep, &subscribe_argv(panes)?)
+}
+
+/// A subscription to `pane` whose first delivery carries the last `lines`
+/// of its scrollback, or `None` when zellij could not be started.
+pub(crate) fn subscribe_scrollback(
+    ep: &Endpoint,
+    pane: &str,
+    lines: std::num::NonZeroUsize,
+) -> Option<SubscribeChild> {
+    start_subscription(ep, &scrollback_argv(pane, lines))
+}
+
+fn start_subscription(ep: &Endpoint, argv: &[String]) -> Option<SubscribeChild> {
     let client = ep.client().ok()?;
     proc_run::start(
         client
-            .spec(zellij_program(&client.program), &argv)
+            .spec(zellij_program(&client.program), argv)
             .stdout(Out::Piped),
     )
     .ok()
@@ -6300,6 +6323,25 @@ keybinds {
             ]
         );
         assert_eq!(subscribe_argv(&[]), None);
+    }
+
+    /// A history read names a line count, never the bare flag or 0, either
+    /// of which zellij answers with the pane's whole scrollback.
+    #[test]
+    fn the_scrollback_argv_names_its_bound() {
+        let argv = scrollback_argv("terminal_4", std::num::NonZeroUsize::new(1000).unwrap());
+        assert_eq!(
+            argv,
+            vec![
+                "subscribe",
+                "--format",
+                "json",
+                "--ansi",
+                "-p",
+                "terminal_4",
+                "--scrollback=1000"
+            ]
+        );
     }
 
     /// Text, then Enter as byte 13 — two actions — and a message that

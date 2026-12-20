@@ -72,6 +72,17 @@ pub(crate) trait Panes: Send + Sync + 'static {
     ) -> Option<std::collections::BTreeMap<String, Vec<String>>> {
         None
     }
+    /// The last `lines` of `pane`'s scrollback, oldest first, taken by a
+    /// subscription of its own and given up at `deadline`. `None` when it
+    /// could not be taken.
+    fn history(
+        &self,
+        _pane: &str,
+        _lines: std::num::NonZeroUsize,
+        _deadline: std::time::Duration,
+    ) -> Option<Vec<String>> {
+        None
+    }
 }
 
 /// The real session this TUI runs in.
@@ -236,11 +247,30 @@ impl Panes for Zellij {
         ids: &[String],
         deadline: std::time::Duration,
     ) -> Option<std::collections::BTreeMap<String, Vec<String>>> {
-        sample_initial(
+        let first = sample_initial(
             open_zellij::subscribe_panes(self.session.endpoint(), ids)?,
             ids,
             deadline,
-        )
+        )?;
+        first
+            .into_iter()
+            .map(|(id, ev)| Some((id, ev.viewport?)))
+            .collect()
+    }
+    fn history(
+        &self,
+        pane: &str,
+        lines: std::num::NonZeroUsize,
+        deadline: std::time::Duration,
+    ) -> Option<Vec<String>> {
+        let ids = [pane.to_string()];
+        sample_initial(
+            open_zellij::subscribe_scrollback(self.session.endpoint(), pane, lines)?,
+            &ids,
+            deadline,
+        )?
+        .remove(pane)?
+        .scrollback
     }
     fn say(&self, pane: &str, text: &str) -> Result<(), PaneWrite> {
         let panes = open_zellij::snapshot_panes(self.session.endpoint()).ok_or_else(|| {
@@ -589,14 +619,14 @@ impl SiteBuilder {
     }
 }
 
-/// The initial viewport of each of `ids` from a fresh subscription,
+/// The initial delivery for each of `ids` from a fresh subscription,
 /// read until all have arrived or `deadline` passes. The child is killed
 /// on return either way, which also ends its reader.
 fn sample_initial(
     mut child: SubscribeChild,
     ids: &[String],
     deadline: std::time::Duration,
-) -> Option<std::collections::BTreeMap<String, Vec<String>>> {
+) -> Option<std::collections::BTreeMap<String, SubscribeEvent>> {
     let stdout = child.take_stdout()?;
     let (tx, rx) = std::sync::mpsc::channel::<SubscribeEvent>();
     let reader = std::thread::spawn(move || {
@@ -615,11 +645,12 @@ fn sample_initial(
     while seen.len() < ids.len() {
         let left = until.saturating_duration_since(std::time::Instant::now());
         let Ok(ev) = rx.recv_timeout(left) else { break };
-        if let (Some(id), Some(viewport)) = (ev.pane_id, ev.viewport)
+        if let Some(id) = ev.pane_id.clone()
+            && ev.viewport.is_some()
             && ev.is_initial
             && ids.contains(&id)
         {
-            seen.insert(id, viewport);
+            seen.insert(id, ev);
         }
     }
     drop(rx);
@@ -1670,6 +1701,31 @@ fn library_candidates(home: Option<&Path>) -> anyhow::Result<serde_json::Value> 
 
 #[cfg(test)]
 mod tests {
+    /// The first delivery keeps its scrollback apart from its viewport, so
+    /// a history read gets what scrolled off, not the screen again.
+    #[test]
+    fn the_first_delivery_keeps_its_scrollback() {
+        let line = r#"{"event":"pane_update","pane_id":"terminal_1","viewport":["now"],"scrollback":["old","older"],"is_initial":true}"#;
+        let child = crate::proc_run::start(
+            crate::proc_run::Spec::new("/bin/sh")
+                .args(["-c", &format!("printf '%s\\n' '{line}'; exec sleep 300")])
+                .stdout(crate::proc_run::Out::Piped),
+        )
+        .unwrap();
+        let first = super::sample_initial(
+            crate::cli::open_zellij::SubscribeChild::from_child(child),
+            &["terminal_1".to_string()],
+            std::time::Duration::from_secs(10),
+        )
+        .unwrap();
+        let ev = &first["terminal_1"];
+        assert_eq!(ev.viewport.as_deref(), Some(&["now".to_string()][..]));
+        assert_eq!(
+            ev.scrollback.as_deref(),
+            Some(&["old".to_string(), "older".to_string()][..])
+        );
+    }
+
     /// A cancelled async caller cannot detach the blocking work it started.
     /// The held channel makes the join observably pending without a sleep.
     #[tokio::test]
