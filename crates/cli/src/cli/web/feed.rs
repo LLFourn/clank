@@ -291,7 +291,24 @@ pub(crate) struct Feed {
     /// Asks the pane supervisor to list the panes again: zellij has no
     /// layout event, so each thing that can change the set says so here.
     relist: Arc<tokio::sync::Notify>,
+    /// Told what the feed learns of panes and records, after it is retained.
+    watch: Arc<std::sync::OnceLock<Watch>>,
 }
+
+/// What the feed learns, as [`Feed::watch`] is told it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Seen<'a> {
+    /// A pane's viewport arrived.
+    Viewport(&'a str, &'a [String]),
+    /// The pane table, or which panes are closed, changed.
+    Panes,
+    /// Pane updates stopped (`true`) or go on again (`false`).
+    Stalled(bool),
+    /// An agent's record changed, for the session the feed follows.
+    Record { agent: &'a str, session: &'a str },
+}
+
+pub(crate) type Watch = Arc<dyn Fn(Seen<'_>) + Send + Sync>;
 
 impl Feed {
     pub(crate) fn question_window(&self, agent: &str) -> Option<super::native_questions::Window> {
@@ -379,7 +396,35 @@ impl Feed {
             bridge_tx,
             bridge_sequence: Arc::new(AtomicU64::new(0)),
             relist: Default::default(),
+            watch: Default::default(),
         }
+    }
+
+    /// Have `watch` told what the feed learns from now on. Set once,
+    /// before the first subscription; a second watch is refused.
+    pub(crate) fn watch(&self, watch: Watch) -> bool {
+        self.watch.set(watch).is_ok()
+    }
+
+    fn tell(&self, seen: Seen<'_>) {
+        if let Some(watch) = self.watch.get() {
+            watch(seen);
+        }
+    }
+
+    /// `agent`'s record for `session` changed.
+    pub(crate) fn record_changed(&self, agent: &str, session: &str) {
+        self.tell(Seen::Record { agent, session });
+    }
+
+    /// The agent `pane` belongs to in the latest pane table.
+    pub(crate) fn pane_label(&self, pane: &str) -> Option<String> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .panes
+            .iter()
+            .find(|p| p.id == pane && !p.exited && !state.closed.contains(&p.id))
+            .map(|p| p.label.clone())
     }
 
     /// The panes may have changed: the supervisor lists them again.
@@ -540,10 +585,13 @@ impl Feed {
                 let (Some(id), Some(viewport)) = (ev.pane_id, ev.viewport) else {
                     return;
                 };
+                let told = self.watch.get().map(|_| viewport.clone());
+                let mut taken = false;
                 self.publish(|s| {
                     if retired(s) {
                         return Vec::new();
                     }
+                    taken = true;
                     let mut frames = Vec::new();
                     // Output means open. The TABLE says so, before the
                     // content arrives, because content never carries
@@ -554,9 +602,12 @@ impl Feed {
                             &panes_data(&s.panes, &s.closed, s.stalled.as_deref()),
                         ));
                     }
-                    frames.push(s.take(id, viewport));
+                    frames.push(s.take(id.clone(), viewport));
                     frames
                 });
+                if let (true, Some(viewport)) = (taken, told) {
+                    self.tell(Seen::Viewport(&id, &viewport));
+                }
             }
             "pane_closed" => {
                 let Some(id) = ev.pane_id else {
@@ -572,6 +623,7 @@ impl Feed {
                         &panes_data(&s.panes, &s.closed, s.stalled.as_deref()),
                     )]
                 });
+                self.tell(Seen::Panes);
                 self.relist();
             }
             _ => {}
@@ -582,16 +634,22 @@ impl Feed {
     /// the subscription when the set of panes did.
     /// Tell viewers why the panes' updates stopped, or that they go on.
     pub(crate) fn stalled(&self, why: Option<String>) {
+        let stalled = why.is_some();
+        let mut changed = false;
         self.publish(|s| {
             if s.stalled == why {
                 return Vec::new();
             }
+            changed = true;
             s.stalled = why;
             vec![browser_frame(
                 "panes",
                 &panes_data(&s.panes, &s.closed, s.stalled.as_deref()),
             )]
         });
+        if changed {
+            self.tell(Seen::Stalled(stalled));
+        }
     }
 
     pub(crate) fn panes(&self, table: Vec<PaneMeta>) -> TableChange {
@@ -612,6 +670,9 @@ impl Feed {
                 &panes_data(&s.panes, &s.closed, s.stalled.as_deref()),
             )]
         });
+        if change != TableChange::Unchanged {
+            self.tell(Seen::Panes);
+        }
         change
     }
 
@@ -1580,6 +1641,71 @@ mod tests {
         // An output for a call older than the window is nothing.
         feed.tool_output("claude", 1, "s1", 1, "toolu_ancient", "x".into(), vec![]);
         assert!(rx.try_recv().is_err());
+    }
+
+    /// What a watch is told: each change of a followed record, for its
+    /// agent and session; a viewport; the pane table changing; a pane
+    /// closing; and pane updates stopping.
+    #[test]
+    fn the_watch_is_told_records_viewports_and_pane_changes() {
+        let told: Arc<Mutex<Vec<String>>> = Default::default();
+        let feed = Feed::new();
+        let into = told.clone();
+        assert!(feed.watch(Arc::new(move |seen| {
+            into.lock().unwrap().push(match seen {
+                Seen::Viewport(pane, lines) => format!("viewport {pane} {}", lines.len()),
+                Seen::Panes => "panes".into(),
+                Seen::Stalled(s) => format!("stalled {s}"),
+                Seen::Record { agent, session } => format!("record {agent} {session}"),
+            });
+        })));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript_full.jsonl");
+        std::fs::write(&path, "").unwrap();
+        feed.claim_turns("agy", 1, Some("s"));
+        let mut follower = super::super::Follower::start(
+            &feed,
+            "agy",
+            1,
+            "s",
+            clank_core::vocab::Tool::Agy,
+            &path,
+        )
+        .unwrap();
+        follower.refresh(&feed);
+        feed.panes(vec![PaneMeta {
+            id: "p".into(),
+            label: "agy".into(),
+            columns: 50,
+            rows: 50,
+            exited: false,
+        }]);
+        feed.event(SubscribeEvent {
+            event: "pane_update".into(),
+            pane_id: Some("p".into()),
+            viewport: Some(vec!["a".into(), "b".into()]),
+            scrollback: None,
+            is_initial: false,
+        });
+        feed.event(SubscribeEvent {
+            event: "pane_closed".into(),
+            pane_id: Some("p".into()),
+            viewport: None,
+            scrollback: None,
+            is_initial: false,
+        });
+        feed.stalled(Some("ended".into()));
+        assert_eq!(
+            *told.lock().unwrap(),
+            [
+                "record agy s",
+                "record agy s",
+                "panes",
+                "viewport p 2",
+                "panes",
+                "stalled true"
+            ]
+        );
     }
 
     /// One agy transcript followed as the remote follows it, as a live

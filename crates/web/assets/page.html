@@ -212,6 +212,7 @@
   .question-card .question-caption, .question-card .question-note { color: var(--muted); font-size: 12px; }
   .question-card .question-caption { font-weight: 650; }
   .question-card h3 { margin: 8px 0; font-size: 16px; font-weight: 650; line-height: 1.45; overflow-wrap: anywhere; }
+  .question-card.agy h3 { white-space: pre-wrap; font: 13px/1.45 var(--mono); }
   .question-card .question-header { margin-top: 12px; font-size: 12px; color: var(--muted); }
   .question-card ul { margin: 8px 0 12px; padding-left: 20px; }
   .question-card li { padding: 3px 0; overflow-wrap: anywhere; }
@@ -787,6 +788,8 @@
   // frame arrived without saying, which an older TUI's does.
   let upgrade = null;
   const refusesInput = () => heard && upgrade?.reach === 'nothing';
+  // A harness dialog over the input takes typed words as its answer.
+  const dialogOverInput = (label) => { const w = label && nativeWindows.get(label); return !!w && w.covers_input === true && w.session === boundSession(label); };
   // Whether a status frame has EVER arrived. Before one has, the page
   // knows nothing about the roster — and a page that has not heard is
   // not a session with no agents in it
@@ -1240,7 +1243,7 @@
     // already on its way, or finishing an upload would re-open the
     // button and let the same instruction go twice (codex on
     // 37014d0).
-    send.disabled = !p || p.closed || pending > 0 || sending > 0 || refusesInput();
+    send.disabled = !p || p.closed || pending > 0 || sending > 0 || refusesInput() || dialogOverInput(shown);
     stopBtn.hidden = !p || p.closed || stopping(shown) || refusesInput();
     attachBtn.disabled = !!upgrade && upgrade.reach !== 'everything';
   }
@@ -1676,8 +1679,10 @@
     const card = el.querySelector('.question-card'), question = body.question;
     const entry = body.live_entry;
     card.dataset.key = entry?.key || '';
-    const provider = question.provider === 'claude' ? 'Claude' : 'Codex';
-    card.querySelector('.question-caption').textContent = `${provider}${entry && !entry.request.blocking ? " background" : ""} question`;
+    const provider = ({claude:'Claude', codex:'Codex', agy:'agy'})[question.provider] || 'Codex';
+    card.classList.toggle('agy', question.provider === 'agy');
+    card.querySelector('.question-caption').textContent = question.provider === 'agy' ? 'agy permission'
+      : `${provider}${entry && !entry.request.blocking ? " background" : ""} question`;
     const fields = card.querySelector('.question-fields');
     const sig = JSON.stringify([question.fields, entry?.key || '']);
     if (fields.dataset.signature !== sig) {
@@ -1719,7 +1724,7 @@
     card.querySelector('.question-notice').textContent = entry?.notice || '';
     const recovery=card.querySelector('.question-reconnect');
     const nativeWindow=entry && nativeWindows.get(entry.agent);
-    recovery.hidden=!entry || !nativeWindow || nativeWindow.owner!==entry.owner || nativeWindow.available;
+    recovery.hidden=!entry || !nativeWindow || nativeWindow.owner!==entry.owner || nativeWindow.available || nativeWindow.owner.startsWith('agy:');
     recovery.disabled=!live || nativeWindow?.reason?.startsWith('Connecting') || nativeWindow?.reason?.startsWith('Reconnecting');
     card.querySelector('.question-discard').hidden = !entry || ['pending','sending','submitted','unknown'].includes(entry.state);
     const target = entry?.agent || shown;
@@ -1919,6 +1924,8 @@
     if(!recovery.hidden) {
       recovery.querySelector('span').textContent=(v.recoveryNotice?.owner===nativeWindow.owner ? v.recoveryNotice.message : null) || nativeWindow.reason || 'Native questions are unavailable. Use Terminal or reconnect.';
       recovery.querySelector('button').disabled=!live || nativeWindow.reason?.startsWith('Connecting') || nativeWindow.reason?.startsWith('Reconnecting');
+      // agy's dialog is read from its pane; there is no channel to reconnect.
+      recovery.querySelector('button').hidden=nativeWindow.owner.startsWith('agy:');
     }
     const box = v.transcript.querySelector('.turns');
     box.dataset.agent = label;
@@ -2937,6 +2944,10 @@
     const shownWas = shown, pid = shown && paneOf.get(shown), text = input.value;
     if (!pid || !text || refusesInput()) return;
     // A keyboard can submit a form whose button is disabled.
+    if (dialogOverInput(shownWas)) {
+      sentEl.textContent = 'Not sent: agy is asking permission. Answer its question in Chat; your message is kept.';
+      return;
+    }
     if (pending > 0 || sending > 0) {
       sentEl.textContent = pending > 0 ? 'Still attaching' : 'Still sending';
       setTimeout(() => { sentEl.textContent = ''; }, 1500);

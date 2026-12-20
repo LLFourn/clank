@@ -13,6 +13,8 @@ use serde_json::Value;
 pub(crate) enum Provider {
     Claude,
     Codex,
+    /// agy's permission dialog, read from its pane (`agy_permission`).
+    Agy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

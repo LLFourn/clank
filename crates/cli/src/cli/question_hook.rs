@@ -73,7 +73,7 @@ pub(crate) trait HandOff {
 
 /// This binary as `question-hook --deliver`, in a session of its own with
 /// no stdout or stderr of the hook's, left running when the hook exits.
-struct Detached;
+pub(crate) struct Detached;
 
 impl HandOff for Detached {
     /// The delivery is written into the child's stdin pipe before the child

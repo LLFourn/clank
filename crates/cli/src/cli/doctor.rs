@@ -1331,6 +1331,7 @@ async fn provider_user_checks(
                     out.push(check_codex_rule(&path, &path.display().to_string()));
                 }
             }
+            Tool::Agy => out.push(check_agy_rule(&super::agy_setup::settings_path(&root))),
             _ => {}
         }
     }
@@ -1382,6 +1383,31 @@ fn check_codex_rule(path: &Path, display: &str) -> CheckResult {
         display,
         "`clank` allow rule missing — run `clank setup` to add it".to_string(),
     )
+}
+
+/// Check that agy's settings allow every `clank` command. Warn if not:
+/// without the rule agy asks before each clank command it runs, and in
+/// Auto mode its own review decides whether to.
+fn check_agy_rule(path: &Path) -> CheckResult {
+    const SECTION: &str = "user";
+    let display = path.display().to_string();
+    match super::agy_setup::rule_ready(path) {
+        Ok(true) => CheckResult::ok(
+            SECTION,
+            &display,
+            format!("`{}` present", super::agy_setup::ALLOW_RULE),
+        ),
+        Ok(false) => CheckResult::warn(
+            SECTION,
+            &display,
+            format!(
+                "`{}` missing — run `clank setup` to add it, then restart agy agents \
+                 (agy reads it at launch)",
+                super::agy_setup::ALLOW_RULE
+            ),
+        ),
+        Err(e) => CheckResult::warn(SECTION, &display, format!("{e:#}")),
+    }
 }
 
 /// One inventory asset's report row. Stale canonical mode and old
@@ -1904,6 +1930,30 @@ fn opencode_plugin_check(
 
 #[cfg(test)]
 mod tests {
+    /// Doctor reports agy's `clank` rule present, missing, or refused by a
+    /// restriction the person wrote, naming it.
+    #[test]
+    fn the_agy_rule_check_reports_each_state() {
+        use super::{CheckStatus, check_agy_rule};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert_eq!(check_agy_rule(&path).status, CheckStatus::Warn);
+        std::fs::write(&path, r#"{"permissions":{"allow":["command(clank)"]}}"#).unwrap();
+        assert_eq!(check_agy_rule(&path).status, CheckStatus::Ok);
+        std::fs::write(
+            &path,
+            r#"{"permissions":{"allow":["command(clank)"],"deny":["command(clank send)"]}}"#,
+        )
+        .unwrap();
+        let refused = check_agy_rule(&path);
+        assert_eq!(refused.status, CheckStatus::Warn);
+        assert!(
+            refused.message.contains("command(clank send)"),
+            "{}",
+            refused.message
+        );
+    }
+
     mod opencode_plugin {
         use super::super::{CheckStatus, Stored, opencode_plugin_check};
 

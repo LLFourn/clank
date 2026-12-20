@@ -93,6 +93,95 @@ pub(super) fn install_hooks(
     Ok(())
 }
 
+/// The rule in agy's settings that lets it run every `clank` command
+/// without asking (agy 1.6.1, `agy_permission_prompt` in
+/// docs/harness-support.toml): `command(<prefix>)` allows a command that
+/// starts with the prefix, a multi-line argument included, and in Auto
+/// mode it decides before agy's own safety review would ask. agy reads it
+/// at launch, so an agent started before setup wrote it still asks. A
+/// command that substitutes another (`` `…` ``, `$(…)`) is allowed only
+/// by a rule naming it exactly, which no rule for `clank` is.
+pub(super) const ALLOW_RULE: &str = "command(clank)";
+
+/// agy's CLI settings, beside its customization root under `~/.gemini`.
+pub(super) fn settings_path(provider_root: &Path) -> std::path::PathBuf {
+    provider_root
+        .parent()
+        .unwrap_or(provider_root)
+        .join("antigravity-cli/settings.json")
+}
+
+/// Whether `rule` is one of agy's command rules for `clank` or some
+/// `clank` command.
+fn names_clank(rule: &str) -> bool {
+    rule.strip_prefix("command(")
+        .and_then(|r| r.strip_suffix(')'))
+        .is_some_and(|prefix| prefix == "clank" || prefix.starts_with("clank "))
+}
+
+/// The rules under `permissions.<list>` in agy's `settings`.
+fn rules<'a>(settings: &'a Value, list: &str) -> impl Iterator<Item = &'a str> {
+    settings
+        .get("permissions")
+        .and_then(|p| p.get(list))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
+/// Whether agy's settings at `path` hold [`ALLOW_RULE`]. A `deny` or `ask`
+/// rule the user wrote for `clank` is theirs to keep, so setup refuses
+/// rather than allow what they restricted.
+pub(super) fn rule_ready(path: &Path) -> anyhow::Result<bool> {
+    let settings = read(path)?;
+    for list in ["deny", "ask"] {
+        if let Some(rule) = rules(&settings, list).find(|r| names_clank(r)) {
+            anyhow::bail!(
+                "{}: `permissions.{list}` holds `{rule}`; clank will not allow what it \
+                 restricts. Remove it, or keep answering agy's prompts for clank commands",
+                path.display()
+            );
+        }
+    }
+    Ok(rules(&settings, "allow").any(|r| r == ALLOW_RULE))
+}
+
+/// Add [`ALLOW_RULE`] to `permissions.allow` in agy's settings at `path`,
+/// keeping every other setting and rule.
+pub(super) fn install_rule(
+    path: &Path,
+    dry_run: bool,
+    summary: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    if rule_ready(path)? {
+        summary.push(format!("  ok    {} (agy `{ALLOW_RULE}`)", path.display()));
+        return Ok(());
+    }
+    let mut settings = read(path)?;
+    let root = settings
+        .as_object_mut()
+        .with_context(|| format!("{} is not a JSON object", path.display()))?;
+    let permissions = root
+        .entry("permissions")
+        .or_insert_with(|| Value::Object(Default::default()))
+        .as_object_mut()
+        .with_context(|| format!("{}: `permissions` is not an object", path.display()))?;
+    permissions
+        .entry("allow")
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .with_context(|| format!("{}: `permissions.allow` is not a list", path.display()))?
+        .push(Value::String(ALLOW_RULE.into()));
+    if !dry_run {
+        let serialized = serde_json::to_string_pretty(&settings)?;
+        super::setup::publish_asset(path, format!("{serialized}\n").as_bytes())
+            .with_context(|| format!("writing `{}`", path.display()))?;
+    }
+    summary.push(format!("  merge {} (agy `{ALLOW_RULE}`)", path.display()));
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "agy_setup_tests.rs"]
 mod tests;

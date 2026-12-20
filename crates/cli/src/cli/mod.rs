@@ -17,6 +17,7 @@ pub(crate) mod agent_state;
 pub(crate) mod agy_fork;
 pub(crate) mod agy_hook;
 pub(crate) mod agy_launch;
+pub(crate) mod agy_permission;
 pub(crate) mod agy_setup;
 pub mod as_cmd;
 pub mod attend;

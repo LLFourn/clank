@@ -1,0 +1,50 @@
+
+[m  [94m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mAntigravity CLI 1.6.1
+[m  [90m[49m[29m[28m[27m[25m[22m[24m[22m[23muser@example.com (Google AI Ultra)
+[m  [90m[49m[29m[28m[27m[25m[22m[24m[22m[23mGemini Neon (Low)
+[m  [90m[49m[29m[28m[27m[25m[22m[24m[22m[23m/private/tmp/claude-501/-Users-user-src-clank
+
+[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m───────────────────────────────────────────────
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m> Use run_command in the foreground (not
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  background) to run exactly this two-line
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  command, unchanged, then reply DONE:
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  clank send --to discussion -m "first line
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  second line"
+
+[32m[49m[29m[28m[27m[25m[22m[24m[22m[23m●[m [33m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mRan[m [37m[49m[29m[28m[27m[25m[22m[24m[22m[23m(clank send --to d...)[m [37m[49m[29m[28m[27m[25m[22m[24m[22m[23m(ctrl+o to expand)
+
+[m  DONE
+
+[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m───────────────────────────────────────────────
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m> Use run_command in the foreground (not
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  background) to run exactly this two-line
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  command, character for character, unchanged,
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  then reply DONE:
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  clank send --to discussion -m "the `discussion`
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  agent
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  second line"
+
+[33m[49m[29m[28m[27m[25m[22m[24m[22m[23m●[m [33m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mRan[m [37m[49m[29m[28m[27m[25m[22m[24m[22m[23m(clank send --to d...)[m [37m[49m[29m[28m[27m[25m[22m[24m[22m[23m(ctrl+o to expand)
+
+[33m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mCommand
+[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m──────────────────────────────────────────────────
+
+[37m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mRequesting permission for:
+[37m[49m[29m[28m[27m[25m[22m[24m[22m[23m   clank send --to discussion -m "the
+[37m[49m[29m[28m[27m[25m[22m[24m[22m[23m`discussion` agent
+[37m[49m[29m[28m[27m[25m[22m[24m[22m[23m   second line"
+
+[39m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mRun this command?
+[94m[49m[29m[28m[27m[25m[22m[24m[22m[23m> 1. Yes, run command
+[m  2. Yes, and always allow in this conversation
+[mfor commands that start with 'clank send --to
+[mdiscussion -m "the `discussion` agent
+[msecond line"'
+[m  3. Yes, and always allow for commands that start
+[mwith 'clank send --to discussion -m "the
+[m`discussion` agent
+[msecond line"' (Persist to settings.json)
+[m  4. No, cancel
+
+[m  [94m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m↑/↓[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m Navigate · [94m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mtab[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m Amend · [94m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mctrl+g[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m edit/expand co
+[90m[49m[29m[28m[27m[25m[22m[24m[22m[23mesc to cancel[m         [33m[49m[29m[28m[27m[25m[22m[24m[22m[23m⚑ 1 needs you[39m[49m[29m[28m[27m[25m[22m[24m[2m[23m · alt+[ agents[m

@@ -159,6 +159,7 @@ pub(crate) struct BridgeInstance {
     feed: Feed,
     questions: Arc<super::native_questions::Owners>,
     claude_questions: Arc<super::claude_questions::Registry>,
+    agy_questions: Arc<super::agy_questions::Registry>,
     claude_broker: Option<super::claude_questions::Broker>,
     connection_problem: watch::Receiver<clank_web::bridge::ConnectionStatus>,
     repo: PathBuf,
@@ -416,6 +417,13 @@ impl BridgeInstance {
         let feed = Feed::new();
         feed.panes(table.clone());
         feed.status(seed);
+        let agy_questions = super::agy_questions::Registry::new(
+            repo.clone(),
+            home.clone(),
+            feed.clone(),
+            panes.clone(),
+        );
+        agy_questions.watch();
         let subscription = super::subscribe(&*panes, &table, &feed);
         let (cancel, cancelled) = watch::channel(false);
         let blocking = Arc::new(Blocking::default());
@@ -446,6 +454,7 @@ impl BridgeInstance {
             )
             .with_questions(questions.clone())
             .with_claude_questions(claude_questions.clone())
+            .with_agy_questions(agy_questions.clone())
             .with_verify(verify_tx)
             .with_site(site.clone()),
         );
@@ -521,6 +530,7 @@ impl BridgeInstance {
             feed,
             questions,
             claude_questions,
+            agy_questions,
             claude_broker,
             connection_problem,
             repo,
@@ -576,6 +586,7 @@ impl BridgeInstance {
     pub(crate) fn observe(&self, snap: &crate::cli::status::StatusSnapshot) {
         self.questions.observe(snap);
         self.claude_questions.reconcile();
+        self.agy_questions.reconcile();
         let chat = {
             let mut tails = self.tails.lock().unwrap_or_else(|error| error.into_inner());
             tails.reap();
@@ -697,6 +708,7 @@ impl BridgeInstance {
     pub(crate) async fn stop(mut self) {
         let _ = self.cancel.send(true);
         self.claude_questions.stop();
+        self.agy_questions.stop();
         if let Some(broker) = self.claude_broker.take() {
             broker.stop().await;
         }
@@ -752,6 +764,7 @@ impl BridgeInstance {
 impl Drop for BridgeInstance {
     fn drop(&mut self) {
         self.claude_questions.stop();
+        self.agy_questions.stop();
         self.claude_broker.take();
         self.questions.stop();
         let _ = self.cancel.send(true);

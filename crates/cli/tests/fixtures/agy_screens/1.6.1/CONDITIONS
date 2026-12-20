@@ -53,3 +53,32 @@ and `ls` output is `user`.
                         rewind`.
 120-after-task-exit     the background task's exit woke the model, which
                         reported it; the task panel is gone.
+
+Permission dialogs, captured 2026-12-20 the same way but in other throwaway
+sessions: a scratch workspace trusted through --settings, Gemini Neon (Low),
+accept-edits mode with no allow rule (`--settings` replacing `permissions`),
+`clank` and the hooks answered by a logging PATH shim. The model was asked to
+run exact `clank send` commands. `50-*` at the detached session's 50 columns,
+`120-*` with a client attached at 120x45.
+
+50-permission-multiline   `clank send --to discussion -m "first line<NL>second
+                          line"`: drawn whole, four options, the grants
+                          scoped to `clank`.
+50-permission-compound    `command -v clank; clank send ... -m "hi"`: only
+                          `Yes, run command` and `No, cancel`.
+50-permission-exact       a message with a backticked word (command
+                          substitution): the grants name the whole command.
+120-permission-exact      the same at 120 columns.
+50-permission-long        a 25-line message: four lines drawn, then
+                          `⋯ (21 lines hidden)`.
+120-permission-long       the same dialog at 120 columns.
+120-permission-long-arrowed  that dialog after three Down arrows: `> 4.`
+                          selected.
+50-permission-after-run   after the digit 1 on the multi-line dialog: the
+                          command ran (the real clank, before the shim was
+                          made to win; it refused outside a git repository).
+50-permission-after-cancel  after the digit 4 on the exact dialog: `User
+                          declined the tool call`.
+120-permission-after-run  after the digit 1 on 120-permission-exact.
+
+Redacted as above.
