@@ -21,12 +21,14 @@ pub(crate) fn question_control(
         return Err("not a question observation".into());
     };
     let author = AgentLabel::parse(author).map_err(|e| e.to_string())?;
-    // Claude's question hook and the remote's reading of agy's permission
-    // dialog are the two producers.
-    if ![clank_core::Tool::Claude, clank_core::Tool::Agy]
-        .into_iter()
-        .any(|tool| crate::agent_store::binding_matches(repo, &author, tool, session.as_str()))
-    {
+    // Claude's question hook is the one producer outside the monitor: agy's
+    // dialogs are the monitor's own to read (`agy_dialogs`).
+    if !crate::agent_store::binding_matches(
+        repo,
+        &author,
+        clank_core::Tool::Claude,
+        session.as_str(),
+    ) {
         return Err("this session no longer holds the label".into());
     }
     use crate::cli::question_state::Observation;

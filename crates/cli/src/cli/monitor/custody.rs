@@ -98,6 +98,11 @@ pub(super) struct Custody {
     pub(super) runs_ended: tokio::sync::mpsc::UnboundedReceiver<Result<AgentLabel, String>>,
     children: super::children::Children,
     pub(super) children_saw: tokio::sync::mpsc::UnboundedReceiver<super::children::ChildNews>,
+    dialogs: super::agy_dialogs::AgyDialogs,
+    pub(super) dialogs_saw: tokio::sync::mpsc::UnboundedReceiver<(
+        AgentLabel,
+        Vec<crate::cli::question_state::Observation>,
+    )>,
 }
 
 impl Custody {
@@ -109,11 +114,17 @@ impl Custody {
     ) -> Self {
         let (answers, answered) = tokio::sync::mpsc::unbounded_channel::<RecoveryAnswer>();
         let (asks, authorizations) = tokio::sync::mpsc::unbounded_channel::<Authorize>();
-        let mut recovery = crate::cli::recovery::Driver::new(
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let mut recovery = crate::cli::recovery::Driver::new(repo.to_path_buf(), home.clone());
+        let (saw, dialogs_saw) = tokio::sync::mpsc::unbounded_channel();
+        let dialogs = super::agy_dialogs::AgyDialogs::start(
             repo.to_path_buf(),
-            std::env::var_os("HOME")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_default(),
+            home,
+            super::agy_dialogs::workspace(repo),
+            super::agy_dialogs::kernel_watch,
+            saw,
         );
         recovery.discover_pending(&crate::agent_store::agents_root(repo));
         let (record_changes, changed_records) = tokio::sync::mpsc::unbounded_channel();
@@ -134,6 +145,8 @@ impl Custody {
             runs_ended,
             children,
             children_saw,
+            dialogs,
+            dialogs_saw,
         }
     }
 
@@ -149,6 +162,14 @@ impl Custody {
         let (record_changes, changed_records) = tokio::sync::mpsc::unbounded_channel();
         let (ended, runs_ended) = tokio::sync::mpsc::unbounded_channel();
         let (children, children_saw) = super::children::Children::new();
+        let (saw, dialogs_saw) = tokio::sync::mpsc::unbounded_channel();
+        let dialogs = super::agy_dialogs::AgyDialogs::start(
+            std::path::PathBuf::new(),
+            std::path::PathBuf::new(),
+            super::agy_dialogs::workspace(std::path::Path::new("")),
+            super::agy_dialogs::kernel_watch,
+            saw,
+        );
         Custody {
             serving_since: std::time::Instant::now(),
             turns,
@@ -163,6 +184,8 @@ impl Custody {
             runs_ended,
             children,
             children_saw,
+            dialogs,
+            dialogs_saw,
         }
     }
 
@@ -441,6 +464,20 @@ impl Custody {
         );
     }
 
+    /// A client attached.
+    pub(super) fn attached(&self) {
+        self.dialogs.attached();
+    }
+
+    /// Record what `author`'s pane and record showed of its agy dialogs.
+    pub(super) fn dialogs_seen(
+        &mut self,
+        author: &AgentLabel,
+        observations: Vec<crate::cli::question_state::Observation>,
+    ) {
+        self.turns.record_questions(author, observations);
+    }
+
     /// Write what an agent's held lock left unwritten of its turn record
     /// and questions.
     pub(super) fn retry_unwritten(&mut self) {
@@ -551,10 +588,11 @@ impl Custody {
         sources: &mut Sources,
         owned: &mut OwnedTasks,
     ) {
-        let acts = self.recovery.released(
-            recovery_facts(repo, state, sources, &mut self.turns),
-            crate::cli::recovery::unix_now(),
-        );
+        let observed = recovery_facts(repo, state, sources, &mut self.turns);
+        self.dialogs.bound(&observed);
+        let acts = self
+            .recovery
+            .released(observed, crate::cli::recovery::unix_now());
         self.act(repo, clients, acts, owned);
     }
 
@@ -569,9 +607,9 @@ impl Custody {
         owned: &mut OwnedTasks,
     ) {
         let now = crate::cli::recovery::unix_now();
-        let acts = self
-            .recovery
-            .reconcile(recovery_facts(repo, state, sources, &mut self.turns), now);
+        let observed = recovery_facts(repo, state, sources, &mut self.turns);
+        self.dialogs.bound(&observed);
+        let acts = self.recovery.reconcile(observed, now);
         self.act(repo, clients, acts, owned);
     }
 

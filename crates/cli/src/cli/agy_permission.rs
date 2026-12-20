@@ -225,6 +225,12 @@ pub(crate) fn pending_call(record: &str) -> Option<Call> {
     pending_in(step, &newest)
 }
 
+/// The call `record` holds at `step`: `Some(None)` when that step makes no
+/// single run_command call, `None` when the record does not reach it.
+pub(crate) fn call_at(record: &str, step: u64) -> Option<Option<Call>> {
+    Some(pending_in(step, steps(record).get(&step)?))
+}
+
 fn pending_in(step: u64, record: &serde_json::Value) -> Option<Call> {
     if record.get("type")?.as_str()? != "PLANNER_RESPONSE" {
         return None;

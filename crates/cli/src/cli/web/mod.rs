@@ -33,7 +33,8 @@ use crate::cli::open_zellij::{self, PaneMeta, PaneWrite, SubscribeChild};
 use crate::cli::zellij_endpoint::Session;
 pub(crate) use bridge_instance::AdminState;
 pub(crate) use bridge_instance::BridgeInstance;
-use feed::{Feed, SubscribeEvent, TableChange};
+pub(crate) use feed::SubscribeEvent;
+use feed::{Feed, TableChange};
 
 /// What the repo connector needs of zellij, behind a trait so an instance
 /// runs in a test without one: the session, its panes, a
@@ -923,9 +924,9 @@ const TAIL_WINDOW: u64 = 4 * 1024 * 1024;
 
 /// Watch for `path` changing: appended to, replaced, or made, along
 /// with its directory, which may not exist yet either.
-fn watch_transcript(
+pub(crate) fn watch_transcript(
     path: &Path,
-    wake: std::sync::mpsc::Sender<()>,
+    wake: impl Fn() + Send + 'static,
     fault: crate::fs_notice::Fault,
 ) -> notify::Result<crate::proc_identity::tree_watch::KernelWatcher> {
     use notify::Watcher as _;
@@ -944,7 +945,7 @@ fn watch_transcript(
 /// too: the file may have been made with it.
 fn transcript_handler(
     path: PathBuf,
-    wake: std::sync::mpsc::Sender<()>,
+    wake: impl Fn() + Send + 'static,
     fault: crate::fs_notice::Fault,
 ) -> impl FnMut(notify::Result<notify::Event>) + Send + 'static {
     move |res: notify::Result<notify::Event>| {
@@ -961,7 +962,7 @@ fn transcript_handler(
             }
         };
         if ours {
-            let _ = wake.send(());
+            wake();
         }
     }
 }
@@ -990,7 +991,14 @@ fn run_tail(
         }
         None => false,
     };
-    let watcher = match watch_transcript(&path, poke.clone(), fault.clone()) {
+    let wake = poke.clone();
+    let watcher = match watch_transcript(
+        &path,
+        move || {
+            let _ = wake.send(());
+        },
+        fault.clone(),
+    ) {
         Ok(watcher) => watcher,
         Err(e) => {
             eprintln!(
@@ -2105,7 +2113,13 @@ mod tests {
         let path = std::path::Path::new("/projects/p/session.jsonl");
         let (tx, rx) = std::sync::mpsc::channel();
         let fault = crate::fs_notice::Fault::default();
-        let mut handle = transcript_handler(path.to_path_buf(), tx, fault.clone());
+        let mut handle = transcript_handler(
+            path.to_path_buf(),
+            move || {
+                let _ = tx.send(());
+            },
+            fault.clone(),
+        );
         handle(opened(path));
         assert!(rx.try_recv().is_err(), "its own read woke it");
         handle(event(
@@ -2134,7 +2148,14 @@ mod tests {
             .join("session.jsonl");
         std::fs::write(&path, "{}\n").unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        let _watch = watch_transcript(&path, tx, Default::default()).unwrap();
+        let _watch = watch_transcript(
+            &path,
+            move || {
+                let _ = tx.send(());
+            },
+            Default::default(),
+        )
+        .unwrap();
         while rx
             .recv_timeout(std::time::Duration::from_millis(500))
             .is_ok()
@@ -2186,7 +2207,14 @@ mod tests {
 
         let later = dir.path().join("project/new.jsonl");
         let (tx, rx) = std::sync::mpsc::channel();
-        let _watch = watch_transcript(&later, tx, Default::default()).unwrap();
+        let _watch = watch_transcript(
+            &later,
+            move || {
+                let _ = tx.send(());
+            },
+            Default::default(),
+        )
+        .unwrap();
         while rx
             .recv_timeout(std::time::Duration::from_millis(500))
             .is_ok()

@@ -1,16 +1,14 @@
 //! agy's permission dialogs as remote questions (`agy_permission`).
 //!
-//! A question's identity is the bound conversation and the call agy
-//! recorded for the dialog (its step and command): how the dialog is drawn
-//! (wrapping at a width, cut labels, a moment it cannot be read) is
-//! presentation and never changes it, and neither the delivery fence nor
-//! the agent's asking state moves with it. A question ends only on
-//! evidence: agy's record of the call's outcome, the record moving on to
-//! another call, or the agent rebound. Each event moves it on its own: a
-//! viewport changes presentation and visibility, a record change settles
-//! it, pane closure or lost observation hides it, and an answer's transport
-//! reports an attempt whose outcome only the record confirms. Nothing here
-//! polls, and an answer that cannot be confirmed is never resent.
+//! A question's identity and its end are `agy_asking`'s, the model the
+//! monitor records the agent's asking state from; the remote records none
+//! of it. How the dialog is drawn is presentation and never moves the
+//! delivery fence. Each event moves a question on its own: a viewport
+//! changes presentation and visibility, a record change settles it, a
+//! rebinding withdraws it, pane closure or lost observation hides it, and
+//! an answer's transport reports an attempt whose outcome only the record
+//! confirms. Nothing here polls, and an answer that cannot be confirmed is
+//! never resent.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,7 +23,8 @@ use super::feed::Seen as Fed;
 use super::native_questions::{Delivery, Request, Window, answer_reply as reply, is_wire_id};
 use super::transcript::questions::{Choice, Field, Provider, Question};
 use super::{Feed, Panes};
-use crate::cli::agy_permission::{self as permission, Answer, Ask, Call, Seen};
+use crate::cli::agy_asking::{self as asking, read_record as read};
+use crate::cli::agy_permission::{self as permission, Answer, Ask, Seen};
 
 /// The one field of an agy permission question.
 pub(crate) const FIELD: &str = "permission";
@@ -33,10 +32,6 @@ pub(crate) const FIELD: &str = "permission";
 const UNREAD: &str = "clank cannot read this dialog of agy's. Answer in the terminal.";
 const HIDDEN: &str = "agy's pane does not show this dialog now. Answer in the terminal.";
 const STOPPING: &str = "The remote is stopping. Answer in the terminal.";
-
-/// Where the asking state's evidence goes: the monitor, which alone
-/// records it.
-pub(crate) type Evidence = Arc<dyn Fn(crate::cli::monitor::Control) + Send + Sync>;
 
 /// What a delivery may become: agy's recorded outcome is final, and a
 /// transport's later word does not undo it.
@@ -54,8 +49,8 @@ struct Asked {
     /// Its generation: a new identity is a new owner on the page.
     owner: String,
     /// Its identity, when agy recorded the call the dialog shows. Without
-    /// one it is shown and never answered or recorded as asking.
-    call: Option<Call>,
+    /// one it is shown and never answered.
+    question: Option<asking::Question>,
     pane: String,
     /// The dialog as last drawn, read again when the record changes.
     screen: String,
@@ -66,8 +61,6 @@ struct Asked {
     visible: bool,
     attempt: Option<(u64, Answer)>,
     delivery: Delivery,
-    /// agy recorded the call's outcome.
-    over: bool,
 }
 
 pub(crate) struct Registry {
@@ -75,7 +68,6 @@ pub(crate) struct Registry {
     home: Option<PathBuf>,
     feed: Feed,
     panes: Arc<dyn Panes>,
-    evidence: Evidence,
     epoch: String,
     next: AtomicU64,
     stopped: AtomicBool,
@@ -103,11 +95,6 @@ fn text(ask: &Ask) -> String {
     out
 }
 
-/// agy's record, or `None` when it could not be read.
-fn read(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path).ok()
-}
-
 /// The dialog `screen` shows, read against agy's record at `record`.
 fn read_dialog(screen: &str, record: &Path) -> Option<Ask> {
     match permission::seen(screen) {
@@ -120,8 +107,14 @@ fn read_dialog(screen: &str, record: &Path) -> Option<Ask> {
 }
 
 impl Asked {
+    fn over(&self) -> bool {
+        self.question
+            .as_ref()
+            .is_some_and(|q| q.settled().is_some())
+    }
+
     fn request(&self) -> Request {
-        let step = self.call.as_ref().map(|c| c.step);
+        let step = self.question.as_ref().map(|q| q.call().step);
         let answerable = self.shown.as_ref().filter(|a| a.refused.is_none());
         let options = answerable
             .map(|a| {
@@ -167,7 +160,7 @@ impl Asked {
         let refused = self.shown.as_ref().map_or(Some(UNREAD), |a| a.refused);
         let reason = if stopping {
             Some(STOPPING)
-        } else if self.over {
+        } else if self.over() {
             None
         } else if !self.visible {
             Some(HIDDEN)
@@ -177,11 +170,11 @@ impl Asked {
         Window {
             session: self.session.clone(),
             owner: self.owner.clone(),
-            available: reason.is_none() && !self.over,
+            available: reason.is_none() && !self.over(),
             reason: reason.map(str::to_string),
             pending: vec![self.request()],
             ended: None,
-            covers_input: self.visible && !self.over && !stopping,
+            covers_input: self.visible && !self.over() && !stopping,
         }
     }
 }
@@ -193,32 +186,6 @@ impl Registry {
         feed: Feed,
         panes: Arc<dyn Panes>,
     ) -> Arc<Self> {
-        let delivered = repo.clone();
-        Self::with_evidence(
-            repo,
-            home,
-            feed,
-            panes,
-            Arc::new(move |request| {
-                use crate::cli::question_hook::{Delivery, HandOff};
-                let delivery = Delivery {
-                    repo: delivered.clone(),
-                    request,
-                };
-                if let Err(error) = crate::cli::question_hook::Detached.hand_off(&delivery) {
-                    tracing::debug!(%error, "agy question evidence was not handed to the monitor");
-                }
-            }),
-        )
-    }
-
-    pub(crate) fn with_evidence(
-        repo: PathBuf,
-        home: Option<PathBuf>,
-        feed: Feed,
-        panes: Arc<dyn Panes>,
-        evidence: Evidence,
-    ) -> Arc<Self> {
         let mut nonce = [0u8; 8];
         getrandom::fill(&mut nonce).expect("agy question nonce");
         Arc::new(Self {
@@ -226,7 +193,6 @@ impl Registry {
             home,
             feed,
             panes,
-            evidence,
             epoch: nonce.iter().map(|b| format!("{b:02x}")).collect(),
             next: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
@@ -280,32 +246,6 @@ impl Registry {
 
     fn withdraw(&self, label: &str, asked: &Asked) {
         self.feed.question_release(label, &asked.owner);
-    }
-
-    /// Tell the monitor `call` is asked (`Some(header)`) or over (`None`).
-    fn asking(&self, label: &str, session: &str, call: &Call, header: Option<String>) {
-        use crate::cli::question_state::{Key, Observation};
-        let Ok(session_id) = clank_core::SessionId::parse(session) else {
-            return;
-        };
-        let key = Key {
-            session: session.into(),
-            prompt: permission::PROMPT.into(),
-            tool_use: call.step.to_string(),
-        };
-        let observation = match header {
-            Some(header) => Observation::Asked {
-                key,
-                input: header.clone(),
-                header,
-            },
-            None => Observation::Result { key },
-        };
-        (self.evidence)(crate::cli::monitor::Control::Questions {
-            author: label.to_string(),
-            session: session_id,
-            observation,
-        });
     }
 
     pub(crate) fn on(&self, seen: Fed<'_>) {
@@ -391,18 +331,12 @@ impl Registry {
     ) {
         let call = shown.as_ref().and_then(Ask::call);
         if let Some(asked) = all.get_mut(label) {
-            let same = match (&asked.call, &call) {
-                // Only a newer call is the record moving on; an older one
-                // newest is a record cut short mid-rewrite.
-                (Some(was), Some(now)) => was == now || now.step < was.step,
-                // Drawn without an identity this time: a width, a cut or a
-                // record not read yet is presentation, never the end of an
-                // identified question.
-                (Some(_), None) => true,
-                (None, now) => now.is_none(),
+            let same = match &asked.question {
+                Some(was) => was.continues(call.as_ref()),
+                None => call.is_none(),
             };
-            if same && !asked.over {
-                if call == asked.call {
+            if same && !asked.over() {
+                if call.as_ref() == asked.question.as_ref().map(asking::Question::call) {
                     asked.shown = shown;
                     asked.unread = unread;
                 } else if let Some(kept) = asked.shown.as_mut() {
@@ -419,14 +353,14 @@ impl Registry {
                 return;
             }
             let old = all.remove(label).expect("present");
-            self.end(label, old);
+            self.withdraw(label, &old);
         }
         let n = self.next.fetch_add(1, Ordering::Relaxed);
         let asked = Asked {
+            question: call.map(|call| asking::Question::new(&session, call)),
             session,
             record,
             owner: format!("agy:{}:{n}", self.epoch),
-            call,
             pane: pane.into(),
             screen,
             shown,
@@ -434,34 +368,9 @@ impl Registry {
             visible: true,
             attempt: None,
             delivery: Delivery::Pending,
-            over: false,
         };
-        if let Some(call) = &asked.call {
-            let head = call.command.lines().next().unwrap_or_default();
-            self.asking(
-                label,
-                &asked.session,
-                call,
-                Some(format!("agy asks to run `{head}`")),
-            );
-        }
         self.publish(label, &asked);
         all.insert(label.into(), asked);
-    }
-
-    /// A question replaced by another call's: over in the monitor's state
-    /// only where agy recorded its outcome.
-    fn end(&self, label: &str, old: Asked) {
-        if let Some(call) = &old.call
-            && !old.over
-            && matches!(
-                permission::settled(read(&old.record).as_deref(), call),
-                permission::Observed::Outcome(_)
-            )
-        {
-            self.asking(label, &old.session, call, None);
-        }
-        self.withdraw(label, &old);
     }
 
     /// `agent`'s record for `session` changed: settle its question, or
@@ -471,7 +380,7 @@ impl Registry {
         let Some(asked) = all.get_mut(agent).filter(|a| a.session == session) else {
             return;
         };
-        let Some(call) = asked.call.clone() else {
+        let Some(question) = asked.question.as_mut() else {
             if asked.visible
                 && let Some(shown) = read_dialog(&asked.screen, &asked.record)
                 && shown.call().is_some()
@@ -494,16 +403,9 @@ impl Registry {
             }
             return;
         };
-        if asked.over {
-            return;
-        }
-        let permission::Observed::Outcome(settled) =
-            permission::settled(read(&asked.record).as_deref(), &call)
-        else {
+        let Some(settled) = question.recorded(&asking::Record::read(&asked.record)) else {
             return;
         };
-        asked.over = true;
-        self.asking(agent, session, &call, None);
         match asked.attempt {
             Some((_, answer)) => {
                 let outcome = if answer.led_to(settled) {
@@ -551,7 +453,7 @@ impl Registry {
         let Some(asked) = all.get(label).filter(|a| a.owner == owner) else {
             return Err("the question was withdrawn".into());
         };
-        if asked.attempt.map(|(n, _)| n) != Some(attempt) || asked.over {
+        if asked.attempt.map(|(n, _)| n) != Some(attempt) || asked.over() {
             return Err("the question is no longer this answer's".into());
         }
         if !asked.visible {

@@ -1543,6 +1543,10 @@ retries hold. The question is over when it is answered, dismissed or cancelled
 in the terminal, when its turn ends or fails, when a newer prompt begins, or
 when its session is no longer the agent's.
 
+An agy agent showing its permission dialog for the command it recorded is
+recorded as asking the same way, with or without a browser attached, until agy
+records what became of the command or its session is no longer the agent's.
+
 ### What a row says of an agent
 
 Every state the monitor publishes about an agent rests on something it

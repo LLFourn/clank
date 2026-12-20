@@ -16,6 +16,7 @@ pub(crate) mod outage;
 pub mod upgrade;
 pub(crate) mod watchdog;
 
+mod agy_dialogs;
 mod children;
 mod clients;
 mod connect;
@@ -195,6 +196,7 @@ async fn start(args: crate::cli::MonitorStartArgs) -> anyhow::Result<()> {
             _ = crate::cli::timer_source::deadline(settles) => Wake::Settled,
             _ = crate::cli::timer_source::deadline(quiesced) => Wake::Settled,
             Some(heard) = custody.children_saw.recv() => Wake::Child(heard),
+            Some((author, seen)) = custody.dialogs_saw.recv() => Wake::Dialogs(author, seen),
             Some(ended) = custody.runs_ended.recv() => match ended {
                 Ok(author) => Wake::RunEnded(author),
                 Err(why) => anyhow::bail!("a process watch failed: {why}"),
@@ -285,6 +287,11 @@ async fn start(args: crate::cli::MonitorStartArgs) -> anyhow::Result<()> {
                 &mut sources,
                 &mut custody,
             ),
+            Wake::Dialogs(author, seen) => {
+                if owner {
+                    custody.dialogs_seen(&author, seen);
+                }
+            }
             Wake::UserCommands | Wake::UserCommandsDue => {}
             Wake::UserCommandDone(done) => user_commands.finished(done),
             Wake::UserCommandAsk(ask) => {
@@ -344,6 +351,7 @@ async fn start(args: crate::cli::MonitorStartArgs) -> anyhow::Result<()> {
                         continue;
                     };
                     clients.admit(client, &repo, folding.state(), &mut sources, &mut custody);
+                    custody.attached();
                 }
                 Greeted::Control {
                     request,
@@ -842,6 +850,8 @@ enum Wake {
     RunEnded(AgentLabel),
     /// An attended child's watch reported a look, or a write it led to.
     Child(children::ChildNews),
+    /// What an agy agent's pane and record showed of its dialogs.
+    Dialogs(AgentLabel, Vec<crate::cli::question_state::Observation>),
     /// A deadline that only asks the loop to look again: the waiters'
     /// settling, a quiescing build's end, a client gone.
     Settled,

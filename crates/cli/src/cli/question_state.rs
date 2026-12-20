@@ -1,5 +1,5 @@
 //! Whether an agent is waiting on a question for the user (Claude's
-//! question tool, or agy's permission dialog as the remote reads it), kept
+//! question tool, or agy's permission dialog as the monitor reads it), kept
 //! where status, the TUI, the remote status and recovery can all read it
 //! without a viewer.
 //!

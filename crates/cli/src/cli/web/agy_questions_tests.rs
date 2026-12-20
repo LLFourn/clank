@@ -149,17 +149,11 @@ impl Fixture {
             hold: Mutex::new(None),
             during: Mutex::new(None),
         });
-        let monitor = repo.path().to_path_buf();
-        let registry = Registry::with_evidence(
+        let registry = Registry::new(
             repo.path().into(),
             Some(home.path().into()),
             feed,
             pane.clone(),
-            Arc::new(move |request| {
-                // The monitor refuses a rebound session's evidence, as it
-                // should; the test reads what it recorded.
-                let _ = crate::cli::monitor::question_control(&monitor, &request);
-            }),
         );
         registry.watch();
         let f = Fixture {
@@ -214,14 +208,6 @@ impl Fixture {
         self.pane.keys.lock().unwrap().clone()
     }
 
-    fn asking(&self) -> Option<String> {
-        crate::cli::question_state::asking(
-            &crate::agent_store::agents_root(self.repo.path()).join(LABEL),
-            CONVERSATION,
-        )
-        .map(|q| q.header)
-    }
-
     fn delivery(&self) -> Delivery {
         self.window().unwrap().pending[0].delivery
     }
@@ -258,7 +244,7 @@ fn state(reply: &BrowserReply) -> String {
 
 /// A recognised dialog whose command agy recorded is shown answerable:
 /// the whole command, once and cancel as its options, the grants as text,
-/// and the agent's state says it is asking, in the shape the page reads.
+/// in the shape the page reads.
 #[test]
 fn a_recorded_dialog_is_shown_with_its_options() {
     let f = Fixture::new();
@@ -299,10 +285,6 @@ fn a_recorded_dialog_is_shown_with_its_options() {
     assert_eq!(page, browser, "the browser check's window is this one");
     assert_eq!(page["pending"][0]["question"]["provider"], "agy");
     assert_eq!(page["pending"][0]["id"], "4");
-    assert_eq!(
-        f.asking().as_deref(),
-        Some("agy asks to run `clank send --to discussion -m \"the `discussion` agent`")
-    );
 }
 
 fn permission_command() -> &'static str {
@@ -325,7 +307,6 @@ fn what_the_record_does_not_establish_is_shown_refused() {
             .question
             .contains("line 4 of the long note")
     );
-    assert_eq!(f.asking(), None);
     let refused = block_on(f.registry.answer(f.ask("Yes, run command")));
     assert_eq!(state(&refused), "unavailable");
     f.show("50-trust-dialog");
@@ -349,8 +330,7 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 
 /// An answer sends its one digit and is Submitted. The dialog going away
 /// is not acceptance; agy's record of the command running, told by the
-/// record's change with no redraw after it, makes it Answered and ends the
-/// asking state.
+/// record's change with no redraw after it, makes it Answered.
 #[test]
 fn a_result_after_the_last_redraw_settles_the_answer() {
     let f = Fixture::new();
@@ -360,10 +340,8 @@ fn a_result_after_the_last_redraw_settles_the_answer() {
     assert_eq!(f.keys(), ["49"]);
     f.show("120-permission-after-run");
     assert_eq!(f.delivery(), Delivery::Submitted);
-    assert!(f.asking().is_some());
     f.settle();
     assert_eq!(f.delivery(), Delivery::Answered);
-    assert_eq!(f.asking(), None);
 }
 
 /// agy's record arriving while the key's transport has not yet returned
@@ -448,7 +426,7 @@ fn an_unconfirmed_delivery_is_unknown_and_not_replayed() {
 
 /// The pane resized 120 to 50 and back while the question is pending, and
 /// again after an unconfirmed answer: the same question throughout, by
-/// owner and id, still asking in the monitor's state, and the fence holds.
+/// owner and id, and the fence holds.
 #[test]
 fn a_resize_is_presentation_and_keeps_the_question() {
     let f = Fixture::new();
@@ -462,7 +440,6 @@ fn a_resize_is_presentation_and_keeps_the_question() {
             (first.owner.as_str(), true),
             "{name}"
         );
-        assert!(f.asking().is_some(), "{name}");
     }
     *f.pane.transport.lock().unwrap() = Transport::Unconfirmed;
     block_on(f.registry.answer(first.clone()));
@@ -472,7 +449,6 @@ fn a_resize_is_presentation_and_keeps_the_question() {
         f.show(name);
         assert_eq!(f.window().unwrap().owner, first.owner, "{name}");
         assert_eq!(f.delivery(), Delivery::Unknown, "{name}");
-        assert!(f.asking().is_some(), "{name}");
         assert_eq!(
             state(&block_on(f.registry.answer(f.ask("No, cancel")))),
             "unknown"
@@ -482,7 +458,7 @@ fn a_resize_is_presentation_and_keeps_the_question() {
 }
 
 /// A dialog drawn without what identifies it (its record unread a
-/// moment) is presentation too: the question stays, refused, and asking.
+/// moment) is presentation too: the question stays, refused.
 #[test]
 fn an_unidentified_redraw_keeps_the_question_refused() {
     let f = Fixture::new();
@@ -493,11 +469,29 @@ fn an_unidentified_redraw_keeps_the_question_refused() {
     let w = f.window().unwrap();
     assert_eq!(w.owner, owner);
     assert!(!w.available);
-    assert!(f.asking().is_some());
     f.record(&recorded("transcript_permission_pending"));
     f.show("120-permission-exact");
     let w = f.window().unwrap();
     assert_eq!((w.owner, w.available), (owner, true));
+}
+
+/// The command's output pushing its call out of the record's window is
+/// still the record of its outcome: the question ends.
+#[test]
+fn an_outcome_past_the_window_ends_the_question() {
+    let f = Fixture::new();
+    f.show("120-permission-exact");
+    let mut lines: Vec<Value> = recorded("transcript_permission_pending")
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    lines.push(serde_json::json!({
+        "step_index": 5, "type": "GENERIC", "status": "DONE",
+        "content": "x".repeat(4 * 1024 * 1024),
+    }));
+    f.record(&lines.iter().map(|l| format!("{l}\n")).collect::<String>());
+    f.registry.feed.record_changed(LABEL, CONVERSATION);
+    assert!(f.window().is_none());
 }
 
 /// Answered in the pane first: the dialog gone hides the question and
@@ -510,12 +504,10 @@ fn a_dialog_answered_locally_first_takes_no_remote_answer() {
     f.show("120-permission-after-run");
     let w = f.window().unwrap();
     assert!(!w.available && !w.covers_input);
-    assert!(f.asking().is_some());
     assert_eq!(state(&block_on(f.registry.answer(ask))), "unavailable");
     assert!(f.keys().is_empty());
     f.settle();
     assert!(f.window().is_none());
-    assert_eq!(f.asking(), None);
 }
 
 /// The pane answered locally between the page's click and the key: the
@@ -550,13 +542,7 @@ fn a_replacement_question_with_the_same_text_is_a_new_question() {
     again["step_index"] = 6.into();
     lines.push(serde_json::json!({"step_index": 5, "type": "GENERIC", "status": "DONE"}));
     lines.push(again);
-    f.record(
-        &lines
-            .iter()
-            .map(Value::to_string)
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
+    f.record(&lines.iter().map(|l| format!("{l}\n")).collect::<String>());
     f.show("120-permission-exact");
     let w = f.window().unwrap();
     assert_eq!(w.pending[0].id, Value::from(6));
@@ -737,7 +723,11 @@ fn the_grant_under_the_lock_checks_each_condition() {
         let mut all = f.registry.lock();
         let asked = all.get_mut(LABEL).unwrap();
         asked.attempt = Some((7, Answer::Once));
-        asked.over = false;
+        asked.question = asked
+            .shown
+            .as_ref()
+            .and_then(Ask::call)
+            .map(|call| asking::Question::new(CONVERSATION, call));
         asked.visible = true;
         change(asked);
     };
@@ -746,7 +736,13 @@ fn the_grant_under_the_lock_checks_each_condition() {
     assert_eq!(grant(), Ok(()));
     set(&|a| a.attempt = Some((8, Answer::Once)));
     assert!(grant().is_err(), "another attempt");
-    set(&|a| a.over = true);
+    set(&|a| {
+        let settled = recorded("transcript_permission_settled");
+        a.question
+            .as_mut()
+            .unwrap()
+            .recorded(&asking::Record::of(Some(&settled)));
+    });
     assert!(grant().is_err(), "over");
     set(&|a| a.visible = false);
     assert!(grant().is_err(), "not shown");
@@ -769,8 +765,7 @@ fn the_grant_under_the_lock_checks_each_condition() {
 /// With an Unknown attempt pending, agy's record goes missing, then
 /// empty, then cut mid-rewrite to an older call of the same command, each told by the
 /// follower; then the same call is back and redrawn. None of it is
-/// evidence: the owner, the asking state and the fence stay, and nothing
-/// is sent twice.
+/// evidence: the owner and the fence stay, and nothing is sent twice.
 #[test]
 fn an_unobservable_record_ends_nothing() {
     let f = Fixture::new();
@@ -790,11 +785,7 @@ fn an_unobservable_record_ends_nothing() {
         call["step_index"] = 2.into();
         lines.truncate(2);
         lines.push(call);
-        lines
-            .iter()
-            .map(Value::to_string)
-            .collect::<Vec<_>>()
-            .join("\n")
+        lines.iter().map(|l| format!("{l}\n")).collect::<String>()
     };
     let path = record_path(f.home.path());
     let unobservable: [&dyn Fn(); 3] = [
@@ -809,47 +800,15 @@ fn an_unobservable_record_ends_nothing() {
         let w = f.window().expect("still shown");
         assert_eq!(w.owner, first.owner);
         assert_eq!(f.delivery(), Delivery::Unknown);
-        assert!(f.asking().is_some());
     }
     f.record(&pending);
     f.registry.feed.record_changed(LABEL, CONVERSATION);
     f.show("120-permission-exact");
     assert_eq!(f.window().unwrap().owner, first.owner);
     assert_eq!(f.delivery(), Delivery::Unknown);
-    assert!(f.asking().is_some());
     assert_eq!(
         state(&block_on(f.registry.answer(f.ask("No, cancel")))),
         "unknown"
     );
     assert_eq!(f.keys(), ["49"]);
-}
-
-/// A newer call replaces the question, but where the record no longer
-/// holds the old call's step its outcome is unknown, so the old call is
-/// not recorded as over.
-#[test]
-fn a_replaced_question_without_its_outcome_is_not_ended() {
-    let f = Fixture::new();
-    f.show("120-permission-exact");
-    let mut newer: Value = serde_json::from_str(
-        recorded("transcript_permission_pending")
-            .lines()
-            .last()
-            .unwrap(),
-    )
-    .unwrap();
-    newer["step_index"] = 6.into();
-    f.record(&newer.to_string());
-    f.show("120-permission-exact");
-    assert_eq!(f.window().unwrap().pending[0].id, Value::from(6));
-    let pending: Vec<String> = crate::cli::question_state::load(
-        &crate::agent_store::agents_root(f.repo.path()).join(LABEL),
-        CONVERSATION,
-    )
-    .unwrap()
-    .pending
-    .into_iter()
-    .map(|q| q.key.tool_use)
-    .collect();
-    assert_eq!(pending, ["4", "6"]);
 }

@@ -772,7 +772,9 @@ impl Turns {
         }
     }
 
-    fn record_questions(
+    /// Record question evidence, keeping what a held lock leaves
+    /// unrecorded for [`Self::retry_unwritten`].
+    pub(crate) fn record_questions(
         &mut self,
         author: &AgentLabel,
         observations: Vec<super::question_state::Observation>,
