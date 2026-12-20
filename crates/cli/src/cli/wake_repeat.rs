@@ -156,46 +156,43 @@ pub(crate) fn place(
     }
 }
 
-/// The newest event of Codex turn `turn` in its rollout, which a Stop of
-/// that turn follows: the user's or agent's message, or the turn's start,
-/// end or abort. Messages belong to the turn whose start precedes them.
-/// Other appends (token counts, tool output) do not move it, and a turn
-/// whose start is not in the window is unknown, not placed at another
-/// turn's events.
+/// The newest record Codex turn `turn` names in its rollout's last
+/// [`WINDOW`], which a Stop of that turn follows: its start, end or abort,
+/// or a completed `UserMessage` or `AgentMessage` item (cli 0.149.0 to
+/// 0.179.0). Records of other turns, tool, reasoning and token records do
+/// not move it. A turn naming nothing in the window is unknown.
 pub(crate) fn codex_boundary(rollout: &Path, turn: &str) -> Option<Boundary> {
-    const MESSAGES: [&str; 2] = ["user_message", "agent_message"];
-    const OWN: [&str; 3] = ["task_started", "task_complete", "turn_aborted"];
     let (_, lines) = crate::cli::web::transcript::Tail::open(rollout, WINDOW).ok()?;
-    let mut current: Option<String> = None;
     let mut newest = None;
     for line in &lines {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line.text) else {
             continue;
         };
-        if v.get("type").and_then(|t| t.as_str()) != Some("event_msg") {
+        if v.get("type").and_then(|t| t.as_str()) != Some("event_msg")
+            || v.pointer("/payload/turn_id").and_then(|id| id.as_str()) != Some(turn)
+        {
             continue;
         }
-        let Some(kind) = v.pointer("/payload/type").and_then(|k| k.as_str()) else {
-            continue;
+        let places = match v.pointer("/payload/type").and_then(|k| k.as_str()) {
+            Some("task_started" | "task_complete" | "turn_aborted") => true,
+            // A `HookPrompt` is left out: Codex writes it once the Stop's
+            // hook has answered, so it would move a Stop already counted
+            // and count a re-read of that same Stop again.
+            Some("item_completed") => matches!(
+                v.pointer("/payload/item/type").and_then(|k| k.as_str()),
+                Some("UserMessage" | "AgentMessage")
+            ),
+            _ => false,
         };
-        let named = v.pointer("/payload/turn_id").and_then(|id| id.as_str());
-        if kind == "task_started" {
-            current = named.map(str::to_string);
-        }
-        let of = if OWN.contains(&kind) {
-            named
-        } else if MESSAGES.contains(&kind) {
-            named.or(current.as_deref())
-        } else {
-            continue;
-        };
-        if of == Some(turn) {
+        if places {
             newest = Some(line.offset);
         }
     }
     newest.map(|position| Boundary {
         turn: turn.to_string(),
         position,
+        // clank's own typed prompts are `UserMessage`s too, so the
+        // rollout never says a person began the turn.
         human: false,
     })
 }
@@ -279,45 +276,221 @@ mod tests {
         assert_eq!(latest(&[]), None);
     }
 
-    /// A Codex Stop is placed by its own turn's newest event: bookkeeping
-    /// does not move it, the agent speaking again does, and a replayed
-    /// Stop of an earlier turn stays where that turn ended.
-    #[test]
-    fn a_codex_stop_is_placed_within_its_own_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rollout.jsonl");
-        let event = |kind: &str, turn: Option<&str>| match turn {
-            Some(id) => {
-                format!(r#"{{"type":"event_msg","payload":{{"type":"{kind}","turn_id":"{id}"}}}}"#)
+    fn codex_rollout(name: &str) -> Vec<String> {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+    }
+
+    const CAPTURED: &str = "codex_screens/0.179.0/rollout-prompts.jsonl";
+    const INTERLEAVED: &str = "codex_rollouts/0.149.0-interleaved-turns.jsonl";
+    const CONTINUED: &str = "codex_rollouts/0.179.0-hook-continued-turn.jsonl";
+
+    /// A rollout written as `lines`, read back by line index.
+    struct Rollout {
+        _dir: tempfile::TempDir,
+        path: std::path::PathBuf,
+        offsets: Vec<u64>,
+    }
+
+    impl Rollout {
+        fn new(lines: &[String]) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("rollout.jsonl");
+            let mut r = Rollout {
+                _dir: dir,
+                path,
+                offsets: Vec::new(),
+            };
+            std::fs::write(&r.path, "").unwrap();
+            r.append(lines);
+            r
+        }
+
+        fn append(&mut self, lines: &[String]) {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&self.path)
+                .unwrap();
+            for line in lines {
+                self.offsets.push(f.metadata().unwrap().len());
+                writeln!(f, "{line}").unwrap();
             }
-            None => format!(r#"{{"type":"event_msg","payload":{{"type":"{kind}"}}}}"#),
+        }
+
+        fn placed(&self, turn: &str) -> Option<usize> {
+            let b = codex_boundary(&self.path, turn)?;
+            assert!(!b.human, "a rollout never says a person began a turn");
+            Some(self.offsets.iter().position(|&o| o == b.position).unwrap())
+        }
+
+        fn place(&self, turn: &str) -> clank_core::turn_policy::TurnPlace {
+            place(clank_core::Tool::Codex, Some(&self.path), Some(turn))
+        }
+    }
+
+    fn turn_of(line: &str) -> String {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        v.pointer("/payload/turn_id")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .into()
+    }
+
+    /// Codex 0.179.0's captured rollout of seven typed prompts, read after
+    /// each line: the newest turn is placed at its latest `event_msg`
+    /// line, its `UserMessage` and `AgentMessage` items as well as its
+    /// start, end and abort, and never at a `response_item` repeating the
+    /// prompt's words.
+    #[test]
+    fn a_codex_turn_is_placed_at_its_own_prompt_reply_and_turn_events() {
+        let lines = codex_rollout(CAPTURED);
+        let response_items = [1, 6, 10, 14, 18, 22, 26];
+        let mut rollout = Rollout::new(&[]);
+        let mut turn = String::new();
+        let mut want = None;
+        for (i, line) in lines.iter().enumerate() {
+            rollout.append(std::slice::from_ref(line));
+            if line.contains(r#""type":"task_started""#) {
+                turn = turn_of(line);
+            }
+            if !response_items.contains(&i) {
+                want = Some(i);
+            }
+            assert_eq!(rollout.placed(&turn), want, "after line {i}");
+        }
+    }
+
+    /// Codex 0.149.0 recorded an aborted turn's command finishing after
+    /// the next turn had begun. Read after each line, the new turn moves
+    /// with its own start, prompt and reply only; its reasoning, command
+    /// and token records, and the old turn's late command, move neither
+    /// turn.
+    #[test]
+    fn a_codex_turn_is_not_moved_by_tool_or_token_records_or_another_turns() {
+        let lines = codex_rollout(INTERLEAVED);
+        let (old, new) = (turn_of(&lines[0]), turn_of(&lines[1]));
+        let mut rollout = Rollout::new(&[]);
+        let want_new = [
+            None,
+            Some(1),
+            Some(1),
+            Some(3),
+            Some(3),
+            Some(5),
+            Some(5),
+            Some(5),
+            Some(5),
+            Some(5),
+        ];
+        for (i, line) in lines.iter().enumerate() {
+            rollout.append(std::slice::from_ref(line));
+            assert_eq!(rollout.placed(&old), Some(0), "old, after line {i}");
+            assert_eq!(rollout.placed(&new), want_new[i], "new, after line {i}");
+        }
+        assert_eq!(rollout.placed("never"), None);
+    }
+
+    /// One Codex 0.179.0 turn its Stop hook continued: a Stop is counted
+    /// once however often the unchanged record is read, the hook's own
+    /// `HookPrompt` does not count it again, and the agent's next reply
+    /// makes the next Stop count.
+    #[test]
+    fn a_codex_turn_continued_by_its_hook_counts_each_stop_once() {
+        use clank_core::turn_policy::{RepeatDecision, count_delivery};
+        let lines = codex_rollout(CONTINUED);
+        let turn = turn_of(&lines[0]);
+        let items = vec!["m1".to_string()];
+        let mut rollout = Rollout::new(&lines[..5]);
+        assert_eq!(rollout.placed(&turn), Some(3));
+        let RepeatDecision::Counted(first) = count_delivery(None, &items, &rollout.place(&turn))
+        else {
+            panic!("the first Stop counts");
         };
-        let at = |turn: &str| codex_boundary(&path, turn).map(|b| b.position);
-        use std::io::Write as _;
-        std::fs::write(&path, "").unwrap();
-        let mut f = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap();
-        let mut put = |line: String| {
-            let offset = f.metadata().unwrap().len();
-            writeln!(f, "{line}").unwrap();
-            offset
-        };
-        put(event("task_started", Some("old")));
-        let old_said = put(event("agent_message", None));
-        put(event("token_count", None));
-        assert_eq!(at("old"), Some(old_said), "bookkeeping does not move it");
-        let old_end = put(event("task_complete", Some("old")));
-        put(event("task_started", Some("new")));
-        let new_said = put(event("agent_message", None));
+        assert_eq!(first.count, 1);
         assert_eq!(
-            at("old"),
-            Some(old_end),
-            "the old turn stays where it ended"
+            count_delivery(Some(&first), &items, &rollout.place(&turn)),
+            RepeatDecision::Duplicate(1),
+            "the same Stop read again"
         );
-        assert_eq!(at("new"), Some(new_said));
-        assert_eq!(at("never"), None, "a turn not in the record is unknown");
+        rollout.append(&lines[5..6]);
+        assert_eq!(
+            count_delivery(Some(&first), &items, &rollout.place(&turn)),
+            RepeatDecision::Duplicate(1),
+            "the hook's own prompt is not a new Stop"
+        );
+        rollout.append(&lines[6..]);
+        assert_eq!(rollout.placed(&turn), Some(6));
+        let RepeatDecision::Counted(second) =
+            count_delivery(Some(&first), &items, &rollout.place(&turn))
+        else {
+            panic!("the Stop after the agent's reply counts");
+        };
+        assert_eq!(second.count, 2);
+        assert_eq!(
+            count_delivery(Some(&second), &items, &rollout.place(&turn)),
+            RepeatDecision::Duplicate(2)
+        );
+    }
+
+    /// In Codex 0.179.0's captured rollout, a Stop of the second turn,
+    /// placed at that turn's typed prompt, counts on from the first
+    /// turn's Stop rather than resetting it, and the first turn's Stop
+    /// replayed afterwards is the one already counted.
+    #[test]
+    fn a_codex_prompt_moves_its_turn_without_resetting_the_count() {
+        use clank_core::turn_policy::{RepeatDecision, count_delivery};
+        let lines = codex_rollout(CAPTURED);
+        let (first_turn, second_turn) = (turn_of(&lines[0]), turn_of(&lines[5]));
+        let items = vec!["m1".to_string()];
+        let mut rollout = Rollout::new(&lines[..4]);
+        let RepeatDecision::Counted(first) =
+            count_delivery(None, &items, &rollout.place(&first_turn))
+        else {
+            panic!("the first Stop counts");
+        };
+        rollout.append(&lines[4..8]);
+        assert_eq!(rollout.placed(&second_turn), Some(7));
+        let second_place = rollout.place(&second_turn);
+        assert!(!second_place.human_turn);
+        let RepeatDecision::Counted(second) = count_delivery(Some(&first), &items, &second_place)
+        else {
+            panic!("the second turn's Stop counts");
+        };
+        assert_eq!(second.count, 2);
+        assert_eq!(
+            count_delivery(Some(&second), &items, &rollout.place(&first_turn)),
+            RepeatDecision::Duplicate(2)
+        );
+    }
+
+    /// A Codex turn whose start is further back than the window is placed
+    /// by its own items still in view, and is unknown while none are.
+    #[test]
+    fn a_codex_turn_is_placed_by_its_items_in_the_window_only() {
+        let lines = codex_rollout(CONTINUED);
+        let turn = turn_of(&lines[0]);
+        let anchor = r#""aggregated_output":"redacted""#;
+        assert!(lines[7].contains(anchor));
+        let big = lines[7].replace(
+            anchor,
+            &format!(
+                r#""aggregated_output":"{}""#,
+                "x".repeat(WINDOW as usize + 1024)
+            ),
+        );
+        let mut rollout = Rollout::new(&lines[..4]);
+        rollout.append(&[big]);
+        assert_eq!(rollout.placed(&turn), None);
+        rollout.append(&lines[5..7]);
+        assert_eq!(rollout.placed(&turn), Some(6));
     }
 
     /// A Claude turn whose own prompt is further back than the window is

@@ -1,0 +1,29 @@
+Lines of real Codex rollouts (~/.codex/sessions), read without changing them
+on 2026-12-20, chosen and sanitized as below. Each keeps its line's keys,
+nesting, numbers and the values of `type`, `turn_id`, `root_turn_id`,
+`thread_id`, `id`, `role`, `phase`, `reason`, `timestamp`, `turn_trigger`,
+`collaboration_mode_kind`, `status` and `source`; every other string,
+prompt and reply text, commands, output, paths among them, is `redacted`.
+
+Shape survey of all 423 rollouts on this machine, cli 0.149.0 to 0.179.0:
+every `event_msg` of type `task_started`, `task_complete`, `turn_aborted`
+and `item_completed` names its `turn_id` in `payload`; an `item_completed`
+item's type is always one of `UserMessage`, `AgentMessage`, `HookPrompt`,
+`Reasoning`, `CommandExecution`, `FileChange`, `McpToolCall`, `ImageView`,
+`Extension`, `ContextCompaction`, `CollabAgentToolCall` or
+`SubAgentActivity`, the first three in every version; no `user_message` or `agent_message`
+event appears. These two files are the oldest and newest key variants.
+
+0.149.0-interleaved-turns.jsonl
+    cli 0.149.0. A turn aborted, the next turn started with a
+    prompt (its `response_item` and its `UserMessage`), reasoning, a reply,
+    a command, a token count, then a command of the aborted turn finishing
+    late, then a `token_usage_record`. Contiguous apart from the
+    `thread_settings_applied`, `turn_context`, reasoning `response_item`,
+    agent `response_item`, tool call and tool output lines between them.
+
+0.179.0-hook-continued-turn.jsonl
+    cli 0.179.0. One turn: its start, the prompt, reasoning, a reply, a
+    token count, then 3.5 minutes later the `HookPrompt` a hook's
+    answer continued it with, the next reply, a command and a token count.
+    Only `event_msg` lines kept.
