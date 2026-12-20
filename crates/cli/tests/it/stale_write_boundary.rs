@@ -10,7 +10,8 @@
 //! review, one at a time. This makes the next one a build failure.
 //!
 //! A function passes by naming the authority: it calls
-//! `upgrade::writing()`, asks an `Authority` for a `permit()`, or takes
+//! `upgrade::writing()` (or `upgrade::upkeep()`, for upkeep a stale
+//! process skips), asks an `Authority` for a `permit()`, or takes
 //! a `Permit` its caller already holds, which is how the record of a
 //! delivery in flight is still written. Anything else that writes is in
 //! [`UNGATED`], with why.
@@ -45,7 +46,12 @@ const WRITES: &[&str] = &[
 ];
 
 /// What going through the authority looks like.
-const ASKS: &[&str] = &["upgrade::writing()", ".permit()", "Permit"];
+const ASKS: &[&str] = &[
+    "upgrade::writing()",
+    "upgrade::upkeep()",
+    ".permit()",
+    "Permit",
+];
 
 /// Production functions that change a file without asking, as (path
 /// under `crates/cli/src/`, function or `*` for every one in the file,
@@ -553,7 +559,9 @@ fn every_remote_input_seam_asks_for_the_remotes_input() {
 
 #[test]
 fn every_action_seam_asks_the_authority() {
-    let missing = seams_not_asking(ACTION_SEAMS, |line| line.contains("upgrade::writing()"));
+    let missing = seams_not_asking(ACTION_SEAMS, |line| {
+        line.contains("upgrade::writing()") || line.contains("upgrade::upkeep()")
+    });
     assert!(
         missing.is_empty(),
         "these act on something outside the process and no longer ask the upgrade \
