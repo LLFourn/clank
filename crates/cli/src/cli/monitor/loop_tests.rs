@@ -43,14 +43,14 @@ fn the_loop_waits_for_held_locks_releases_and_retries_on_one() {
         "the waits and reports are served again by the clients, which keep the retired \
          ones' writers: {retried}"
     );
-    let custody = method(include_str!("custody.rs"), "pub(super) fn released(");
+    let custody: String = method(include_str!("custody.rs"), "pub(super) fn released(")
+        .split_whitespace()
+        .collect();
     let facts = custody
-        .find("recovery_facts(")
+        .find("letobserved=recovery_facts(")
         .expect("recovery folds again");
     assert!(
-        custody[..facts]
-            .trim_end()
-            .ends_with("let acts = self.recovery.released("),
+        custody[facts..].contains("letacts=self.recovery.released(observed,"),
         "the fold is recovery's release, which owes a look a lock held: {custody}"
     );
 }
@@ -220,4 +220,45 @@ fn the_loop_watches_attended_children_and_acts_on_what_they_report() {
             && tracked.contains("self.children.track(wanted);"),
         "{tracked}"
     );
+}
+
+/// What the agy dialog watch finds reaches the agent's asking state only
+/// through the loop, as owner, by the write that never waits for the
+/// agent's lock and keeps what a held one leaves for its release (I9);
+/// each fold recovery reads tells the watch who is bound, and a client
+/// attaching has it look for panes again. Read from the
+/// source, since no test may run a monitor.
+#[test]
+fn the_loop_records_what_the_agy_dialog_watch_finds() {
+    let flat = |src: &str| -> String { src.split_whitespace().collect() };
+    let src = include_str!("mod.rs");
+    let body = flat(&src[src.find("    let ended = loop {").expect("the loop")..]);
+    assert!(
+        body.contains(
+            "Some((author,seen))=custody.dialogs_saw.recv()=>Wake::Dialogs(author,seen),"
+        ),
+        "the select hears the watch"
+    );
+    assert!(
+        body.contains("Wake::Dialogs(author,seen)=>{ifowner{custody.dialogs_seen(&author,seen);}}"),
+        "only an owner records it"
+    );
+    assert!(
+        body.contains("clients.admit(client,&repo,folding.state(),&mutsources,&mutcustody);custody.attached();"),
+        "a client attaching has the watch look for panes again"
+    );
+    let custody = include_str!("custody.rs");
+    assert!(flat(method(custody, "pub(super) fn attached(")).contains("self.dialogs.attached();"));
+    assert!(
+        flat(method(custody, "pub(super) fn dialogs_seen("))
+            .contains("self.turns.record_questions(author,observations);")
+    );
+    for fold in ["pub(super) fn reconcile(", "pub(super) fn released("] {
+        let fold = flat(method(custody, fold));
+        let told = fold.find("self.dialogs.bound(&observed);").expect(&fold);
+        assert!(
+            fold[..told].contains("letobserved=recovery_facts("),
+            "{fold}"
+        );
+    }
 }

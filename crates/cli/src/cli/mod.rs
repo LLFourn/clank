@@ -14,6 +14,7 @@ pub mod agent;
 mod agent_bind;
 pub(crate) mod agent_model;
 pub(crate) mod agent_state;
+pub(crate) mod agy_asking;
 pub(crate) mod agy_fork;
 pub(crate) mod agy_hook;
 pub(crate) mod agy_launch;
