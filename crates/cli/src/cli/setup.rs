@@ -1190,7 +1190,12 @@ pub(super) fn install_provider(
         }
         Tool::OpenCode => {}
         Tool::Agy => {
-            super::agy_setup::install_hooks(&provider_root.join("hooks.json"), dry_run, summary)?
+            super::agy_setup::install_hooks(&provider_root.join("hooks.json"), dry_run, summary)?;
+            super::agy_setup::install_rule(
+                &super::agy_setup::settings_path(provider_root),
+                dry_run,
+                summary,
+            )?;
         }
     }
     Ok(())
@@ -1302,7 +1307,11 @@ pub(super) fn inspect_provider(
                 .collect(),
         ),
         Tool::OpenCode => return Ok(ready),
-        Tool::Agy => return Ok(ready && super::agy_setup::ready(&root.join("hooks.json"))?),
+        Tool::Agy => {
+            return Ok(ready
+                && super::agy_setup::ready(&root.join("hooks.json"))?
+                && super::agy_setup::rule_ready(&super::agy_setup::settings_path(root))?);
+        }
     };
     let path = root.join(file);
     let mut value: serde_json::Value = match std::fs::read_to_string(&path) {

@@ -87,6 +87,10 @@ pub(crate) struct Window {
     pub(crate) reason: Option<String>,
     pub(crate) pending: Vec<Request>,
     pub(crate) ended: Option<TurnEnd>,
+    /// The harness draws this question over the agent's input now, so
+    /// ordinary words sent to the pane would answer it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) covers_input: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct TurnEnd {
@@ -250,6 +254,7 @@ impl Owners {
                     ),
                     pending: vec![],
                     ended: None,
+                    covers_input: false,
                 }),
             );
             let abort = if usable {
@@ -832,6 +837,7 @@ mod tests {
             reason: None,
             pending: vec![],
             ended: None,
+            covers_input: false,
         }
     }
     #[tokio::test]
@@ -1007,6 +1013,7 @@ mod tests {
                 reason: None,
                 pending: vec![request],
                 ended: None,
+                covers_input: false,
             }),
         );
         restore_delivery(&feed, "codex", owner, &previous);

@@ -306,6 +306,7 @@ impl Registry {
                 reason: None,
                 pending: vec![],
                 ended: None,
+                covers_input: false,
             });
         window.pending.push(t.request.clone());
         self.feed.question_claim(&label, Some(window));
@@ -1136,6 +1137,7 @@ mod tests {
                 reason: None,
                 pending: vec![],
                 ended: None,
+                covers_input: false,
             }),
         );
         registry.reconcile();
@@ -1160,6 +1162,7 @@ mod tests {
                 reason: None,
                 pending: vec![],
                 ended: None,
+                covers_input: false,
             }),
         );
         feed.question_release("agent", "old-codex");

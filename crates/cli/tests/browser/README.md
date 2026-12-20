@@ -14,6 +14,7 @@ node check.js
 node bridge.js
 node colors.js
 node questions.js
+node agy_questions.js
 node messages.js
 node send.js
 node actions.js

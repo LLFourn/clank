@@ -22,6 +22,20 @@
       "version": "1.5.30",
       "date": "2026-12-14",
       "provenance": "The reply as agy wrote it."
+    },
+    {
+      "file": "transcript_permission_pending.jsonl",
+      "request": "a conversation's transcript_full.jsonl while agy 1.6.1's permission dialog was open for its newest call (step 4); see agy_screens/1.6.1/CONDITIONS",
+      "version": "1.6.1",
+      "date": "2026-12-20",
+      "provenance": "The first five records of transcript_permission_settled.jsonl, which is what the file held while the dialog was open (read then in an identical run); the user name in paths is `user`."
+    },
+    {
+      "file": "transcript_permission_settled.jsonl",
+      "request": "the same conversation's transcript_full.jsonl after its two dialogs were answered: step 1's call refused (digit 4), step 4's run (digit 1)",
+      "version": "1.6.1",
+      "date": "2026-12-20",
+      "provenance": "As agy wrote it; the user name in paths is `user`."
     }
   ]
 }

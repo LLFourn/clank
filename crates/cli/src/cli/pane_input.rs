@@ -667,6 +667,8 @@ struct Look {
     input: Composer,
     /// The harness's running-turn footer is on screen.
     busy: bool,
+    /// agy's permission dialog covers the input, waiting for a person.
+    permission: bool,
 }
 
 struct Attempt<'a, T> {
@@ -703,11 +705,17 @@ impl<T: Terminal> Attempt<'_, T> {
             return Look {
                 input: Composer::Unreadable,
                 busy: false,
+                permission: false,
             };
         };
         Look {
             input: super::composer::composer(tool, &screen),
             busy: super::composer::turn_running(tool, &screen),
+            permission: tool == Tool::Agy
+                && matches!(
+                    super::agy_permission::seen(&screen),
+                    super::agy_permission::Seen::Permission(_)
+                ),
         }
     }
 
@@ -718,6 +726,9 @@ impl<T: Terminal> Attempt<'_, T> {
             Composer::Empty => return Ok(()),
             Composer::Draft => "a draft",
             Composer::Shell => "shell mode",
+            Composer::Unreadable if look.permission => {
+                "covered by agy's permission dialog, which waits for a person"
+            }
             Composer::Unreadable => "unreadable",
         };
         Err(if self.wrote {
@@ -898,6 +909,13 @@ async fn say_on(
         wrote: false,
         _input: input,
     };
+    if order.permission_dialog().await {
+        return Err(PaneWrite::NotStarted(
+            "agy's permission dialog is open, and words typed into it would choose its \
+             options; answer its question instead; nothing was typed"
+                .into(),
+        ));
+    }
     if order.read().await == Some(Composer::Shell) {
         order.leave_shell().await?;
     }
@@ -933,6 +951,19 @@ impl<T: Terminal> Order<'_, T> {
         }
         let screen = self.term.dump().await?;
         Some(super::composer::composer(self.tool, &screen))
+    }
+
+    /// Whether one dump positively shows agy's permission dialog.
+    async fn permission_dialog(&self) -> bool {
+        if self.tool != Tool::Agy {
+            return false;
+        }
+        self.term.dump().await.is_some_and(|screen| {
+            matches!(
+                super::agy_permission::seen(&screen),
+                super::agy_permission::Seen::Permission(_)
+            )
+        })
     }
 
     async fn write(&mut self, argv: Vec<String>) -> Result<(), PaneWrite> {
@@ -1036,6 +1067,70 @@ fn shell_exit(tool: Tool) -> Option<[&'static str; 2]> {
 const SHELL_EXIT_ROUNDS: usize = 4;
 /// How long one round's redraw is waited for.
 const SHELL_EXIT_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Answer agy's permission dialog in `pane` with `answer`, for a person
+/// away from it. Under the pane's lock, `authorize` must still grant the
+/// write (the question's owner, binding and pane are current), and one
+/// dump must show the dialog asking the call `shown` asks, with `answer`
+/// on the same digit, as `now` reads a screen against agy's record; only
+/// then is that one key sent. Nothing is retried, and `Ok` means the key
+/// reached the terminal, not that agy took it.
+pub(crate) fn answer_agy_permission(
+    session: &Endpoint,
+    pane: &str,
+    shown: &super::agy_permission::Ask,
+    answer: super::agy_permission::Answer,
+    authorize: &dyn Fn() -> Result<(), String>,
+    now: &dyn Fn(&str) -> Option<super::agy_permission::Ask>,
+    _input: &crate::upgrade::RemoteInput,
+) -> Result<(), PaneWrite> {
+    run_sync(async {
+        let _lock =
+            lock_pane(session, pane).map_err(|e| PaneWrite::NotStarted(format!("{e:#}")))?;
+        answer_agy_on(
+            &Zellij { session, pane },
+            pane,
+            shown,
+            answer,
+            authorize,
+            now,
+        )
+        .await
+    })
+}
+
+async fn answer_agy_on(
+    term: &impl Terminal,
+    pane: &str,
+    shown: &super::agy_permission::Ask,
+    answer: super::agy_permission::Answer,
+    authorize: &dyn Fn() -> Result<(), String>,
+    now: &dyn Fn(&str) -> Option<super::agy_permission::Ask>,
+) -> Result<(), PaneWrite> {
+    authorize().map_err(|why| PaneWrite::NotStarted(format!("{why}; nothing was sent")))?;
+    let screen = term.dump().await.ok_or_else(|| {
+        PaneWrite::NotStarted("no dump of its pane came; nothing was sent".into())
+    })?;
+    let Some(asked) = now(&screen) else {
+        return Err(PaneWrite::NotStarted(
+            "agy no longer shows this permission dialog; nothing was sent".into(),
+        ));
+    };
+    let digit = shown.digit(answer).filter(|_| shown.call().is_some());
+    if asked.call() != shown.call() || asked.digit(answer) != digit {
+        return Err(PaneWrite::NotStarted(
+            "agy's dialog now asks something other than what was shown; nothing was sent".into(),
+        ));
+    }
+    let digit = digit.ok_or_else(|| {
+        PaneWrite::NotStarted(format!(
+            "`{}` cannot be given from away from the pane; nothing was sent",
+            answer.label()
+        ))
+    })?;
+    term.write(byte_argv(pane, &super::agy_permission::key(digit)))
+        .await
+}
 
 fn byte_argv(pane: &str, byte: &str) -> Vec<String> {
     ["action", "write", "-p", pane, byte]
@@ -2661,5 +2756,255 @@ mod tests {
             pane_lock_path(dir, "a", "bc")
         );
         assert_eq!(pane_lock_path(dir, "s", "7"), pane_lock_path(dir, "s", "7"));
+    }
+
+    /// A write into agy's pane while its permission dialog is open types
+    /// nothing and says the dialog waits for a person; any other screen
+    /// clank cannot read still says only that.
+    #[tokio::test(start_paused = true)]
+    async fn agy_s_permission_dialog_holds_a_write_and_is_named() {
+        for (screen, named) in [("120-permission-exact", true), ("50-model-picker", false)] {
+            let h = Harness::new(Tool::Agy).screen(move |_| Some(agy_dialog_capture(screen)));
+            let tried = submit_on(
+                &h,
+                &mut reading(&h),
+                target(Tool::Agy),
+                &Admitted::new(PAYLOAD),
+            )
+            .await;
+            let Err(PaneWrite::NotStarted(why)) = tried else {
+                panic!("{screen}: {tried:?}");
+            };
+            assert_eq!(
+                why.contains("agy's permission dialog"),
+                named,
+                "{screen}: {why}"
+            );
+            assert!(h.keys().is_empty(), "{screen}");
+        }
+    }
+
+    /// agy 1.6.1's permission-dialog captures (tests/fixtures/agy_screens/1.6.1).
+    fn agy_dialog_capture(name: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/agy_screens/1.6.1/{name}.ansi",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    const ASKED: &str = "clank send --to discussion -m \"the `discussion` agent\nsecond line\"";
+
+    /// The question the exact-command capture asks, read against a record
+    /// whose newest call is `ASKED` at `step`.
+    fn agy_reading(step: u64) -> impl Fn(&str) -> Option<super::super::agy_permission::Ask> {
+        use super::super::agy_permission::{Call, Seen, ask, seen};
+        move |screen: &str| match seen(screen) {
+            Seen::Permission(d) => Some(ask(
+                &d,
+                Some(&Call {
+                    step,
+                    command: ASKED.into(),
+                }),
+            )),
+            _ => None,
+        }
+    }
+
+    fn granted() -> Result<(), String> {
+        Ok(())
+    }
+
+    /// The owner withdrawing its grant while the writer waited for the
+    /// pane: nothing is read or sent.
+    #[tokio::test(start_paused = true)]
+    async fn an_agy_answer_asks_its_owner_under_the_lock_first() {
+        use super::super::agy_permission::Answer;
+        let h = Harness::new(Tool::Agy).screen(|_| panic!("no screen is read once refused"));
+        let refused = || Err("the agent was rebound".to_string());
+        let result = answer_agy_on(
+            &h,
+            "terminal_1",
+            &agy_shown(),
+            Answer::Once,
+            &refused,
+            &agy_reading(4),
+        )
+        .await;
+        assert!(
+            matches!(&result, Err(PaneWrite::NotStarted(why)) if why.contains("rebound")),
+            "{result:?}"
+        );
+        assert!(h.keys().is_empty());
+    }
+
+    /// A person's words are not typed while agy's permission dialog is
+    /// open, at either width: they would choose its options. The same
+    /// words go into agy's ordinary input.
+    #[tokio::test(start_paused = true)]
+    async fn a_persons_order_is_not_typed_into_agy_s_dialog() {
+        for screen in ["120-permission-exact", "50-permission-long"] {
+            let h = Harness::new(Tool::Agy).screen(move |_| Some(agy_dialog_capture(screen)));
+            let said = say_on(&h, "terminal_1", Tool::Agy, &Admitted::new("1"), &person()).await;
+            assert!(
+                matches!(&said, Err(PaneWrite::NotStarted(why)) if why.contains("permission dialog")),
+                "{screen}: {said:?}"
+            );
+            assert!(h.keys().is_empty(), "{screen}");
+        }
+        let h = Harness::new(Tool::Agy)
+            .screen(|_| Some(agy_dialog_capture("120-permission-after-run")));
+        say_on(
+            &h,
+            "terminal_1",
+            Tool::Agy,
+            &Admitted::new("go on"),
+            &person(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(h.keys(), [TEXT, ENTER]);
+    }
+
+    fn agy_shown() -> super::super::agy_permission::Ask {
+        agy_reading(4)(&agy_dialog_capture("120-permission-exact")).unwrap()
+    }
+
+    /// The dialog still asking what was shown, its selection where agy put
+    /// it or moved by a person's arrows, takes the one digit of the answer
+    /// and nothing else.
+    #[tokio::test(start_paused = true)]
+    async fn an_agy_answer_is_its_digit_on_the_dialog_that_was_shown() {
+        use super::super::agy_permission::Answer;
+        for (screen, answer, digit) in [
+            ("120-permission-exact", Answer::Once, "49"),
+            ("120-permission-exact", Answer::Cancel, "52"),
+            ("120-permission-long-arrowed", Answer::Cancel, "52"),
+        ] {
+            let shown = if screen == "120-permission-exact" {
+                agy_shown()
+            } else {
+                let long = (1..=25)
+                    .map(|i| format!("line {i} of the long note"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let call = super::super::agy_permission::Call {
+                    step: 1,
+                    command: format!("clank send --to discussion -m \"{long}\""),
+                };
+                match super::super::agy_permission::seen(&agy_dialog_capture(screen)) {
+                    super::super::agy_permission::Seen::Permission(d) => {
+                        super::super::agy_permission::ask(&d, Some(&call))
+                    }
+                    other => panic!("{other:?}"),
+                }
+            };
+            let command = shown.command.clone();
+            let h = Harness::new(Tool::Agy).screen(move |_| Some(agy_dialog_capture(screen)));
+            let now = move |s: &str| match super::super::agy_permission::seen(s) {
+                super::super::agy_permission::Seen::Permission(d) => {
+                    let step = shown_step(&command);
+                    Some(super::super::agy_permission::ask(
+                        &d,
+                        Some(&super::super::agy_permission::Call {
+                            step,
+                            command: command.clone(),
+                        }),
+                    ))
+                }
+                _ => None,
+            };
+            answer_agy_on(&h, "terminal_1", &shown, answer, &granted, &now)
+                .await
+                .unwrap();
+            assert_eq!(h.keys(), [digit], "{screen}");
+        }
+    }
+
+    fn shown_step(command: &str) -> u64 {
+        if command == ASKED { 4 } else { 1 }
+    }
+
+    /// Nothing is sent when, under the lock, the pane no longer shows what
+    /// was shown: the dialog answered in the pane first, a new call asking
+    /// the same command again, a different command, or no dump at all.
+    #[tokio::test(start_paused = true)]
+    async fn an_agy_answer_is_refused_unless_the_shown_dialog_still_asks() {
+        use super::super::agy_permission::Answer;
+        let shown = agy_shown();
+        let cases: Vec<(Option<String>, u64)> = vec![
+            (Some(agy_dialog_capture("120-permission-after-run")), 4),
+            (Some(agy_dialog_capture("120-permission-exact")), 6),
+            (Some(agy_dialog_capture("50-permission-compound")), 4),
+            (None, 4),
+        ];
+        for (screen, step) in cases {
+            let h = Harness::new(Tool::Agy).screen(move |_| screen.clone());
+            let result = answer_agy_on(
+                &h,
+                "terminal_1",
+                &shown,
+                Answer::Once,
+                &granted,
+                &agy_reading(step),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(PaneWrite::NotStarted(_))),
+                "{result:?}"
+            );
+            assert!(h.keys().is_empty());
+        }
+    }
+
+    /// A dialog shown refused has no key to give, and a write the transport
+    /// could not confirm is reported as such, never retried.
+    #[tokio::test(start_paused = true)]
+    async fn an_agy_answer_is_never_guessed_or_retried() {
+        use super::super::agy_permission::Answer;
+        let screen = agy_dialog_capture("120-permission-exact");
+        let refused = match super::super::agy_permission::seen(&screen) {
+            super::super::agy_permission::Seen::Permission(d) => {
+                super::super::agy_permission::ask(&d, None)
+            }
+            other => panic!("{other:?}"),
+        };
+        let unrecorded = |s: &str| match super::super::agy_permission::seen(s) {
+            super::super::agy_permission::Seen::Permission(d) => {
+                Some(super::super::agy_permission::ask(&d, None))
+            }
+            _ => None,
+        };
+        let h = Harness::new(Tool::Agy).screen({
+            let screen = screen.clone();
+            move |_| Some(screen.clone())
+        });
+        let result = answer_agy_on(
+            &h,
+            "terminal_1",
+            &refused,
+            Answer::Once,
+            &granted,
+            &unrecorded,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(PaneWrite::NotStarted(_))),
+            "{result:?}"
+        );
+        assert!(h.keys().is_empty());
+        let mut h = Harness::new(Tool::Agy).screen(move |_| Some(screen.clone()));
+        h.answer = Box::new(|_| Err(PaneWrite::Unknown("timed out".into())));
+        let result = answer_agy_on(
+            &h,
+            "terminal_1",
+            &agy_shown(),
+            Answer::Once,
+            &granted,
+            &agy_reading(4),
+        )
+        .await;
+        assert!(matches!(result, Err(PaneWrite::Unknown(_))), "{result:?}");
+        assert_eq!(h.keys(), ["49"]);
     }
 }

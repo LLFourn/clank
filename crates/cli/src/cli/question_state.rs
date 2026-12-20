@@ -1,4 +1,5 @@
-//! Whether a Claude agent is waiting on a question it asked the user, kept
+//! Whether an agent is waiting on a question for the user (Claude's
+//! question tool, or agy's permission dialog as the remote reads it), kept
 //! where status, the TUI, the remote status and recovery can all read it
 //! without a viewer.
 //!
@@ -222,10 +223,12 @@ pub(crate) fn try_observe(
 ) -> anyhow::Result<bool> {
     let permit = crate::upgrade::writing()?;
     let done = state::try_transact(agent_dir, &permit, |txn| {
-        let Some(binding) = txn
-            .binding()?
-            .filter(|s| s.tool == clank_core::vocab::Tool::Claude)
-        else {
+        let Some(binding) = txn.binding()?.filter(|s| {
+            matches!(
+                s.tool,
+                clank_core::vocab::Tool::Claude | clank_core::vocab::Tool::Agy
+            )
+        }) else {
             return Ok(());
         };
         let session = binding.id.as_str();

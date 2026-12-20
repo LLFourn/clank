@@ -22,6 +22,7 @@ pub(crate) struct RepoSession {
     cancelled: watch::Receiver<bool>,
     questions: Option<Arc<super::native_questions::Owners>>,
     claude_questions: Option<Arc<super::claude_questions::Registry>>,
+    agy_questions: Option<Arc<super::agy_questions::Registry>>,
     images: super::transcript_images::Images,
     verify: Option<tokio::sync::mpsc::UnboundedSender<super::Verify>>,
     site: Site,
@@ -48,6 +49,7 @@ impl RepoSession {
             cancelled,
             questions: None,
             claude_questions: None,
+            agy_questions: None,
             images: Default::default(),
             verify: None,
         }
@@ -82,6 +84,14 @@ impl RepoSession {
         self.claude_questions = Some(registry);
         self
     }
+
+    pub(crate) fn with_agy_questions(
+        mut self,
+        registry: Arc<super::agy_questions::Registry>,
+    ) -> Self {
+        self.agy_questions = Some(registry);
+        self
+    }
     async fn execute(&self, request: BrowserRequest) -> BrowserReply {
         if *self.cancelled.borrow() {
             return plain(503, "the repo connector is stopping");
@@ -94,6 +104,14 @@ impl RepoSession {
                 Some(questions) => questions.reconnect(ask),
                 None => plain(409, "native question recovery is unavailable"),
             },
+            BrowserRequest::QuestionAnswer { ask }
+                if self
+                    .agy_questions
+                    .as_ref()
+                    .is_some_and(|a| a.owns(&ask.agent)) =>
+            {
+                self.agy_questions.as_ref().unwrap().answer(ask).await
+            }
             BrowserRequest::QuestionAnswer { ask }
                 if self
                     .claude_questions

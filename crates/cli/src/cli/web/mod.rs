@@ -12,6 +12,7 @@
 //!
 //! The default host owns browser admission and server controls.
 
+pub(crate) mod agy_questions;
 mod bridge_instance;
 pub(crate) mod claude_questions;
 pub(crate) mod dns;
@@ -46,6 +47,21 @@ pub(crate) trait Panes: Send + Sync + 'static {
     fn say(&self, pane: &str, text: &str) -> Result<(), PaneWrite>;
     /// Interrupt the pane — Escape, the way its own user would.
     fn stop(&self, pane: &str) -> Result<(), PaneWrite>;
+    /// Answer agy's permission dialog in `label`'s `pane`
+    /// (`pane_input::answer_agy_permission`).
+    fn answer_agy(
+        &self,
+        _pane: &str,
+        _label: &str,
+        _shown: &crate::cli::agy_permission::Ask,
+        _answer: crate::cli::agy_permission::Answer,
+        _authorize: &dyn Fn() -> Result<(), String>,
+        _now: &dyn Fn(&str) -> Option<crate::cli::agy_permission::Ask>,
+    ) -> Result<(), PaneWrite> {
+        Err(PaneWrite::NotStarted(
+            "this connector cannot answer agy's dialogs".into(),
+        ))
+    }
     /// An independent read of these panes' current viewports, taken by
     /// a subscription of its own and given up at `deadline`. `None` when
     /// it could not be taken.
@@ -262,6 +278,38 @@ impl Panes for Zellij {
         stop_with(&self.repo, &table, pane, |tool, input| {
             crate::cli::pane_input::stop_pane(self.session.endpoint(), pane, tool, input)
         })
+    }
+    fn answer_agy(
+        &self,
+        pane: &str,
+        label: &str,
+        shown: &crate::cli::agy_permission::Ask,
+        answer: crate::cli::agy_permission::Answer,
+        authorize: &dyn Fn() -> Result<(), String>,
+        now: &dyn Fn(&str) -> Option<crate::cli::agy_permission::Ask>,
+    ) -> Result<(), PaneWrite> {
+        let input = crate::upgrade::remote_input().map_err(refused)?;
+        let owned = || {
+            let panes = open_zellij::snapshot_panes(self.session.endpoint())
+                .ok_or_else(|| format!("zellij did not answer for session `{}`", self.session))?;
+            if !self
+                .scoped_table(&panes)
+                .iter()
+                .any(|p| p.id == pane && p.label == label && !p.exited)
+            {
+                return Err(format!("pane `{pane}` is no longer `{label}`'s"));
+            }
+            authorize()
+        };
+        crate::cli::pane_input::answer_agy_permission(
+            self.session.endpoint(),
+            pane,
+            shown,
+            answer,
+            &owned,
+            now,
+            &input,
+        )
     }
 }
 
@@ -978,6 +1026,7 @@ impl Follower {
     ) -> std::io::Result<Self> {
         let (tail, lines) = transcript::Tail::open(path, TAIL_WINDOW)?;
         feed.turns_reset(agent, owner, session, 1, window_turns(tool, &lines));
+        feed.record_changed(agent, session);
         Ok(Self {
             agent: agent.to_string(),
             owner,
@@ -992,6 +1041,7 @@ impl Follower {
     /// Publish what the transcript says now that it did not before.
     fn refresh(&mut self, feed: &Feed) {
         let (agent, owner, session) = (self.agent.as_str(), self.owner, self.session.as_str());
+        feed.record_changed(agent, session);
         if transcript::rereads(self.tool) {
             if let Ok((_, lines)) = transcript::Tail::open(&self.path, TAIL_WINDOW) {
                 let turns = window_turns(self.tool, &lines);

@@ -1,0 +1,40 @@
+{
+  "available": true,
+  "covers_input": true,
+  "ended": null,
+  "owner": "agy:epoch:0",
+  "pending": [
+    {
+      "blocking": true,
+      "delivery": "pending",
+      "id": "4",
+      "item": "agy:4:call:0",
+      "question": {
+        "fields": [
+          {
+            "header": "Permission",
+            "id": "permission",
+            "is_other": false,
+            "is_secret": false,
+            "multi_select": false,
+            "options": [
+              {
+                "description": "Run it this once.",
+                "label": "Yes, run command"
+              },
+              {
+                "description": "Refuse it; agy tells the model.",
+                "label": "No, cancel"
+              }
+            ],
+            "question": "Requesting permission for:\nclank send --to discussion -m \"the `discussion` agent\nsecond line\"\n\nRun this command?\n\nIn the terminal only:\n• Yes, and always allow in this conversation for commands that start with 'clank send --to discussion -m \"the\n`discussion` agent\nsecond line\"'\n• Yes, and always allow for commands that start with 'clank send --to discussion -m \"the `discussion` agent\nsecond line\"' (Persist to settings.json)"
+          }
+        ],
+        "provider": "agy"
+      },
+      "turn": "015c9604-b919-4071-bf89-2521380dafe0"
+    }
+  ],
+  "reason": null,
+  "session": "015c9604-b919-4071-bf89-2521380dafe0"
+}

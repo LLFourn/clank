@@ -1,0 +1,45 @@
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 2 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 3 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 4 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 5 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 6 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 7 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 8 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 9 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 10 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 11 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 12 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 13 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 14 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 15 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 16 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 17 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 18 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 19 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 20 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 21 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 22 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 23 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 24 of the long note
+[34m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m  line 25 of the long note"
+
+[33m[49m[29m[28m[27m[25m[22m[24m[22m[23m●[m [33m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mRan[m [37m[49m[29m[28m[27m[25m[22m[24m[22m[23m(clank send --to discussion -m "line 1 of the long note line 2 of the long note line 3 o...)[m [37m[49m[29m[28m[27m[25m[22m[24m[22m[23m(ctrl+o to expand)
+
+[33m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mCommand
+[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+[37m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mRequesting permission for:
+[37m[49m[29m[28m[27m[25m[22m[24m[22m[23m   clank send --to discussion -m "line 1 of the long note
+[37m[49m[29m[28m[27m[25m[22m[24m[22m[23m   line 2 of the long note
+[37m[49m[29m[28m[27m[25m[22m[24m[22m[23m   line 3 of the long note
+[37m[49m[29m[28m[27m[25m[22m[24m[22m[23m   line 4 of the long note
+[37m[49m[29m[28m[27m[25m[22m[24m[22m[23m   ⋯ (21 lines hidden)
+
+[39m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mRun this command?
+[m  1. Yes, run command
+[m  2. Yes, and always allow in this conversation for commands that start with 'clank'
+[m  3. Yes, and always allow for commands that start with 'clank' (Persist to settings.json)
+[94m[49m[29m[28m[27m[25m[22m[24m[22m[23m> 4. No, cancel
+
+[m  [94m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m↑/↓[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m Navigate · [94m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mtab[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m Amend · [94m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mctrl+g[90m[49m[29m[28m[27m[25m[22m[24m[22m[23m edit/expand command
+[90m[49m[29m[28m[27m[25m[22m[24m[22m[23mesc to cancel[m                                            [32m[49m[29m[28m[27m[25m[22m[24m[22m[23maccept-edits[39m[49m[29m[28m[27m[25m[22m[24m[2m[23m · Gemini Neon · low · [33m[49m[29m[28m[27m[25m[22m[24m[22m[23m⚑ 1 needs you[39m[49m[29m[28m[27m[25m[22m[24m[2m[23m · alt+[ agents[m
