@@ -180,10 +180,11 @@
   }
   .view { position: absolute; inset: 0; overflow: auto; display: none; }
   .view.on { display: block; }
-  /* The page keeps the reader's turn in place itself; the browser's own
-     anchor would move the view as well, and its move would read as the
-     reader scrolling. */
-  .view.transcript { overflow-anchor: none; }
+  /* The page keeps the reader's turn, or the live screen, in place
+     itself; the browser's own anchor would move the view as well, and
+     its move would read as the reader scrolling. Not every browser
+     anchors, so the page must not lean on one that does. */
+  .view.transcript, .view.terminal { overflow-anchor: none; }
   .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); padding: 24px; text-align: center; }
 
   /* Transcript: turns in a column. The agent's are plain; what the
@@ -2028,7 +2029,9 @@
     }
     for (const id of [...panes.keys()]) if (!seen.has(id)) panes.delete(id);
     for (const v of views.values()) if (v.hist && paneOf.get(v.label) !== v.hist.pane) {
-      v.hist = null; v.pin.follow = true; paintHistory(v); placePane(v);
+      // Following is set after the paint hears the old pane's scroll: the
+      // new pane opens at its bottom whatever was done to the old one.
+      v.hist = null; paintHistory(v); v.pin.follow = true; placePane(v);
     }
     if (shown) show(shown);
     if (facts) paintTeam(facts.agents);
@@ -2091,7 +2094,13 @@
     v.hist = read;
     paintHistory(v);
   }
+  // Replacing the history can clamp the scroller, and the clamp's
+  // scroll event is dispatched after the new history is laid out, where
+  // it no longer looks like a clamp. Placing in the same task leaves
+  // nothing moved for that event to report. A scroll the page has not
+  // heard of yet is heard first, so the placement keeps it.
   function paintHistory(v) {
+    paneMoved(v);
     const h = v.hist, box = v.terminal.querySelector('.past'), seam = v.terminal.querySelector('.seam');
     const button = v.terminal.querySelector('.earlier'), note = v.terminal.querySelector('.history .note');
     const at = h?.at ? h.at.toLocaleTimeString() : '';
@@ -2121,6 +2130,7 @@
         });
       }
     }
+    placePane(v);
   }
 
   // ---- whether the terminal shows its pane as it is now ----

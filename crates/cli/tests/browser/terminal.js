@@ -96,6 +96,8 @@ async function start() {
   // ---- panning a pane larger than the phone, and reading its history
   {
     const { browser, page, errors, cdp } = await start();
+    const anchor = await page.evaluate(() => getComputedStyle(document.querySelector('.view.terminal.on')).overflowAnchor);
+    ok('the terminal scroller has no scroll anchoring to keep the reader’s place for the page', anchor === 'none', anchor);
     let g = await geo(page);
     ok('the pane is wider and taller than the phone', g && g.wide > 300 && g.top > 100, JSON.stringify(g));
     ok('a follower opens at the bottom of the live screen', g && g.bottom <= 1, JSON.stringify(g));
@@ -224,8 +226,10 @@ async function start() {
     await send(page, 'panes', table('pane-grok-2'));
     await frames(page, 8);
     ok('a reconnect keeps the same pane’s history', (await row(page, 'hist 019')) !== null);
-    await send(page, 'panes', table('pane-grok-3'));
+    await page.evaluate((t) => { document.querySelector('.view.terminal.on').scrollTop = 100; window.__send('panes', t); }, table('pane-grok-3'));
     await frames(page, 8);
+    const g3 = await geo(page);
+    ok('a new pane opens at its bottom though the old one was being scrolled', g3.bottom <= 1, JSON.stringify(g3));
     ok('a new pane drops the old one’s history', (await row(page, 'hist 019')) === null && !/zellij held/.test(await note(page)), await note(page));
     ok('ownership checks have no script errors', errors.length === 0, errors.join('; '));
     await browser.close();
@@ -305,6 +309,38 @@ async function start() {
     g = await geo(page);
     ok('a pane shrinking under a reader near the bottom is not the reader following', before.bottom > 20 && g.bottom > 20, `${JSON.stringify(before)} → ${JSON.stringify(g)}`);
     ok('change-around checks have no script errors', errors.length === 0, errors.join('; '));
+    await browser.close();
+  }
+
+  // ---- history that grows after the page placed it: xterm writes
+  // later, and a line wider than the pane takes more rows than asked for
+  {
+    const { browser, page, errors, cdp } = await start();
+    // Enough for xterm to take several frames, so the growth lands after
+    // the frame where the note above it resized and placed the pane anyway.
+    const wide = (from) => Array.from({ length: 1000 }, (_, i) => `wide ${String(from + i).padStart(4, '0')} ${'x'.repeat(400)}`);
+    await answer(page, 200, { pane: 'pane-grok', lines: lines(200), older: false });
+    await swipe(page, cdp, 0, Infinity);
+    await settled(page); await drawn(page, 'hist 199'); await frames(page, 8);
+    await held(page);
+    await page.click('.view.terminal.on .earlier');
+    await page.waitForFunction(() => window.__release);
+    await swipe(page, cdp, 0, -1500);
+    const before = await geo(page);
+    await page.evaluate((l) => window.__release([200, { pane: 'pane-grok', lines: l, older: false }]), wide(0));
+    await settled(page); await drawn(page, 'wide 0999'); await frames(page, 8);
+    let g = await geo(page);
+    ok('history growing after it is written keeps a reader’s live screen in place', before.bottom > 500 && Math.abs(g.live - before.live) <= 1,
+       `${JSON.stringify(before)} → ${JSON.stringify(g)}`);
+    await held(page);
+    await page.click('.view.terminal.on .earlier');
+    await page.waitForFunction(() => window.__release);
+    await swipe(page, cdp, 0, -Infinity);
+    await page.evaluate((l) => window.__release([200, { pane: 'pane-grok', lines: l, older: false }]), wide(1000));
+    await settled(page); await drawn(page, 'wide 1999'); await frames(page, 8);
+    g = await geo(page);
+    ok('history growing after it is written leaves a follower at the bottom', g.bottom <= 1, JSON.stringify(g));
+    ok('late-growth checks have no script errors', errors.length === 0, errors.join('; '));
     await browser.close();
   }
 
