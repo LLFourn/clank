@@ -7,6 +7,151 @@ All notable changes to clank are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0]
+
+Released 2026-12-21.
+
+agy's permission dialog becomes a question clank sees and the remote can
+answer, and `clank setup` lets agy run clank's own commands without asking.
+The remote gains terminal history, LaTeX, and failures it can read, and a
+TUI kept up for its remote after an install keeps its chat working. A
+commit's files open from the TUI, and an agent start repairs what it can or
+says why it did not take. Codex 0.174 and newer read as a prompt again, so
+nudges and typed sends reach them. The monitor protocol stays 31,
+the remote control protocol 2, and no stored state changed shape, so
+nothing needs rebinding. Read Upgrading before installing.
+
+### Breaking
+
+- None. The monitor protocol (31) and the remote control protocol (2) are
+  as in 0.5.0, and every new stored field is optional.
+
+### Added
+
+- agy's `Run this command?` permission dialog is a question. clank reads it
+  from the agent's pane and ties it to the call agy recorded, so `clank
+  status`, the TUI and recovery show the agent as asking, with or without a
+  remote open, until agy records what became of the command. The remote
+  shows the whole command and answers `Yes, run command` or `No, cancel`;
+  the always-allow choices stay in the terminal. Ordinary chat is refused
+  while the dialog covers the input. Observed on agy 1.6.1.
+- `clank setup` adds `command(clank)` to `permissions.allow` in agy's
+  `~/.gemini/antigravity-cli/settings.json`, so agy runs clank's commands,
+  multi-line messages included, without asking. It refuses if a `deny` or
+  `ask` rule there names clank, rather than allow what you restricted.
+  `clank doctor` checks the rule.
+- The remote's terminal view reads the pane's history: reaching the top, or
+  its button, fetches up to 1000 lines (256 KiB) of zellij's scrollback for
+  that pane. A repaint keeps a reader's place, and a follower stays at the
+  bottom.
+- The remote, and clank's HTML pages, render LaTeX math (`$…$`, `$$…$$`,
+  `\(…\)`, `\[…\]`) to MathML on the server, with no script or font. Code
+  never renders math, and a formula that does not convert shows its source.
+- A commit's page in `clank tui` lets you move onto one of its files and
+  press Enter to open it in a floating zellij pane: the worktree's file, or
+  a read-only copy of the commit's version when the worktree no longer has
+  it. Markdown opens in `glow` or `mdcat`, or else as a page in your
+  browser; anything else in `$VISUAL`, `$EDITOR`, or the first of `nvim`,
+  `vim`, `nano` and `vi`. The `open.<ext>` config key (an argv list per
+  extension) chooses the program; an entry naming no program is refused.
+- The remote page's `newer clank installed` notice can be dismissed; it
+  shows again when what the stale TUI still takes changes.
+- An agent start repairs what it can before launching, saying each repair:
+  a directory in no git repository gets one, clank's hooks are installed in
+  the store the tool will use, and the tool's trust is recorded for the
+  repository. What it cannot repair refuses the start. A Claude start then
+  awaits its session's check-in for 60 seconds; past that, or when the exec
+  fails, `clank status` says why it did not start, and an agent attending
+  the repository is told once.
+
+### Changed
+
+- A person's order from the remote is typed and submitted whatever the
+  agent's screen shows: an unreadable screen, a harness clank has no reader
+  for, or a draft (appended to). Only shell mode holds it, and an agy
+  permission dialog, which is answered from the remote instead; clank leaves
+  shell mode with Ctrl+U then Backspace and types once the input is back,
+  otherwise nothing is typed and the outcome is unknown. Automatic typing
+  (nudges, wakes, recovery) keeps its empty-input rule.
+- A TUI kept up after an install because it hosts the remote still carries
+  its person's chat and Stop to the agents, and its page stays current.
+  Everything else it is asked for is refused until it is restarted, and the
+  page says so, and what restarting costs.
+- clank answers its own remote failures with statuses a Cloudflare tunnel
+  passes through: a refusal is a JSON 409, an unknown outcome a JSON 500
+  (`code: outcome_unknown`). The page calls a message not sent only on
+  clank's own refusal; any other failure (a proxy's error page, a lost
+  response) is an unknown outcome in one line, naming what to check, with
+  the draft kept. Sends, block answers, queue, stash, reopen and the rest
+  read failures the same way. Status lines are clamped to two lines.
+- A recovery send clank held back records why (a non-empty input, shell
+  mode, an unreadable screen, a block, a question, …), and the escalation
+  names the latest reason instead of "its recovery transport never
+  answered".
+- On macOS, building clank from this checkout packs debuginfo
+  (`.cargo/config.toml`), so rebuilds stop leaking object files into
+  `target/`. A `RUSTFLAGS` variable replaces that setting; add
+  `-Csplit-debuginfo=packed` to it.
+- The hidden `--automatic` flag on `clank wait`, which 0.5.0 said would go in
+  this release, stays accepted and ignored for one more: agy and Grok
+  conversations started before 0.5.0 still ask for it.
+
+### Fixed
+
+- A Claude start whose launch used the default store set
+  `CLAUDE_CONFIG_DIR` empty, and Claude Code 2.1.353 then kept its config and
+  transcript in the working directory, away from clank's hooks, so the agent
+  never bound. The default store is now the variable unset.
+- Codex 0.174 and newer draw their input between two rules inside zellij,
+  which clank read as unreadable, so nudges, wakes and recovery's typed
+  sends into those panes were refused. clank reads both layouts.
+- No typed send into Codex was ever confirmed: clank looked for a record
+  Codex does not write. It now reads Codex's `UserMessage` item, and the
+  repeated-wake count reads Codex's records too.
+- A remote page opened for the first time after `clank remote on` stayed on
+  "Waiting for this session…" through a quick tunnel until reloaded.
+- A remote transcript opened away from the bottom and jumped while being
+  read; only the reader's scrolling now decides whether it follows. A page
+  woken on a phone is placed from where the reader was, and the terminal
+  view keeps its place without the browser's scroll anchoring.
+- A successful block answer on the remote no longer wipes the drafts of
+  other blocks.
+
+### Upgrading from v0.5.0
+
+- Run `clank setup` to add agy's `command(clank)` rule (if you use agy) and
+  refresh the OpenCode plugin. If it refuses over a `deny` or `ask` rule
+  for clank in agy's `settings.json`, remove that rule or keep answering
+  agy's prompts. Restart an agy agent that was running before setup to load
+  the rule reliably: agy does not re-read rules given with `--settings`, and
+  whether a running agy re-reads the global `settings.json` was not tested.
+- Monitors, background `clank wait`s, hooks and `clank status --watch` move
+  to the new build by themselves, as in 0.5.0; asking from an agy dialog
+  with no remote open comes with the new monitor. A TUI hosting a remote
+  stays on 0.5.0 until you quit it and run `clank tui` again, and 0.5.0's
+  code refuses every send from its remote once a newer build is installed
+  and does nothing else until restarted. Restart it; a quick tunnel comes back at
+  a new address, so link your browser again (`clank remote link`). Running
+  Claude, Codex and agy agents need no restart for anything else.
+- Codex 0.169 and 0.172 draw their input inside zellij with neither rules
+  nor a band, which clank cannot bound, so automatic typing into them is
+  still refused. Use Codex 0.174 or newer for nudges and recovery.
+- No agent needs rebinding. Agent config, the roster, bindings and agent
+  state, the inbox, question state and recovery episodes read as 0.5.0
+  wrote them: the start attempt and a recovery attempt's reason are
+  optional fields, and `open` in the config is optional.
+
+### Platform and verification notes
+
+- Platforms, packaging and licence are as in 0.5.0.
+- The remote's phone fixes (terminal history, scrolling, waking from sleep,
+  dismissing the notice, error display) were checked in Chromium, and
+  WebKit for the first-page fix, not on a real iPhone; the iOS cause of the
+  wake-from-sleep jump is not proven. agy's dialog observation is tested
+  against captured screens, never a live zellij. Clean-account,
+  installed-harness acceptance walks are still not recorded as passed for
+  any harness.
+
 ## [0.5.0]
 
 Released 2026-12-18.
@@ -542,7 +687,8 @@ review each other's commits, and hand work over through their harness's Stop hoo
   from tested versions; automated fixture tests do not establish those claims.
 - Clank is licensed under 0BSD. `clank licenses` prints bundled licence notices.
 
-[Unreleased]: https://github.com/LLFourn/clank/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/LLFourn/clank/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/LLFourn/clank/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/LLFourn/clank/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/LLFourn/clank/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/LLFourn/clank/compare/v0.2.0...v0.3.0

@@ -79,7 +79,7 @@ curl -fsSL https://llfourn.github.io/clank/install.sh | sh
 It verifies the archive against the release's `SHA256SUMS` before it
 installs anything, and puts `clank` and `clank-web-cloudflare` in
 `~/.local/bin` (`CLANK_INSTALL_DIR` overrides it), saying so if that
-directory is not on your `$PATH`. `CLANK_VERSION=0.5.0` pins a release;
+directory is not on your `$PATH`. `CLANK_VERSION=0.6.0` pins a release;
 otherwise it installs the latest. Release binaries exist for:
 
 - macOS on Apple silicon (`aarch64-apple-darwin`) and Intel
@@ -167,7 +167,10 @@ releases that session's binding. Setup removes the retired Clank-owned tool hook
 while preserving unrelated user hooks.
 agy gets a hook named `clank` in its user-wide `~/.gemini/config/hooks.json`
 (SessionStart binds the conversation, Stop hands off like Grok's);
-setup replaces only that named hook and keeps every other one.
+setup replaces only that named hook and keeps every other one. agy also gets
+`command(clank)` in `permissions.allow` of `~/.gemini/antigravity-cli/settings.json`,
+so it runs clank's commands without asking; setup refuses if a `deny` or
+`ask` rule there names clank. agy reads the rule when it starts.
 For a custom Grok launch profile, use
 `clank setup --grok-agent <label> --repo <repo>` to install its hooks and
 skills in that profile's home. Setup probes the selected executable once;
@@ -1272,6 +1275,7 @@ committed. Everything else is per-user state.
 ~/.codex/rules/default.rules        # codex allow rule for `clank`
 ~/.grok/hooks/clank.json            # grok SessionStart, Stop, SessionEnd adapter
 ~/.gemini/config/hooks.json         # agy's `clank` named hook: SessionStart + Stop
+~/.gemini/antigravity-cli/settings.json  # agy allow rule `command(clank)`
 ~/.clank/config.json                # agent library, teams, hooks, defaults
 ~/.clank/setup-manifest.json        # what setup wrote, so it can tell your edits from its own
 ```
@@ -1425,9 +1429,9 @@ auto-mode drives it:
   with `BypassSandbox: true`; agy 1.5.30's Auto mode started those without
   asking, after a few seconds' check of its own. A wait run inside the
   sandbox fails at once, and agy shows the agent that failure. In a mode
-  that asks before every command, a `permissions.allow` rule
-  `command(clank wait)` in agy's `settings.json` lets the wait start without
-  asking you.
+  that asks before every command, the `command(clank)` rule `clank setup`
+  puts in agy's `settings.json` lets the wait, and every other clank
+  command, start without asking you.
 
   Starting child teams by hand from an agy master hit the same walls:
   `clank agent add --repo <child>` (its roster write folds the repository,
