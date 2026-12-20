@@ -19,8 +19,7 @@ const SETTLED: Duration = WAITERS_SETTLE;
 
 const CODEX_STARTED: &str =
     r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"T"}}"#;
-const CODEX_SAID: &str =
-    r#"{"type":"event_msg","payload":{"type":"agent_message","turn_id":"T","message":"FINISHED"}}"#;
+const CODEX_SAID: &str = r#"{"type":"event_msg","payload":{"type":"item_completed","turn_id":"T","item":{"type":"AgentMessage","content":[{"type":"Text","text":"FINISHED"}]}}}"#;
 const GROK_STARTED: &str = r#"{"type":"turn_started","turn_number":1}"#;
 const GROK_ENDED: &str = r#"{"type":"turn_ended","outcome":"completed"}"#;
 
