@@ -537,6 +537,20 @@ async fn nudged_among(
     String,
     Vec<crate::cli::nudge_log::Record>,
 ) {
+    nudged_on(Some(CODEX_EMPTY.to_string()), panes, result).await
+}
+
+/// [`nudged_among`], its pane showing `screen`.
+async fn nudged_on(
+    screen: Option<String>,
+    panes: Vec<crate::cli::open_zellij::SessionPane>,
+    result: fn() -> Submitted,
+) -> (
+    Answer,
+    Vec<(crate::cli::pane_target::Target, String)>,
+    String,
+    Vec<crate::cli::nudge_log::Record>,
+) {
     let mut c = Claimed::by_policy();
     let tui = format!("clank tui --repo {}", c.repo.path().display());
     let mut listing = vec![listed_pane("s", 1, 0, "", Some(&tui))];
@@ -547,7 +561,7 @@ async fn nudged_among(
             unanswered: Vec::new(),
             listing_failed: false,
         },
-        screen: Some(CODEX_EMPTY.to_string()),
+        screen,
         result,
         typed: Default::default(),
     };
@@ -724,6 +738,33 @@ async fn a_draft_in_the_input_is_never_written_over() {
             Err(Unsent::InputNotEmpty),
             "{draft:?}"
         );
+    }
+}
+
+/// Codex 0.179.0's empty input, captured idle after a turn and while one
+/// runs, is typed into on the loop's yes; its captured draft, shell mode,
+/// slash menu and Esc Esc browsing are each refused for what they are at
+/// the last look, and nothing is typed
+/// (tests/fixtures/codex_screens/0.179.0/CONDITIONS).
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_0_179s_input_is_typed_into_only_when_empty() {
+    use crate::cli::composer::fixtures::codex_0_179;
+    let pane = || vec![listed_pane("s", 3, 0, "codex", None)];
+    for name in ["50-idle-after-turn", "50-running-empty-input"] {
+        let (answer, typed, _, _) = nudged_on(Some(codex_0_179(name)), pane(), whole).await;
+        assert_eq!(answer, Answer::Submitted { started: None }, "{name}");
+        assert_eq!(typed.len(), 1, "{name}");
+    }
+    for (name, why) in [
+        ("50-draft-single", Unsent::InputNotEmpty),
+        ("50-running-draft", Unsent::InputNotEmpty),
+        ("120-bang-echo-hi", Unsent::InputShell),
+        ("50-slash-menu", Unsent::InputUnreadable),
+        ("50-browsing", Unsent::InputUnreadable),
+    ] {
+        let (answer, typed, _, _) = nudged_on(Some(codex_0_179(name)), pane(), whole).await;
+        assert_eq!(answer, Answer::Unsent(why), "{name}");
+        assert!(typed.is_empty(), "{name}: {typed:?}");
     }
 }
 

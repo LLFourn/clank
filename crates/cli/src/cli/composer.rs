@@ -67,48 +67,25 @@ fn placeholder(tool: Tool, text: &str) -> bool {
     }
 }
 
-/// One screen character, whether it was drawn dim, and its colours.
+/// One screen character, whether it was drawn dim or reversed, and its
+/// colours.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Cell {
     c: char,
     dim: bool,
+    reverse: bool,
     fg: Option<String>,
     bg: Option<String>,
 }
 
 /// Read `tool`'s input from `screen`, a dump of its pane with its colours
 /// kept. The input is the last line opening with the harness's prompt and
-/// every line it spans, blank ones included: Claude's between its two
-/// rules and agy's likewise, Codex's the band of background it is drawn
-/// on. An input that
-/// cannot be bounded that way, or with nothing drawn under it, is
-/// unreadable.
+/// every line it spans, blank ones included: Claude's and agy's between
+/// their two rules; Codex's between rules too when it could not learn the
+/// terminal's background (0.174.0 to 0.179.0), and the band of background
+/// it is drawn on when it could. An input that cannot be bounded that way,
+/// or with nothing drawn under it, is unreadable.
 pub(crate) fn composer(tool: Tool, screen: &str) -> Composer {
-    read(tool, screen, Codex179::ShellOnly)
-}
-
-/// Whether `screen` positively shows `tool`'s input out of shell mode, empty
-/// or holding a draft: what a person's order needs to see after it sent
-/// the keys that leave shell mode. Unlike [`composer`], it reads Codex
-/// 0.179's input between its rules, which clank's own typing must not.
-pub(crate) fn out_of_shell(tool: Tool, screen: &str) -> bool {
-    matches!(
-        read(tool, screen, Codex179::Whole),
-        Composer::Empty | Composer::Draft
-    )
-}
-
-/// How much of Codex 0.179's input, drawn between rules, is read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Codex179 {
-    /// Its shell mode only: reading its other inputs would let clank's own
-    /// typing into a 0.179 pane, whose submit and record were never
-    /// checked.
-    ShellOnly,
-    Whole,
-}
-
-fn read(tool: Tool, screen: &str, codex_179: Codex179) -> Composer {
     let Some(glyph) = prompt(tool) else {
         return Composer::Unreadable;
     };
@@ -146,7 +123,7 @@ fn read(tool: Tool, screen: &str, codex_179: Codex179) -> Composer {
     let on_band = |l: &[Cell]| !l.is_empty() && band.is_some() && l.iter().all(|c| c.bg == band);
     let ruled = matches!(tool, Tool::Claude | Tool::Agy)
         || shell
-        || (codex_179 == Codex179::Whole && start.checked_sub(1).is_some_and(|i| rule(&lines[i])));
+        || start.checked_sub(1).is_some_and(|i| rule(&lines[i]));
     // Claude's upper rule is sometimes labelled; its lower one is not
     // assumed to be.
     let (above, spans) = if ruled {
@@ -168,6 +145,18 @@ fn read(tool: Tool, screen: &str, codex_179: Codex179) -> Composer {
     };
     if shell {
         return Composer::Shell;
+    }
+    // Codex 0.179 draws the `›` of a prompt it already took dim, and its
+    // input's too while Esc Esc browses past prompts; only the live
+    // input's is not.
+    if tool == Tool::Codex && first[at].dim {
+        return Composer::Unreadable;
+    }
+    // Codex marks the chosen row of a popup or picker, and the past prompt
+    // being browsed, in reverse video: while one is drawn, keys go to it,
+    // and Enter chooses or rewinds.
+    if tool == Tool::Codex && lines.iter().flatten().any(|c| c.reverse) {
+        return Composer::Unreadable;
     }
     let rest = &lines[start + 1..start + 1 + spans];
     let typed: Vec<&Cell> = first[at + 1..]
@@ -224,6 +213,13 @@ fn claude_shell_footer(
     (closed && upper && drawn_alike).then_some(input)
 }
 
+/// Whether `screen` positively shows `tool`'s input out of shell mode, empty
+/// or holding a draft: what a person's order needs to see after it sent
+/// the keys that leave shell mode.
+pub(crate) fn out_of_shell(tool: Tool, screen: &str) -> bool {
+    matches!(composer(tool, screen), Composer::Empty | Composer::Draft)
+}
+
 /// Whether `screen` shows the footer `tool` draws while a turn runs: only
 /// Claude's and agy's, the harnesses whose interrupt key is sent only then
 /// (`pane_input::deliver`). agy 1.5.30 says `esc to cancel` while a turn
@@ -243,11 +239,12 @@ pub(crate) fn turn_running(tool: Tool, screen: &str) -> bool {
     }
 }
 
-/// `line`'s characters with their dimness and background, or `None` when
+/// `line`'s characters with their attributes and colours, or `None` when
 /// it holds an escape this cannot follow.
 fn cells(line: &str) -> Option<Vec<Cell>> {
     let mut out = Vec::new();
     let mut dim = false;
+    let mut reverse = false;
     let mut fg: Option<String> = None;
     let mut bg: Option<String> = None;
     let mut chars = line.chars();
@@ -256,6 +253,7 @@ fn cells(line: &str) -> Option<Vec<Cell>> {
             out.push(Cell {
                 c,
                 dim,
+                reverse,
                 fg: fg.clone(),
                 bg: bg.clone(),
             });
@@ -277,11 +275,14 @@ fn cells(line: &str) -> Option<Vec<Cell>> {
             match p {
                 "" | "0" => {
                     dim = false;
+                    reverse = false;
                     fg = None;
                     bg = None;
                 }
                 "2" => dim = true,
                 "22" => dim = false,
+                "7" => reverse = true,
+                "27" => reverse = false,
                 "39" => fg = None,
                 "49" => bg = None,
                 // A colour's own numbers, `5;n` or `2;r;g;b`, are not
@@ -362,6 +363,16 @@ pub(crate) mod fixtures {
             "› an old prompt\n• done\n\n{}\n\u{1b}[m  {DIM}100% context left · ? for shortcuts{RESET}",
             rows.join("\n")
         )
+    }
+
+    /// A Codex 0.179.0 screen, as `zellij action dump-screen --ansi`
+    /// captured it (tests/fixtures/codex_screens/0.179.0/CONDITIONS).
+    pub(crate) fn codex_0_179(name: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/codex_screens/0.179.0/{name}.ansi",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
     }
 }
 
@@ -505,6 +516,22 @@ mod tests {
         assert_eq!(dim_of("\u{1b}[38;2;1;2;3mx"), [false]);
         assert_eq!(dim_of("\u{1b}[48;5;2mx"), [false]);
         assert_eq!(dim_of("\u{1b}[38;2;9;9;9;2mx"), [true]);
+    }
+
+    /// Reverse video starts at a 7 and ends at a 27 or a reset.
+    #[test]
+    fn reverse_video_is_read_until_it_ends() {
+        let reverse_of = |s: &str| {
+            cells(s)
+                .unwrap()
+                .iter()
+                .map(|c| c.reverse)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            reverse_of("a\u{1b}[7mb\u{1b}[27mc\u{1b}[7md\u{1b}[0me\u{1b}[7mf\u{1b}[mg"),
+            [false, true, false, true, false, true, false]
+        );
     }
 
     /// Blank rows inside the input are part of it, wherever they fall: a
@@ -725,32 +752,25 @@ mod tests {
 
     /// Claude Code 2.1.353, agy 1.6.1 and Codex 0.179.0 in shell mode, one
     /// line or two, and after one round of the exit keys has emptied only
-    /// the second line, read as shell. Out of it, Claude's and agy's input
-    /// is empty, and a draft once words are typed; Codex 0.179's is
-    /// unreadable, its ordinary input being drawn between rules as no
-    /// reading of it here expects.
+    /// the second line, read as shell. Out of it, the input is empty, and a
+    /// draft once words are typed.
     #[test]
     fn the_shell_exit_captures_read_as_drawn() {
-        let out = |tool| match tool {
-            Tool::Codex => (Composer::Unreadable, Composer::Unreadable),
-            _ => (Composer::Empty, Composer::Draft),
-        };
         for (dir, tool) in [
             ("claude", Tool::Claude),
             ("agy", Tool::Agy),
             ("codex", Tool::Codex),
         ] {
-            let (empty, draft) = out(tool);
             for (expected, names) in [
                 (
                     Composer::Shell,
                     &["bang-git", "bang-multiline", "bang-multiline-after"][..],
                 ),
                 (
-                    empty,
+                    Composer::Empty,
                     &["after-exit", "bang-multiline-after2", "exit-keys-on-empty"],
                 ),
-                (draft, &["typed-after-exit"]),
+                (Composer::Draft, &["typed-after-exit"]),
             ] {
                 for name in names {
                     assert_eq!(
@@ -922,5 +942,154 @@ mod tests {
         assert_eq!(composer(Tool::Agy, &from), Composer::Unreadable);
         let other = captured("1.6.1/50-fresh-idle").replace("Auto mode:", "Plan mode:");
         assert_eq!(composer(Tool::Agy, &other), Composer::Unreadable);
+    }
+
+    /// Codex 0.179.0's input between its rules, at 50 and 120 columns:
+    /// empty idle under its placeholder or without it, after a turn, after
+    /// one Esc, while a turn runs or a line is queued behind it, and after
+    /// an Esc interrupted a turn, is empty; typed text, wrapped, under a
+    /// blank row, over two lines, spelling the placeholder undimmed, or
+    /// typed while a turn runs, is a draft; `!` is shell mode; and the
+    /// launch notice, the slash menu and the model picker, each with a
+    /// row in reverse video, and Esc Esc browsing past prompts, are
+    /// unreadable.
+    #[test]
+    fn codex_0_179_captured_inputs_read_as_drawn() {
+        for (expected, names) in [
+            (
+                Composer::Empty,
+                &[
+                    "50-fresh-idle",
+                    "50-cleared-idle",
+                    "50-running-first-turn",
+                    "50-idle-after-turn",
+                    "50-after-idle-esc",
+                    "50-running-empty-input",
+                    "50-queued-after-tab",
+                    "50-queued-later",
+                    "50-after-running-esc",
+                    "120-idle-after-turn",
+                    "120-cleared-idle",
+                    "120-after-bang",
+                ][..],
+            ),
+            (
+                Composer::Draft,
+                &[
+                    "50-draft-single",
+                    "50-draft-wrapped",
+                    "50-draft-under-blank",
+                    "50-multiline-typed",
+                    "50-placeholder-text-typed",
+                    "50-running-draft",
+                    "120-draft-wrapped",
+                ],
+            ),
+            (Composer::Shell, &["120-bang-empty", "120-bang-echo-hi"]),
+            (
+                Composer::Unreadable,
+                &[
+                    "50-launch-notice",
+                    "50-launch-notice-draft",
+                    "50-slash-menu",
+                    "50-model-picker",
+                    "50-browsing",
+                ],
+            ),
+        ] {
+            for name in names {
+                assert_eq!(
+                    composer(Tool::Codex, &codex_0_179(name)),
+                    expected,
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    /// A Codex screen of the releases the user's agents ran, captured the
+    /// same way (tests/fixtures/codex_screens/older/CONDITIONS).
+    fn codex_older(name: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/codex_screens/older/{name}.ansi",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    /// With no answer to its background query in time, Codex 0.174.0 and
+    /// 0.177.3 draw their empty input between rules, as 0.179.0 does, and
+    /// it is empty; 0.169.1 and 0.172.0 draw it with neither rules nor a
+    /// band, and it is unreadable.
+    #[test]
+    fn older_codex_inputs_without_a_background_read_as_drawn() {
+        for (version, expected) in [
+            ("0.174.0", Composer::Empty),
+            ("0.177.3", Composer::Empty),
+            ("0.172.0", Composer::Unreadable),
+            ("0.169.1", Composer::Unreadable),
+        ] {
+            assert_eq!(
+                composer(Tool::Codex, &codex_older(&format!("{version}-fresh-idle"))),
+                expected,
+                "{version}"
+            );
+        }
+    }
+
+    /// Synthetic cuts of 0.179.0 captures, each unreadable, never empty or
+    /// a draft: a screen ending above the input's upper rule, whose last
+    /// `›` is a past prompt drawn on a band with its glyph dim; one ending
+    /// on the input row, without its lower rule; one starting on it,
+    /// without its upper rule; Esc Esc browsing with the browsed prompt
+    /// scrolled away, so nothing is reversed and only the input's dim
+    /// glyph tells it; the launch notice over an empty input, whose
+    /// reversed row alone tells it; and dim text that is not the
+    /// placeholder.
+    #[test]
+    fn codex_0_179_cut_screens_are_unreadable() {
+        let screen = codex_0_179("50-idle-after-turn");
+        let lines: Vec<&str> = screen.lines().collect();
+        let input = lines
+            .iter()
+            .rposition(|l| l.contains("Ask Codex to do anything"))
+            .expect("the input");
+        let history = lines[..input - 1].join("\n");
+        assert!(
+            history.contains("Reply with just the word OK."),
+            "a past prompt"
+        );
+        assert_eq!(composer(Tool::Codex, &history), Composer::Unreadable);
+        let through = lines[..=input].join("\n");
+        assert_eq!(composer(Tool::Codex, &through), Composer::Unreadable);
+        let from = lines[input..].join("\n");
+        assert_eq!(composer(Tool::Codex, &from), Composer::Unreadable);
+
+        let browsing = codex_0_179("50-browsing");
+        let lines: Vec<&str> = browsing.lines().collect();
+        let rule = lines
+            .iter()
+            .rposition(|l| l.contains("Ask Codex to do anything"))
+            .expect("the input")
+            - 1;
+        let scrolled = lines[rule..].join("\n");
+        assert!(!scrolled.contains("\u{1b}[7m"), "nothing reversed");
+        assert_eq!(composer(Tool::Codex, &scrolled), Composer::Unreadable);
+
+        let notice = codex_0_179("50-launch-notice");
+        let fresh = codex_0_179("50-fresh-idle");
+        let input_of = |s: &str| {
+            let lines: Vec<&str> = s.lines().collect();
+            let at = lines
+                .iter()
+                .rposition(|l| l.contains("Ask Codex to do anything"))
+                .unwrap();
+            lines[at - 1..=at + 1].join("\n")
+        };
+        assert_eq!(input_of(&notice), input_of(&fresh), "the same empty input");
+        assert_eq!(composer(Tool::Codex, &notice), Composer::Unreadable);
+
+        let other = fresh.replace("Ask Codex to do anything", "Ask Codex x");
+        assert_eq!(composer(Tool::Codex, &other), Composer::Unreadable);
     }
 }

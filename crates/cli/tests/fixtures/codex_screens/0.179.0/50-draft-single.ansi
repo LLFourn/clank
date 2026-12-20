@@ -1,0 +1,50 @@
+
+[m  [38;2;99;168;248m[49m[29m[28m[27m[25m[22m[24m[22m[23m>_ [39m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mOpenAI Codex[39m[49m[29m[28m[27m[25m[22m[24m[2m[23m (v0.179.0)
+[m     [39m[49m[29m[28m[27m[25m[22m[24m[2m[23m/private/tmp/claude-501/…/codex179/ws
+
+[39m[49m[29m[28m[27m[25m[22m[24m[2m[23m  To get started, describe a task or try one of
+[39m[49m[29m[28m[27m[25m[22m[24m[2m[23mthese commands:
+
+[m  /init[39m[49m[29m[28m[27m[25m[22m[24m[2m[23m - create an AGENTS.md file with
+[39m[49m[29m[28m[27m[25m[22m[24m[2m[23minstructions for Codex
+[m  /status[39m[49m[29m[28m[27m[25m[22m[24m[2m[23m - show current session configuration
+[m  /permissions[39m[49m[29m[28m[27m[25m[22m[24m[2m[23m - choose what Codex is allowed to
+[39m[49m[29m[28m[27m[25m[22m[24m[2m[23mdo
+[m  /model[39m[49m[29m[28m[27m[25m[22m[24m[2m[23m - choose what model and reasoning effort
+[39m[49m[29m[28m[27m[25m[22m[24m[2m[23mto use
+[m  /review[39m[49m[29m[28m[27m[25m[22m[24m[2m[23m - review any changes and find issues
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[m  Local  [39m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m⌃x b[39m[49m[29m[28m[27m[25m[22m[24m[2m[23m cycle
+
+[38;2;128;128;128m[49m[29m[28m[27m[25m[22m[24m[22m[23m──────────────────────────────────────────────────
+[39m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23m›[m  a draft line not sent
+[38;2;128;128;128m[49m[29m[28m[27m[25m[22m[24m[22m[23m──────────────────────────────────────────────────
+[m  [38;2;246;226;183m[49m[29m[28m[27m[25m[22m[24m[22m[23mGPT-6-Luna low[m · [38;2;171;223;167m[49m[29m[28m[27m[25m[22m[24m[22m[23m/private/tmp/claude-501/-Users-
+[m  [38;2;171;223;167m[49m[29m[28m[27m[25m[22m[24m[22m[23muser-src-clank/6578eddf-34fd-4ec8-8fa1-
+[m  [38;2;171;223;167m[49m[29m[28m[27m[25m[22m[24m[22m[23mf6dc0e1a13ae/scratchpad/codex179/ws
+[m                        ⚠ [38;2;196;167;103m[49m[29m[28m[27m[25m[22m[24m[22m[23m2 warnings[m · [39m[49m[29m[28m[27m[25m[1m[24m[22m[1m[23mf2[m to view[m
