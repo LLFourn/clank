@@ -200,6 +200,9 @@ pub struct OwedItem {
     pub identity: String,
     /// Receipt ids committed when a presentation carrying it is delivered.
     pub receipts: Vec<String>,
+    /// An agent's loop, which owes itself at every yield by design: it
+    /// waits behind every other wake, and its sameness is never a repeat.
+    pub recurring: bool,
 }
 
 /// A `clank run`'s process, as it registered itself: a pid alone is
@@ -1515,17 +1518,33 @@ impl SessionState {
 
     /// The owed work any presentation may carry now. While any entry
     /// qualifies that is what this binding has not received; otherwise it
-    /// is everything owed. Every presenting path and the repeat episode
-    /// read this and nothing else, so quieted work is never presented and
-    /// never counted.
+    /// is everything owed. A loop is never deliverable while the agent is
+    /// [`waiting_declared`](Self::waiting_declared). Every presenting path and the repeat
+    /// episode read this and nothing else, so quieted work is never
+    /// presented and never counted.
     fn deliverable(&self, facts: &Facts<'_>) -> Vec<OwedItem> {
         let quieting = self.quieting(facts);
+        let waiting = self.waiting_declared(facts);
         facts
             .owed
             .iter()
-            .filter(|o| !quieting || self.received.binary_search(&o.identity).is_err())
+            .filter(|o| match o.recurring {
+                true => !waiting,
+                false => !quieting || self.received.binary_search(&o.identity).is_err(),
+            })
             .cloned()
             .collect()
+    }
+
+    /// Whether the agent declared it is waiting on something that has not
+    /// ended: any entry but a run whose process is positively gone. Unlike
+    /// [`qualifies`], a passed expectation does not end it: the check-in it
+    /// owes is not the work finishing.
+    fn waiting_declared(&self, facts: &Facts<'_>) -> bool {
+        self.attendances.iter().any(|e| {
+            e.proof()
+                .is_none_or(|p| facts.liveness.presence(p) != Presence::Gone)
+        })
     }
 
     /// The receipt mask is global: one qualifying entry quiets all received
@@ -2007,8 +2026,12 @@ impl SessionState {
         if self.outstanding.is_some() {
             return Verdict::Park;
         }
-        let deliverable = self.deliverable(facts);
-        let lines = self.carried_check_ins(carrier, place, !deliverable.is_empty(), facts);
+        let mut deliverable = self.deliverable(facts);
+        let only_a_loop = deliverable.iter().all(|o| o.recurring);
+        let lines = self.carried_check_ins(carrier, place, !only_a_loop, facts);
+        if only_a_loop && self.loop_waits(carrier, &lines, facts) {
+            deliverable.clear();
+        }
         if deliverable.is_empty() && lines.is_empty() {
             return Verdict::Park;
         }
@@ -2028,10 +2051,22 @@ impl SessionState {
         verdict
     }
 
+    /// Whether a loop, the only work owed, gives way at this carrier: to a
+    /// check-in or a notice this carrier brings, to a person's command
+    /// waiting for the idle prompt, and always at a session start, which is
+    /// no yield.
+    fn loop_waits(&self, carrier: Carrier, lines: &[CheckInLine], facts: &Facts<'_>) -> bool {
+        let notices_ride = matches!(carrier, Carrier::Stop | Carrier::Held | Carrier::Compacted);
+        carrier == Carrier::SessionStart
+            || !lines.is_empty()
+            || (notices_ride && !self.feedback.is_empty())
+            || facts.user_command
+    }
+
     /// Always a new presentation, counted from the last COMMITTED repeat
     /// record. A failed one is never reused: its count belongs to the
     /// episode it was made in, which an observed change may since have
-    /// ended. One carrying no work counts nothing.
+    /// ended. One carrying no work, or a loop, counts nothing.
     fn present(
         &mut self,
         owed: &[OwedItem],
@@ -2041,6 +2076,7 @@ impl SessionState {
     ) -> Presentation {
         let identities = owed_identities(owed);
         let receipts: Vec<String> = owed.iter().flat_map(|o| o.receipts.clone()).collect();
+        let recurring = owed.iter().any(|o| o.recurring);
         self.next_seq += 1;
         Presentation {
             id: PresentationId {
@@ -2048,7 +2084,7 @@ impl SessionState {
                 seq: self.next_seq,
             },
             repeat: match place {
-                Some(place) if !identities.is_empty() => {
+                Some(place) if !identities.is_empty() && !recurring => {
                     count_delivery(self.repeat.as_ref(), &identities, place)
                 }
                 _ => RepeatDecision::Uncounted,

@@ -116,6 +116,17 @@ fn requests(args: &RunArgs, repo: &std::path::Path) -> anyhow::Result<(Control, 
              `--desc \"test run\"`"
         );
     }
+    registration(repo, &label, desc, args.expect.as_millis() as u64)
+}
+
+/// The requests that register THIS process as attended work of `label`'s
+/// session, and take back exactly that registration.
+pub(crate) fn registration(
+    repo: &std::path::Path,
+    label: &clank_core::ids::AgentLabel,
+    desc: String,
+    expect_ms: u64,
+) -> anyhow::Result<(Control, Control)> {
     let pid = std::process::id() as i32;
     let Some(token) = crate::proc_identity::token_for(pid) else {
         anyhow::bail!(
@@ -123,14 +134,14 @@ fn requests(args: &RunArgs, repo: &std::path::Path) -> anyhow::Result<(Control, 
              prove this run is still going"
         );
     };
-    let session = crate::cli::attend::session_of(repo, &label)?;
+    let session = crate::cli::attend::session_of(repo, label)?;
     let proof = crate::cli::turn_custody::shell_proof(pid, &token);
     Ok((
         Control::Run {
             author: label.to_string(),
             session: session.clone(),
             desc,
-            expect_ms: args.expect.as_millis() as u64,
+            expect_ms,
             proof: proof.clone(),
         },
         Control::Clear {

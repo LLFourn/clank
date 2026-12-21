@@ -35,6 +35,8 @@ mod user_commands;
 mod wire;
 
 #[cfg(test)]
+mod agent_loop_tests;
+#[cfg(test)]
 mod fixtures;
 #[cfg(test)]
 mod loop_tests;

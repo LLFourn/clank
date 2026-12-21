@@ -71,6 +71,9 @@ pub(crate) enum Kept {
     Issued,
     /// What the agent is owed, and since when ([`crate::cli::ledger`]).
     Ledger,
+    /// The loop last ended with `clank loop end`, for status to describe
+    /// ([`crate::cli::agent_loop`]). Whether a loop runs is `LOOP.md`'s.
+    LoopEnded,
 }
 
 impl Kept {
@@ -78,6 +81,7 @@ impl Kept {
         match self {
             Kept::Issued => "issued",
             Kept::Ledger => "ledger",
+            Kept::LoopEnded => "loop_ended",
         }
     }
 }

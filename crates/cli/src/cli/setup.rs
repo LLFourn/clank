@@ -3365,15 +3365,17 @@ mod tests {
         // that sends reviewers to the invariant registry
         // (invariants-are-written-down), and by the 21B that says clank,
         // not Codex, tells it a run ended
-        // (codex-wakes-when-its-declared-work-ends).
-        const CEILING: usize = 6_350;
+        // (codex-wakes-when-its-declared-work-ends), and by the 210B that
+        // says a loop overrides the role and how it ends
+        // (an-agent-can-run-a-loop).
+        const CEILING: usize = 6_560;
         let len = compose_skill(Role::Reviewer, Tool::Codex).len();
         assert!(
             len <= CEILING,
             "codex reviewer skill is {len}B, over the {CEILING}B ceiling (5,667B \
              before compression, 5,300B until the inbox, 5,600B until standby, 5,700B \
              until marking background work, 6,150B until per-tool declaration ends, \
-             6,175B until the invariant registry, 6,325B until clank told Codex of run ends) — \
+             6,175B until the invariant registry, 6,325B until clank told Codex of run ends, 6,350B until loops) — \
              re-read in full every reviewing turn, so growth here is paid again \
              on every wake"
         );

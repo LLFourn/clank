@@ -1,6 +1,7 @@
 use super::*;
 
 mod foreign;
+mod loops;
 mod subagents;
 
 const MINUTE: Ms = 60_000;
@@ -248,6 +249,7 @@ fn owed(identity: &str, receipt: &str) -> [OwedItem; 1] {
     [OwedItem {
         identity: identity.into(),
         receipts: vec![receipt.into()],
+        recurring: false,
     }]
 }
 
@@ -2152,10 +2154,12 @@ fn a_later_report_does_not_erase_an_emitted_presentations_receipt() {
     let a = [OwedItem {
         identity: "event:a".into(),
         receipts: vec!["read:a".into()],
+        recurring: false,
     }];
     let b = [OwedItem {
         identity: "event:b".into(),
         receipts: vec!["read:b".into()],
+        recurring: false,
     }];
     let mut st = SessionState::new(s.clone());
     let first = verdict(st.step(Event::TurnEnd(report(Tool::Claude)), &facts(T0, &s, &a)));
@@ -2176,6 +2180,7 @@ fn an_empty_owed_fold_forgets_the_previous_repeat_episode() {
     let a = [OwedItem {
         identity: "gate:a".into(),
         receipts: vec![],
+        recurring: false,
     }];
     let mut st = SessionState::new(s.clone());
     let first = verdict(st.step(Event::TurnEnd(report(Tool::Claude)), &facts(T0, &s, &a)));

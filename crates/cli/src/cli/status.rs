@@ -228,6 +228,13 @@ pub(crate) struct AgentAutoRow {
     /// Its start awaiting a check-in, or why that start failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) start: Option<crate::cli::start_check::Shown>,
+    /// Its running loop, which stands in for its role, or the last one
+    /// ended.
+    #[serde(
+        rename = "loop",
+        skip_serializing_if = "crate::cli::agent_loop::Shown::is_empty"
+    )]
+    pub(crate) r#loop: crate::cli::agent_loop::Shown,
 }
 
 impl AgentAutoRow {
@@ -410,6 +417,7 @@ fn roster_auto_rows(
             repeated,
             unreadable,
             start,
+            r#loop: crate::cli::agent_loop::Shown::of(repo, label),
         });
     }
     rows
@@ -1041,6 +1049,20 @@ impl StatusSnapshot {
                 && row.state.as_ref().is_none_or(|s| s.stale.is_some())
             {
                 let _ = writeln!(out, "waiting for you: {} → {why}", row.label);
+            }
+            if let Some(instruction) = &row.r#loop.running {
+                let _ = writeln!(
+                    out,
+                    "loop: {} → {instruction} (in place of its {} role)",
+                    row.label,
+                    crate::cli::status_tui::tier_word(row.role)
+                );
+            } else if let Some(ended) = &row.r#loop.ended {
+                let _ = writeln!(
+                    out,
+                    "loop ended: {} → \"{}\": {}",
+                    row.label, ended.instruction, ended.reason
+                );
             }
             if let Some(header) = &row.asking {
                 let _ = writeln!(out, "asking you: {} → \"{header}\"", row.label);
@@ -4793,6 +4815,7 @@ pub(crate) mod dirty_and_wake_tests {
             attending: attending.into_iter().collect(),
             unreadable: None,
             start: None,
+            r#loop: Default::default(),
         }
     }
 
@@ -4918,6 +4941,38 @@ pub(crate) mod dirty_and_wake_tests {
             "{}",
             snap.to_human()
         );
+    }
+
+    /// A running loop is said in place of the role, and once ended, with
+    /// the reason its agent gave; `-j` carries both.
+    #[test]
+    fn a_loop_is_reported_in_place_of_the_role_and_its_end_with_its_reason() {
+        let mut snap = minimal_snapshot();
+        let mut row = agent_row("claude", None);
+        row.r#loop.running = Some("watch CI".into());
+        snap.agents = vec![row];
+        let text = snap.to_human();
+        assert!(
+            text.contains("loop: claude → watch CI (in place of its master role)"),
+            "{text}"
+        );
+        let json = serde_json::to_value(&snap.agents[0]).unwrap();
+        assert_eq!(json["loop"]["running"], "watch CI");
+
+        snap.agents[0].r#loop = crate::cli::agent_loop::Shown {
+            running: None,
+            ended: Some(crate::cli::agent_loop::Ended {
+                instruction: "watch CI".into(),
+                reason: "CI is green".into(),
+                at: 1,
+            }),
+        };
+        let text = snap.to_human();
+        assert!(
+            text.contains("loop ended: claude → \"watch CI\": CI is green"),
+            "{text}"
+        );
+        assert!(!text.contains("in place of"), "{text}");
     }
 
     /// The status reports the count the monitor published, never a

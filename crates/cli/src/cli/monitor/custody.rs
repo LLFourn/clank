@@ -849,7 +849,7 @@ fn recovery_control(
 
 /// Carry out an attend or clear request against `author`'s turn state:
 /// what was done, or the note that refuses it.
-fn turn_control(
+pub(super) fn turn_control(
     repo: &std::path::Path,
     turns: &mut crate::cli::turn_custody::Turns,
     request: &Control,

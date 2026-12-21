@@ -326,6 +326,12 @@ pub enum WaitItem {
         answer: String,
         carries: AnswerRef,
     },
+    /// The agent's running loop: `.clank/agents/<label>/LOOP.md`, read
+    /// afresh for every wake. While it exists it stands in for the role's
+    /// work, and it is presented only at a yield that owes nothing else.
+    Loop {
+        instruction: String,
+    },
 }
 
 impl WaitItem {
@@ -438,6 +444,7 @@ wake_kinds! {
     ForBlocked => "for_blocked",
     Blocked => "blocked",
     Unblocked => "unblocked",
+    Loop => "loop",
 }
 
 /// One event, whatever produced it
@@ -533,6 +540,7 @@ impl WaitItem {
             WaitItem::ForBlocked { .. } => WaitKind::ForBlocked,
             WaitItem::Blocked { .. } => WaitKind::Blocked,
             WaitItem::Unblocked { .. } => WaitKind::Unblocked,
+            WaitItem::Loop { .. } => WaitKind::Loop,
         }
     }
 

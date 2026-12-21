@@ -2637,6 +2637,20 @@ fn mount_reach_notice(rows: &mut Vec<crate::cli::log::OnelineRow>, reach: &zelli
     }
 }
 
+/// The word for `role`, as the agent rows show a tier.
+pub(crate) fn tier_word(role: crate::cli::teams_config::RosterRole) -> &'static str {
+    render::tier_label(role)
+}
+
+/// What an agent row calls the agent: `loop` while it runs one, which
+/// stands in for its role, and otherwise its tier.
+pub(crate) fn role_word(agent: &crate::cli::status::AgentAutoRow) -> &'static str {
+    match agent.r#loop.running {
+        Some(_) => "loop",
+        None => tier_word(agent.role),
+    }
+}
+
 /// What the gate is waiting on this agent for, with the TUI's verb
 /// and since when. The clock is what the page's `auto` compares to
 /// find whoever has been kept waiting longest.
@@ -2668,6 +2682,12 @@ pub(crate) struct Position {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) auto_explicit: Option<clank_core::vocab::AutoMode>,
     pub(crate) owes: Option<Owed>,
+    /// The first line of the loop it runs in place of its role.
+    #[serde(rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub(crate) r#loop: Option<String>,
+    /// The last loop it ended and why, while none runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) loop_ended: Option<crate::cli::agent_loop::Ended>,
     /// The question the agent is waiting on you to answer: what it asks.
     pub(crate) asking: Option<String>,
     pub(crate) last: Option<String>,
@@ -2843,10 +2863,12 @@ pub(crate) fn web_facts(
             tool: a.tool.clone(),
             invocation: a.invocation.clone(),
             session: a.session.as_ref().map(|s| s.id.as_str().to_string()),
-            role: render::tier_label(a.role).to_string(),
+            role: tier_word(a.role).to_string(),
             auto: a.auto_mode,
             auto_explicit: a.auto_mode_explicit,
-            owes: owed.remove(&a.label),
+            owes: owed.remove(&a.label).filter(|_| a.r#loop.running.is_none()),
+            r#loop: a.r#loop.running.clone(),
+            loop_ended: a.r#loop.ended.clone(),
             asking: a.asking.clone(),
             last: last_act(snap, &a.label, a.role),
             transcript: with_transcript.contains(&a.label),
@@ -8189,6 +8211,45 @@ pub(crate) mod tests {
         assert!(
             c.contains("dec0de") && c.contains("foo"),
             "the correction names the commit to amend and the plan the tag missed: {c}"
+        );
+    }
+
+    /// The remote page is told an agent's loop in place of the work its
+    /// role owes, and keeps its tier, which the page's roster controls act
+    /// on.
+    #[test]
+    fn web_facts_carry_a_running_loop_in_place_of_the_roles_work() {
+        let mut s = fixtures::with_agents(
+            fixtures::snap(
+                Some(fixtures::plan_state(
+                    "foo",
+                    clank_core::plan_view::WaitingOn::MasterToContinue,
+                )),
+                vec![],
+            ),
+            &[("claude", crate::cli::teams_config::RosterRole::Master)],
+        );
+        assert!(web_facts(&s, &Default::default()).agents[0].owes.is_some());
+        s.agents[0].r#loop.running = Some("watch CI".into());
+        let v = serde_json::to_value(web_facts(&s, &Default::default())).unwrap();
+        assert_eq!(v["agents"][0]["loop"], "watch CI");
+        assert_eq!(v["agents"][0]["owes"], serde_json::Value::Null);
+        assert_eq!(v["agents"][0]["role"], "master");
+
+        s.agents[0].r#loop = crate::cli::agent_loop::Shown {
+            running: None,
+            ended: Some(crate::cli::agent_loop::Ended {
+                instruction: "watch CI".into(),
+                reason: "CI is green".into(),
+                at: 1,
+            }),
+        };
+        let v = serde_json::to_value(web_facts(&s, &Default::default())).unwrap();
+        assert_eq!(v["agents"][0]["loop_ended"]["reason"], "CI is green");
+        assert_eq!(v["agents"][0]["loop"], serde_json::Value::Null);
+        assert!(
+            v["agents"][0]["owes"].is_object(),
+            "the role's work is back"
         );
     }
 

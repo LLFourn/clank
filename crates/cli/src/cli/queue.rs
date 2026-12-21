@@ -206,6 +206,12 @@ pub(crate) fn scan_drafts(repo: &Path) -> Vec<Draft> {
     drafts
 }
 
+/// Where `.clank/drafts/<name>.md` is, for a name `validate_name` took.
+pub(crate) fn draft_path(repo: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    validate_name(name)?;
+    Ok(drafts_dir(repo).join(format!("{name}.md")))
+}
+
 fn draft_source(repo: &Path, name: &str) -> anyhow::Result<BodySource> {
     let path = drafts_dir(repo).join(format!("{name}.md"));
     let raw = std::fs::read_to_string(&path)

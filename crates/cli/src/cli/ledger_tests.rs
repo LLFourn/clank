@@ -540,3 +540,26 @@ fn every_item_names_itself() {
     };
     assert_eq!(what(&blocked), None, "a notice names no work");
 }
+
+/// A loop is presented at yields but owed nothing: the ledger holds no
+/// obligation for it, so recovery never acts for it.
+#[test]
+fn a_loop_is_no_obligation() {
+    let looping = admitted(
+        "loop",
+        WaitItem::Loop {
+            instruction: "watch CI".into(),
+        },
+        Standing::Recurring,
+        None,
+    );
+    let ledger = fold(
+        &Default::default(),
+        &[looping],
+        &Evidence::default(),
+        &Default::default(),
+        100,
+    );
+    assert!(ledger.entries.is_empty(), "{ledger:?}");
+    assert!(ledger.owed().is_empty());
+}

@@ -108,6 +108,8 @@ pub(crate) struct WaitItem {
     handle: Option<String>,
     from: Option<String>,
     subject: Option<String>,
+    /// A loop's instruction.
+    instruction: Option<String>,
 }
 
 impl WaitItem {
@@ -291,6 +293,15 @@ pub(crate) fn classify(
         ),
         K::Idle => (
             Until("fires while there is nothing else to do"),
+            Duty::Nothing,
+        ),
+        // Repeating is what a loop is for, so it names no duty an
+        // escalation could press.
+        K::Loop => (
+            Until(
+                "fires at every turn end with nothing else owed, until its own end condition \
+                 is met and you run `clank loop end -m \"<which condition>\"`",
+            ),
             Duty::Nothing,
         ),
         // Same discharge as a github event, because it is the same
@@ -518,10 +529,11 @@ fn body_and_ack(content: Option<&str>, ack: &str) -> String {
 pub(crate) fn render_wait_items_ref(items: &[&WaitItem], label: &AgentLabel, role: Role) -> String {
     use clank_core::wait::WaitKind as K;
     let mut out = String::new();
+    let looping = items.iter().any(|i| i.wake_kind() == Some(K::Loop));
     out.push_str(&format!(
         "Clank: work for `{label}` ({role})\n",
         label = label.as_str(),
-        role = role.as_str(),
+        role = if looping { "loop" } else { role.as_str() },
     ));
     for item in items {
         let plan = item.plan.as_deref().unwrap_or("?");
@@ -564,6 +576,13 @@ pub(crate) fn render_wait_items_ref(items: &[&WaitItem], label: &AgentLabel, rol
             K::Idle => {
                 let prompt = item.prompt.as_deref().unwrap_or("");
                 out.push_str(&format!("  - idle: {prompt}\n"));
+            }
+            K::Loop => {
+                let instruction = item.instruction.as_deref().unwrap_or("").trim();
+                out.push_str(&format!(
+                    "  - loop (in place of your role){}\n",
+                    body_and_ack(Some(instruction), "")
+                ));
             }
             K::AdHocReview => out.push_str(&format!("  - adhoc-review: {short}\n")),
             K::AdHocRevise => out.push_str(&format!("  - adhoc-revise: {short}\n")),

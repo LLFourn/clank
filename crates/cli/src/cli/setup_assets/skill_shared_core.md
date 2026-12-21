@@ -38,3 +38,9 @@ Clank is a peer-review workflow for multi-agent development. Each repo's
 Use `clank events read <sel>` to read a message and record delivery; act, then
 `clank events ack <sel>` (it re-wakes until acked). `list`/`show` are metadata-only.
 Reply to its sender/repo with `clank send [--repo P] (--to <label> | --master) -m "…"`.
+
+## A loop overrides your role
+
+While `.clank/agents/<you>/LOOP.md` exists, each turn end owing nothing else
+wakes you with its text instead of your role's work: do it. End it only when
+its condition is met: `clank loop end -m "<condition met>"`.

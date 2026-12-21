@@ -729,6 +729,7 @@ Run `clank <cmd> --help` for details; the skills carry the depth.
 | `wait` | Block for work; `--peek`, `--for`, `--event` (see Extra wake sources) |
 | `run` | Run a long command under clank, so clank knows it is in hand (see below) |
 | `attend` | Tell clank which subagent you are waiting on, by name; several can be attended at once (see below) |
+| `loop` | `set` / `show` / `end` an agent's loop: a standing instruction that replaces its role's wakes (see below) |
 | `events` | Event inbox: `list` / `show` (metadata only) / `read` (content, recording delivery) / `ack` / `reply`; standing wake sources: `watch list` / `watch add` / `watch remove` / `watch transfer` (see below) |
 | `send` | Put a message in an agent's inbox (`--to <label>` or `--master`, `--repo` for another repo; `--interrupt` also tries to interrupt) |
 | `nudge` | Interrupt an agent and type a message into its terminal, for when `send` cannot be delivered |
@@ -1441,6 +1442,38 @@ auto-mode drives it:
   does all of it in one command, so ask agy to run that one command with
   `BypassSandbox: true`; nothing in it can work inside the sandbox, and
   clank never retries outside it on its own.
+
+### A loop
+
+A loop is a standing instruction for one agent, in place of its role. It
+is the file `.clank/agents/<agent>/LOOP.md`: while it exists the agent's
+role (a master's plan gate, a reviewer's reviews) wakes it for nothing,
+and every time it ends a turn with nothing else owed it is woken with the
+file's current text, re-read each time. Deleting the file ends it and the
+role resumes; `.clank/agents/` is never committed.
+
+- `clank loop set [--agent <agent>] -m "<instruction>"` (or a name from
+  `.clank/drafts/`) starts one, for the calling agent by default. Say in
+  the instruction when it may be ended. A running loop is replaced only
+  with `--replace`.
+- `clank loop show` prints it; `clank loop end -m "<which condition was
+  met>"` removes it and keeps the reason for `clank status` until another
+  loop starts.
+- Messages, events, a block's answer, run-ended notices and check-ins are
+  delivered first; the loop waits behind them.
+- Declared waiting holds it until the waiting ends: an attendance or a
+  `clank run` until it is cleared or its process is gone (its check-in is
+  delivered, but is not the end), and a `clank wait --event …` or `--for`
+  you run, which registers itself as a run of its own process until it
+  returns. The Stop hook and agy's and Grok's automatic wait are how the
+  loop is delivered, not waiting.
+- Its repetition is never escalated as unchanged work, and clank never
+  types into an agent because of its loop. Auto mode off suspends it and
+  keeps the file. A person's command waiting for the idle prompt goes
+  first.
+- `clank status`, the TUI and the remote show the agent as `loop` with the
+  instruction's first line, and a loop ended with its reason. The remote
+  cannot set or end a loop yet.
 
 ### An agent's launch
 
