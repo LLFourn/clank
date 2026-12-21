@@ -25,7 +25,7 @@ pub const SECTIONS: &[(&str, &[&str])] = &[
     (
         "The daily flow",
         &[
-            "status", "tui", "log", "wait", "as", "auto", "run", "attend",
+            "status", "tui", "log", "wait", "as", "auto", "run", "attend", "loop",
         ],
     ),
     (
@@ -241,6 +241,15 @@ pub enum Command {
     /// instead; `--event` adds ad-hoc wake sources (github repos,
     /// commands) alongside the agent config's `wait_events`.
     Wait(crate::cli::WaitCommandArgs),
+    /// Give an agent a loop in place of its role
+    ///
+    /// A loop is `.clank/agents/<agent>/LOOP.md`: while it exists the
+    /// agent's role wakes nothing, and every time the agent ends a turn
+    /// with nothing else owed it is woken with the file's current text.
+    /// Messages, events, answers and check-ins come first; attending or
+    /// a wait on your own events holds it; auto mode off suspends it.
+    /// Never committed.
+    Loop(crate::cli::LoopArgs),
     /// Manage the plan queue
     ///
     /// Plans wait here in priority order until the master starts them.
@@ -528,6 +537,7 @@ pub async fn dispatch_with(
         Command::Finish(args) => crate::cli::finish::run(args).await,
         Command::Unfinish(args) => crate::cli::unfinish::run(args).await,
         Command::Queue(args) => crate::cli::queue::run(args).await,
+        Command::Loop(args) => crate::cli::agent_loop::run(args).await,
         Command::Pick(args) => crate::cli::pick::run(args).await,
         Command::Agent(args) => crate::cli::agent::run(args).await,
         Command::Team(args) => crate::cli::team::run(args).await,

@@ -123,6 +123,7 @@ fn oldest_obligation(
             // notification, an idle prompt, a preempt the panel
             // surfaces elsewhere (the `fix` gauge, the queue).
             WaitItem::Idle { .. }
+            | WaitItem::Loop { .. }
             | WaitItem::FixCommitTag { .. }
             | WaitItem::PromoteFromQueue { .. }
             | WaitItem::Message { .. }

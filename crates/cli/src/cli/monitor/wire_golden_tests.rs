@@ -70,6 +70,10 @@ const PINS: &[(u32, &str)] = &[
         31,
         "9c0b4c03f025f819c0d914225cc1fac95d1e17861185c317c05ad6b4e10fceaa",
     ),
+    (
+        32,
+        "20b5716ebc819d38d50159e1762b476596c066fbd322d164065d8e0ea5857ca7",
+    ),
 ];
 
 fn session() -> SessionId {
@@ -939,6 +943,9 @@ fn wait_items() -> Vec<WaitItem> {
         WaitItem::Idle {
             prompt: "idle prompt".into(),
         },
+        WaitItem::Loop {
+            instruction: "watch CI\nend when it is green".into(),
+        },
         WaitItem::AdHocReview {
             sha: sha(),
             feedback_path: ".clank/feedback/y.md".into(),
@@ -1032,6 +1039,7 @@ fn wait_items() -> Vec<WaitItem> {
                 feedback_path: _,
             } => {}
             WaitItem::Idle { prompt: _ } => {}
+            WaitItem::Loop { instruction: _ } => {}
             WaitItem::AdHocReview {
                 sha: _,
                 feedback_path: _,

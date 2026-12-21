@@ -3007,6 +3007,7 @@ mod tests {
                 attending: Vec::new(),
                 unreadable: None,
                 start: None,
+                r#loop: Default::default(),
             })
             .collect();
         s.master = labels
@@ -4285,6 +4286,7 @@ mod tests {
                     attending: Vec::new(),
                     unreadable: None,
                     start: None,
+                    r#loop: Default::default(),
                 },
                 crate::cli::status::AgentAutoRow {
                     label: "codex".into(),
@@ -4304,6 +4306,7 @@ mod tests {
                     attending: Vec::new(),
                     unreadable: None,
                     start: None,
+                    r#loop: Default::default(),
                 },
             ];
             s.master = Some("claude".into());

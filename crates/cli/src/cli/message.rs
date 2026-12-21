@@ -16,7 +16,8 @@
 
 use crate::cli::command::Command;
 use crate::cli::{
-    BlockArgs, BlockCmd, EventsArgs, EventsCmd, FeedbackArgs, FeedbackCmd, QueueArgs, QueueCmd,
+    BlockArgs, BlockCmd, EventsArgs, EventsCmd, FeedbackArgs, FeedbackCmd, LoopArgs, LoopCmd,
+    QueueArgs, QueueCmd,
 };
 
 /// The `-m` of the command being run, in the three shapes clap parses
@@ -45,6 +46,14 @@ fn field_of(cmd: &mut Command) -> Option<Field<'_>> {
         }) => Field::Maybe(&mut a.message),
         Command::Feedback(FeedbackArgs {
             command: FeedbackCmd::Write(a),
+        }) => Field::One(&mut a.message),
+        Command::Loop(LoopArgs {
+            command: LoopCmd::Set(a),
+            ..
+        }) => Field::Maybe(&mut a.message),
+        Command::Loop(LoopArgs {
+            command: LoopCmd::End(a),
+            ..
         }) => Field::One(&mut a.message),
         Command::Block(BlockArgs {
             command: BlockCmd::Ask(a),
@@ -157,6 +166,8 @@ mod tests {
             ],
             vec!["block", "ask", "q", "-m", "-"],
             vec!["block", "answer", "q", "-m", "-"],
+            vec!["loop", "set", "--agent", "x", "-m", "-"],
+            vec!["loop", "end", "--agent", "x", "-m", "-"],
         ] {
             assert_eq!(
                 resolved(&args, body),
@@ -173,7 +184,7 @@ mod tests {
     fn every_free_text_m_is_wired() {
         let declared = include_str!("mod.rs").matches("short = 'm'").count();
         assert_eq!(
-            declared, 8,
+            declared, 10,
             "a `-m` was added or removed in mod.rs; route it in `field_of` and list it in \
              `every_command_with_a_free_text_m_reads_stdin_for_a_dash`, then update this count"
         );

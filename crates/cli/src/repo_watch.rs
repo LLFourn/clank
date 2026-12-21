@@ -410,6 +410,12 @@ mod tests {
             &clank
         ));
         assert!(is_core_wake(
+            &p(".clank/agents/codex/LOOP.md"),
+            &git_dir,
+            &git_dir,
+            &clank
+        ));
+        assert!(is_core_wake(
             &p(".clank/queue/500-foo.md"),
             &git_dir,
             &git_dir,
@@ -556,6 +562,7 @@ mod tests {
             ".clank/queue/500-a.md",
             ".clank/agents/a/events/messages.jsonl",
             ".clank/agents/a/state.json",
+            ".clank/agents/a/LOOP.md",
         ] {
             assert!(watches_content(&p(path), &clank), "{path}");
         }

@@ -200,7 +200,7 @@ pub(crate) fn obligation(
             .and_then(|ends| ends.into_iter().max())
     };
     let owed_since = match (&a.standing, before) {
-        (Standing::Context, _) => return Obligation::Discharged,
+        (Standing::Context | Standing::Recurring, _) => return Obligation::Discharged,
         (Standing::Withheld { by }, _) => return Obligation::Withheld { by: by.clone() },
         (Standing::Owed, Some(Obligation::Withheld { by })) => match released(by) {
             Some(end) => Since::At(end.max(a.arrived.unwrap_or(0))),
@@ -284,6 +284,7 @@ pub(crate) fn kind(item: &WaitItem) -> &'static str {
         WaitItem::FixCommitTag { .. } => "tag_fix",
         WaitItem::PromoteFromQueue { .. } => "promotion",
         WaitItem::Unblocked { .. } => "answer",
+        WaitItem::Loop { .. } => "loop",
         WaitItem::Idle { .. }
         | WaitItem::ForCommit { .. }
         | WaitItem::ForFinished { .. }
@@ -317,6 +318,9 @@ pub(crate) fn what(item: &WaitItem) -> Option<String> {
         WaitItem::TimerEvent { name, .. } => format!("timer {name}"),
         WaitItem::CommandEvent { name, .. } => format!("event from {name}"),
         WaitItem::Unblocked { carries, .. } => format!("answer to {}", carries.name),
+        WaitItem::Loop { instruction } => {
+            format!("loop: {}", crate::cli::agent_loop::first_line(instruction))
+        }
         WaitItem::Idle { .. }
         | WaitItem::ForCommit { .. }
         | WaitItem::ForFinished { .. }

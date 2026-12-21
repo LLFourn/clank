@@ -66,7 +66,9 @@ use crate::cli::watch_store::Producer;
 // 31 takes `attend_child`, an attendance on another repository that the
 // monitor watches; a 30 monitor cannot decode it, and a 30 client never
 // sends it.
-pub(crate) const PROTO: u32 = 31;
+// 32 adds the `loop` wake item, an agent's LOOP.md instruction; a 31 peer
+// cannot decode it.
+pub(crate) const PROTO: u32 = 32;
 
 /// What a monitor can do, not just what its frames look like.
 ///

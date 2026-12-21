@@ -976,9 +976,13 @@
   // Two regions, always: the sentence gives way, the clock does not.
   // One shrinking span would take the clock over the edge with it.
   const said = (html) => `<span class="said">${html}</span>`;
+  // A loop stands in for the role, so it is what the agent is called.
+  const roleWord = (a) => (a.loop ? 'loop' : a.role);
   function clause(a) {
     if (!a) return '';
     if (a.asking) return said(`asking you <span class="obj">“${esc(a.asking)}”</span>`);
+    if (a.loop) return said(`loop <span class="obj">${esc(a.loop)}</span>`);
+    if (!a.owes && a.loop_ended) return said(`loop ended <span class="obj">${esc(a.loop_ended.reason)}</span>`);
     if (!a.owes) return said(esc(a.last || 'idle'));
     const o = a.owes;
     return said(`<span class="dot"></span>${esc(o.verb)} <span class="obj">${esc(o.object)}</span>`)
@@ -1028,7 +1032,7 @@
     const had = document.activeElement && document.activeElement.closest('.opt');
     const up = upNow() || masterLabel();
     const rows = [optHtml('auto', 'auto', '', said(`follows the turn — ${esc(up || 'nobody')} now`), !!selection.auto)];
-    for (const a of roster()) rows.push(optHtml(`pin:${a.label}`, a.label, a.role, clause(a), selection.label === a.label));
+    for (const a of roster()) rows.push(optHtml(`pin:${a.label}`, a.label, roleWord(a), clause(a), selection.label === a.label));
     pickerEl.innerHTML = rows.join('');
     if (had) pickerEl.querySelector(`.opt[data-key="${CSS.escape(had.dataset.key)}"]`)?.focus();
   }
@@ -2567,7 +2571,7 @@
     } catch (err) { teamWhy(`Could not list library agents: ${err.message || String(err)}`); }
   }
   function paintTeam(agents) {
-    const sig = JSON.stringify(agents.map((a) => [a.label, a.role, a.tool, a.invocation, a.session, a.auto, a.auto_explicit, paneState(a.label)]));
+    const sig = JSON.stringify(agents.map((a) => [a.label, a.role, a.loop, a.loop_ended, a.tool, a.invocation, a.session, a.auto, a.auto_explicit, paneState(a.label)]));
     if (sig === teamDrawn) return;
     teamDrawn = sig;
     const rows = $('team-rows');
@@ -2579,7 +2583,7 @@
       const tier = master ? '' : `<label>review tier <select data-do="review" aria-label="Review tier for ${name}">`
         + reviewKinds.map((kind) => `<option value="${kind}"${a.role === kind ? ' selected' : ''}>${kind === 'standby' ? 'standby (no reviews)' : kind}</option>`).join('')
         + '</select></label>';
-      return `<details class="member" data-label="${name}"><summary>${name}<span>${esc(a.role)} · ${esc(a.tool || '')}</span></summary>`
+      return `<details class="member" data-label="${name}"><summary>${name}<span>${esc(roleWord(a))} · ${esc(a.tool || '')}</span></summary>`
         + `<div class="controls">${tier}${master ? '' : '<button type="button" data-do="promote">Promote to master</button>'}`
         + `<input class="swap" list="team-library" aria-label="Replace ${name} with agent" placeholder="replacement agent">`
         + `<button type="button" data-do="swap">Swap</button>`
@@ -2607,7 +2611,7 @@
     rosterDrawn = sig;
     const focused = document.activeElement?.closest('#roster a')?.dataset.label;
     $('roster').innerHTML = agents.map((a) => `<a href="#agent-${encodeURIComponent(a.label)}" data-label="${esc(a.label)}" aria-current="${a.label === shown}">`
-      + providerMark(a.tool) + `<span><span class="name">${esc(a.label)}</span><span class="detail">${esc(a.role)} · ${esc(a.tool || 'agent')} · ${paneState(a.label)}</span><span class="detail">${clause(a)}</span></span></a>`).join('');
+      + providerMark(a.tool) + `<span><span class="name">${esc(a.label)}</span><span class="detail">${esc(roleWord(a))} · ${esc(a.tool || 'agent')} · ${paneState(a.label)}</span><span class="detail">${clause(a)}</span></span></a>`).join('');
     if (focused) $('roster').querySelector(`a[data-label="${CSS.escape(focused)}"]`)?.focus();
   }
   $('roster').addEventListener('click', (e) => {

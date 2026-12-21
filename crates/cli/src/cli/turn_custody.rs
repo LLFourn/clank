@@ -184,6 +184,7 @@ impl Gathered {
                         .map(|identity| OwedItem {
                             identity: identity.clone(),
                             receipts: Vec::new(),
+                            recurring: false,
                         })
                         .collect()
                 })
@@ -225,6 +226,7 @@ fn owed_items(
                 OwedItem {
                     identity: item.identity(),
                     receipts,
+                    recurring: matches!(original, clank_core::wait::WaitItem::Loop { .. }),
                 },
                 item,
                 original.clone(),

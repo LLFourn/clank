@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 pub(crate) mod acp;
 pub mod agent;
 mod agent_bind;
+pub mod agent_loop;
 pub(crate) mod agent_model;
 pub(crate) mod agent_state;
 pub(crate) mod agy_asking;
@@ -1832,6 +1833,69 @@ pub struct QueueAddArgs {
     /// `.clank/drafts/<name>.md`.
     #[arg(short = 'm', long)]
     pub message: Option<String>,
+}
+
+/// `clank loop`: an agent's standing instruction in place of its role.
+#[derive(Args, Debug)]
+pub struct LoopArgs {
+    #[command(subcommand)]
+    pub command: LoopCmd,
+    #[arg(long, value_name = "PATH", global = true)]
+    pub repo: Option<PathBuf>,
+}
+
+#[derive(clap::Subcommand, Debug)]
+pub enum LoopCmd {
+    /// Start an agent's loop
+    ///
+    /// Writes `.clank/agents/<agent>/LOOP.md`. Say in it when the loop may
+    /// be ended. Refuses to replace a running loop without `--replace`.
+    Set(LoopSetArgs),
+    /// Print an agent's loop instruction, or how its last loop ended
+    Show(LoopShowArgs),
+    /// End an agent's loop, saying which condition was met
+    ///
+    /// Removes LOOP.md; the agent's role resumes. The reason is kept for
+    /// `clank status` until another loop starts.
+    End(LoopEndArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct LoopSetArgs {
+    /// The agent to give the loop. Defaults to the caller's binding.
+    #[arg(long, value_name = "AGENT")]
+    pub agent: Option<String>,
+    /// Take the instruction from `.clank/drafts/<name>.md`, consuming it.
+    #[arg(
+        value_name = "NAME",
+        conflicts_with = "message",
+        required_unless_present = "message"
+    )]
+    pub name: Option<String>,
+    /// The instruction inline. `-m -` reads it from stdin.
+    #[arg(short = 'm', long)]
+    pub message: Option<String>,
+    /// Overwrite a running loop.
+    #[arg(long)]
+    pub replace: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct LoopShowArgs {
+    /// The agent whose loop to show. Defaults to the caller's binding.
+    #[arg(long, value_name = "AGENT")]
+    pub agent: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct LoopEndArgs {
+    /// The agent whose loop to end. Defaults to the caller's binding.
+    #[arg(long, value_name = "AGENT")]
+    pub agent: Option<String>,
+    /// Which of the loop's end conditions was met. `-m -` reads it from
+    /// stdin.
+    #[arg(short = 'm', long)]
+    pub message: String,
 }
 
 #[derive(Args, Debug)]

@@ -175,10 +175,12 @@ pub async fn run(args: WaitArgs) -> anyhow::Result<()> {
         Some((author, binding))
     };
     let mut source_cwd = None;
-    let result = match items_with_context(args, &SourceStarts::default(), &mut source_cwd).await {
-        Err(e) if e.is::<WaitSuperseded>() => return superseded_error(e, json),
-        other => other?,
-    };
+    let result =
+        match items_with_context(args, &SourceStarts::default(), &mut source_cwd, &ToMonitor).await
+        {
+            Err(e) if e.is::<WaitSuperseded>() => return superseded_error(e, json),
+            other => other?,
+        };
     if let Some(items) = result {
         if let Some((author, binding)) = boundary
             && let Err(e) = binding.ensure_current(&repo, &author)
@@ -392,8 +394,12 @@ impl Oversized {
 /// `clank wait --peek`, which reads it without delivering.
 fn full_read(item: &WaitItem) -> String {
     use crate::shell_quote::shell_quote;
-    if let WaitItem::Unblocked { carries, .. } = item {
-        return format!("clank block read {}", shell_quote(&carries.name));
+    match item {
+        WaitItem::Unblocked { carries, .. } => {
+            return format!("clank block read {}", shell_quote(&carries.name));
+        }
+        WaitItem::Loop { .. } => return "clank loop show".to_string(),
+        _ => {}
     }
     item.presentation()
         .map(|p| p.selector())
@@ -580,7 +586,9 @@ impl SourceStarts {
 }
 
 /// What this wait wakes with — the same items `run` prints — or `None`
-/// when an observer (`--for`) already reported its own.
+/// when an observer (`--for`) already reported its own. It declares
+/// nothing to the repo's monitor, which it would start to do so: only the
+/// command a person or agent runs does.
 pub async fn items(args: WaitArgs) -> anyhow::Result<Option<Vec<WaitItem>>> {
     items_observing(args, &SourceStarts::default()).await
 }
@@ -590,7 +598,139 @@ pub async fn items_observing(
     args: WaitArgs,
     starts: &SourceStarts,
 ) -> anyhow::Result<Option<Vec<WaitItem>>> {
-    items_with_context(args, starts, &mut None).await
+    items_with_context(args, starts, &mut None, &Unannounced).await
+}
+
+/// [`items`], telling `monitor` what the wait declares.
+#[cfg(test)]
+pub(crate) async fn items_announcing(
+    args: WaitArgs,
+    monitor: &dyn Announce,
+) -> anyhow::Result<Option<Vec<WaitItem>>> {
+    items_with_context(args, &SourceStarts::default(), &mut None, monitor).await
+}
+
+/// The repo's monitor, as a wait reaches it to declare that it waits.
+pub(crate) trait Announce: Sync {
+    fn submit<'a>(
+        &'a self,
+        repo: &'a Path,
+        control: crate::cli::monitor::Control,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<String, crate::cli::attend::NotDone>>
+                + Send
+                + 'a,
+        >,
+    >;
+
+    /// The repo and agent the caller is where it is bound: its own
+    /// checkout, and the identity its session resolves to there. `None`
+    /// for a terminal that is no agent. A wait observing another repo
+    /// declares its waiting here, never in the repo it observes.
+    /// An observer has its baseline and its watch: any change from here
+    /// on is one it can end on.
+    fn observing(&self) {}
+
+    fn home(&self) -> Option<(PathBuf, AgentLabel)> {
+        let repo = resolve_repo(None).ok()?;
+        let author = crate::agent_env::resolve_identity_from_env(&repo).ok()?;
+        Some((repo, author))
+    }
+}
+
+/// No monitor: what is declared to it is not taken.
+struct Unannounced;
+
+impl Announce for Unannounced {
+    fn submit<'a>(
+        &'a self,
+        _repo: &'a Path,
+        _control: crate::cli::monitor::Control,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<String, crate::cli::attend::NotDone>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async {
+            Err(crate::cli::attend::NotDone::NotTaken(
+                "this wait announces nothing".into(),
+            ))
+        })
+    }
+
+    fn home(&self) -> Option<(PathBuf, AgentLabel)> {
+        None
+    }
+}
+
+/// The repo's running monitor, started if none is.
+struct ToMonitor;
+
+impl Announce for ToMonitor {
+    fn submit<'a>(
+        &'a self,
+        repo: &'a Path,
+        control: crate::cli::monitor::Control,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<String, crate::cli::attend::NotDone>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(crate::cli::attend::submit(repo, control))
+    }
+}
+
+/// How long a declared wait runs before its agent is checked in on once.
+const DECLARED_WAIT_EXPECT_MS: u64 = 60 * 60 * 1000;
+
+/// A wait the agent ran on its own events, deadline or another repo's
+/// progress, registered with the monitor as this process's attended run:
+/// declared waiting for its session, which holds the agent's loop at every
+/// carrier until the wait ends. The automatic hand-off wait is a carrier
+/// and never declares this.
+struct DeclaredWait<'a> {
+    repo: PathBuf,
+    clear: crate::cli::monitor::Control,
+    monitor: &'a dyn Announce,
+}
+
+impl<'a> DeclaredWait<'a> {
+    async fn declare(repo: &Path, author: &AgentLabel, monitor: &'a dyn Announce) -> Option<Self> {
+        let (run, clear) = match crate::cli::run::registration(
+            repo,
+            author,
+            "clank wait".to_string(),
+            DECLARED_WAIT_EXPECT_MS,
+        ) {
+            Ok(requests) => requests,
+            Err(e) => {
+                eprintln!("wait: not declared as waiting ({e:#}); it will not hold a loop");
+                return None;
+            }
+        };
+        if let Err(e) = monitor.submit(repo, run).await {
+            eprintln!("wait: not declared as waiting ({e}); it will not hold a loop");
+            return None;
+        }
+        Some(DeclaredWait {
+            repo: repo.to_path_buf(),
+            clear,
+            monitor,
+        })
+    }
+
+    /// Taken back as the wait returns. A wait that dies first leaves its
+    /// run's process gone, which ends the declaration all the same.
+    async fn withdraw(self) {
+        if let Err(e) = self.monitor.submit(&self.repo, self.clear).await {
+            eprintln!("wait: could not take back its declaration ({e})");
+        }
+    }
 }
 
 /// Why a wait may answer from its own fold of the repo.
@@ -620,6 +760,7 @@ async fn items_with_context(
     args: WaitArgs,
     starts: &SourceStarts,
     source_cwd: &mut Option<PathBuf>,
+    monitor: &dyn Announce,
 ) -> anyhow::Result<Option<Vec<WaitItem>>> {
     *source_cwd = std::env::current_dir().ok();
     // Before ANY setup: the fold and the watcher attach can block for
@@ -637,7 +778,15 @@ async fn items_with_context(
     // resolution: the observed repo has no session binding for the
     // caller, and --author is deliberately ignored.
     if let Some(event) = args.r#for {
-        run_observer(&repo, event, args.no_cache, args.json).await?;
+        let declared = match monitor.home() {
+            Some((home, author)) => DeclaredWait::declare(&home, &author, monitor).await,
+            None => None,
+        };
+        let observed = run_observer(&repo, event, args.no_cache, args.json, monitor).await;
+        if let Some(declared) = declared {
+            declared.withdraw().await;
+        }
+        observed?;
         return Ok(None);
     }
 
@@ -680,6 +829,8 @@ async fn items_with_context(
         return Ok(Some(items));
     };
     let peek = own == OwnFold::Peek;
+    // Neither a peek nor a wait on its own sources is a yield.
+    inputs = inputs.declared();
 
     let events_dir = crate::agent_store::agents_root(&repo)
         .join(author.as_str())
@@ -819,6 +970,7 @@ async fn items_with_context(
     // wait (codex 1bbb61d).
     let mut sources_open = true;
     let mut held = HeldLocks::under(&events_dir);
+    let declared = DeclaredWait::declare(&repo, &author, monitor).await;
 
     let outcome: anyhow::Result<Vec<WaitItem>> = async {
         loop {
@@ -884,7 +1036,7 @@ async fn items_with_context(
             // from the roster has been revoked and must stop this wait rather
             // than retain its last-known role.
             match derive_wait_inputs(&repo, &author) {
-                Ok(fresh) => inputs = fresh,
+                Ok(fresh) => inputs = fresh.declared(),
                 Err(err)
                     if matches!(
                         err.downcast_ref::<crate::agent_store::RoleResolutionError>(),
@@ -953,6 +1105,9 @@ async fn items_with_context(
     // the source tasks; command children die by process-group kill
     // (extra-wait-events).
     spawned.shutdown().await;
+    if let Some(declared) = declared {
+        declared.withdraw().await;
+    }
     Ok(Some(outcome?))
 }
 
@@ -1023,6 +1178,7 @@ async fn run_observer(
     event: crate::cli::WaitFor,
     no_cache: bool,
     json: bool,
+    monitor: &dyn Announce,
 ) -> anyhow::Result<()> {
     let policy = if no_cache {
         crate::rebuild::CachePolicy::Bypass
@@ -1039,6 +1195,7 @@ async fn run_observer(
     let _ = tx.send(());
     drop(tx);
     let mut beat = Beat::bridge(rx);
+    monitor.observing();
     loop {
         if beat.changed().await.is_err() {
             anyhow::bail!("{}", watcher_stopped(&watcher));
@@ -1165,6 +1322,29 @@ pub(crate) fn observe_events(
 pub(crate) struct WaitInputs {
     role: Role,
     pub(crate) work_policy: clank_core::wait::WorkPolicy,
+    running: Running,
+}
+
+/// What the agent's loop makes of the role's work at one fold.
+enum Running {
+    /// No loop: the role's work is owed.
+    Role,
+    /// A loop stands in for the role and is owed at a yield.
+    Loop(String),
+    /// A loop stands in for the role, held by a wait the agent declared on
+    /// its own events or deadline: such a wait is not a yield.
+    Held,
+}
+
+impl WaitInputs {
+    /// These inputs for a wait the agent ran on its own events or time,
+    /// which its loop must not end.
+    pub(crate) fn declared(mut self) -> Self {
+        if matches!(self.running, Running::Loop(_)) {
+            self.running = Running::Held;
+        }
+        self
+    }
 }
 
 pub(crate) fn derive_wait_inputs(repo: &Path, author: &AgentLabel) -> anyhow::Result<WaitInputs> {
@@ -1181,6 +1361,10 @@ pub(crate) fn derive_wait_inputs(repo: &Path, author: &AgentLabel) -> anyhow::Re
     // command, so it hard-errors when no team is configured
     // (`teams-based-agent-registration` render-vs-workflow boundary).
     let tiers = crate::agent_store::load_reviewer_tiers(repo)?;
+    let running = match crate::cli::agent_loop::read(repo, author)? {
+        Some(instruction) => Running::Loop(instruction),
+        None => Running::Role,
+    };
     Ok(WaitInputs {
         role,
         work_policy: clank_core::wait::WorkPolicy {
@@ -1190,6 +1374,7 @@ pub(crate) fn derive_wait_inputs(repo: &Path, author: &AgentLabel) -> anyhow::Re
             plan_reviewers: tiers.plan,
             final_reviewers: tiers.final_,
         },
+        running,
     })
 }
 
@@ -3132,6 +3317,8 @@ struct Owed {
     review: Vec<WaitItem>,
     /// Debt that accrued regardless of the question a block is asking.
     events: Vec<WaitItem>,
+    /// The agent's loop, in place of `review`.
+    recurring: Option<WaitItem>,
 }
 
 fn items_for(
@@ -3142,6 +3329,21 @@ fn items_for(
     fold: &clank_core::repo_state::RepoState,
     sidecars: &crate::cli::github::log::Sidecars,
 ) -> Owed {
+    let events = message_items(repo, author, sidecars);
+    let recurring = match &inputs.running {
+        Running::Role => None,
+        Running::Loop(instruction) => Some(WaitItem::Loop {
+            instruction: instruction.clone(),
+        }),
+        Running::Held => None,
+    };
+    if !matches!(inputs.running, Running::Role) {
+        return Owed {
+            review: Vec::new(),
+            events,
+            recurring,
+        };
+    }
     let mut review = status.work_for(author, inputs.role);
     if inputs.role == Role::Master && review.is_empty() {
         use crate::cli::queue::Cycle;
@@ -3151,8 +3353,11 @@ fn items_for(
             Err(e) => eprintln!("wait: {e}"),
         }
     }
-    let events = message_items(repo, author, sidecars);
-    Owed { review, events }
+    Owed {
+        review,
+        events,
+        recurring,
+    }
 }
 
 /// What a pending block makes of one item.
@@ -3166,6 +3371,9 @@ pub(crate) enum Standing {
     /// A pending block, told as context beside owed work. Only a person
     /// discharges it, so it is never owed and never wakes alone.
     Context,
+    /// The agent's loop: it wakes alone only when nothing is owed, and is
+    /// no obligation, so recovery never acts for it.
+    Recurring,
 }
 
 /// One item of a fold, and its standing.
@@ -3181,12 +3389,18 @@ pub(crate) struct Admitted {
 /// The wake `admitted` amounts to: what is owed, led by the blocks that
 /// explain what is missing, or nothing when nothing is owed.
 pub(crate) fn presented(admitted: Vec<Admitted>) -> Vec<WaitItem> {
-    if !admitted.iter().any(|a| a.standing == Standing::Owed) {
+    let owed = admitted.iter().any(|a| a.standing == Standing::Owed);
+    let looping = !owed && admitted.iter().any(|a| a.standing == Standing::Recurring);
+    if !owed && !looping {
         return Vec::new();
     }
     admitted
         .into_iter()
-        .filter(|a| !matches!(a.standing, Standing::Withheld { .. }))
+        .filter(|a| match a.standing {
+            Standing::Owed | Standing::Context => true,
+            Standing::Recurring => looping,
+            Standing::Withheld { .. } => false,
+        })
         .map(|a| a.item)
         .collect()
 }
@@ -3207,7 +3421,11 @@ fn present_with_blocks(br: BlockResult, owed: impl FnOnce() -> Owed) -> Vec<Wait
 /// Every item of a fold with its [`Standing`]: the one decision a wake
 /// ([`presented`]) and the monitor's ledger both read.
 fn admit(br: BlockResult, owed: impl FnOnce() -> Owed) -> Vec<Admitted> {
-    let Owed { review, events } = owed();
+    let Owed {
+        review,
+        events,
+        recurring,
+    } = owed();
     let owed = |pausable| {
         move |item| Admitted {
             item,
@@ -3215,11 +3433,18 @@ fn admit(br: BlockResult, owed: impl FnOnce() -> Owed) -> Vec<Admitted> {
             pausable,
         }
     };
+    // Not the review cycle, so no block pauses it.
+    let recurring = recurring.into_iter().map(|item| Admitted {
+        item,
+        standing: Standing::Recurring,
+        pausable: false,
+    });
     if !br.suppress_all {
         return review
             .into_iter()
             .map(owed(true))
             .chain(events.into_iter().map(owed(false)))
+            .chain(recurring)
             .collect();
     }
     // A block pauses the REVIEW CYCLE, and says nothing about debt
@@ -3264,6 +3489,7 @@ fn admit(br: BlockResult, owed: impl FnOnce() -> Owed) -> Vec<Admitted> {
             standing: Standing::Withheld { by: by.clone() },
             pausable: true,
         }))
+        .chain(recurring)
         .collect()
 }
 
@@ -3497,6 +3723,8 @@ pub(crate) enum WaitJsonItem<'a> {
         answer: &'a str,
         carries: &'a clank_core::wait::AnswerRef,
     },
+    #[serde(rename = "loop")]
+    Loop { instruction: &'a str },
 }
 
 fn plan_path(plan: &PlanKey) -> String {
@@ -3649,6 +3877,7 @@ pub(crate) fn render_json(item: &WaitItem) -> WaitJsonItem<'_> {
             answer,
             carries,
         },
+        WaitItem::Loop { instruction } => WaitJsonItem::Loop { instruction },
     }
 }
 
@@ -3842,6 +4071,10 @@ fn render_human(item: &WaitItem) -> String {
         } => format!("blocked  {name}  (awaiting human)"),
         WaitItem::Unblocked { answer, carries } => {
             format!("answer   {}  {answer}", carries.name)
+        }
+        WaitItem::Loop { instruction } => {
+            let body = crate::cli::status_tui::text::indented_body(instruction.trim(), "         ");
+            format!("loop     {body}")
         }
     }
 }
@@ -8252,6 +8485,76 @@ mod tests {
         assert!(out.chars().all(|c| c == '\u{FFFD}'));
     }
 
+    /// A loop wakes only when nothing else is owed: an event or a block's
+    /// answer goes alone and the loop waits behind it, while a pending
+    /// block, which pauses the review cycle, does not pause the loop.
+    #[test]
+    fn a_loop_wakes_only_when_nothing_else_is_owed() {
+        let looping = || {
+            Some(WaitItem::Loop {
+                instruction: "watch CI".into(),
+            })
+        };
+        let message = || {
+            vec![WaitItem::Message {
+                presentation: None,
+                requires_reply: false,
+                reply_route: None,
+                handle: "h".into(),
+                from: None,
+                repo: None,
+                subject: "hello".into(),
+                body: "hello".into(),
+                selector: None,
+            }]
+        };
+        let clear = || BlockResult {
+            items: Vec::new(),
+            suppress_all: false,
+        };
+        let alone = present_with_blocks(clear(), || Owed {
+            review: Vec::new(),
+            events: Vec::new(),
+            recurring: looping(),
+        });
+        assert!(
+            matches!(alone.as_slice(), [WaitItem::Loop { .. }]),
+            "{alone:?}"
+        );
+
+        let behind = present_with_blocks(clear(), || Owed {
+            review: Vec::new(),
+            events: message(),
+            recurring: looping(),
+        });
+        assert!(
+            matches!(behind.as_slice(), [WaitItem::Message { .. }]),
+            "{behind:?}"
+        );
+
+        let blocked = present_with_blocks(
+            BlockResult {
+                items: vec![WaitItem::Blocked {
+                    name: "q".into(),
+                    question: "why?".into(),
+                }],
+                suppress_all: true,
+            },
+            || Owed {
+                review: Vec::new(),
+                events: Vec::new(),
+                recurring: looping(),
+            },
+        );
+        assert!(
+            matches!(
+                blocked.as_slice(),
+                [WaitItem::Blocked { .. }, WaitItem::Loop { .. }]
+            ),
+            "{blocked:?}"
+        );
+    }
+
     /// The pure decision, over the three shapes a block can meet.
     ///
     /// Asserted on `present_with_blocks` and not only through a peek
@@ -8291,6 +8594,7 @@ mod tests {
         let out = present_with_blocks(blocked(), || Owed {
             review: review(),
             events: event(),
+            recurring: None,
         });
         assert!(
             matches!(
@@ -8316,6 +8620,7 @@ mod tests {
             present_with_blocks(blocked(), || Owed {
                 review: review(),
                 events: Vec::new(),
+                recurring: None,
             })
             .is_empty()
         );
@@ -8330,6 +8635,7 @@ mod tests {
             || Owed {
                 review: review(),
                 events: event(),
+                recurring: None,
             },
         );
         assert_eq!(out.len(), 2, "{out:?}");
@@ -8344,6 +8650,7 @@ mod tests {
         let out = present_with_blocks(answered(), || Owed {
             review: review(),
             events: event(),
+            recurring: None,
         });
         assert!(
             matches!(
@@ -8355,6 +8662,7 @@ mod tests {
         let out = present_with_blocks(answered(), || Owed {
             review: review(),
             events: Vec::new(),
+            recurring: None,
         });
         assert!(
             matches!(out.as_slice(), [WaitItem::Unblocked { .. }]),
@@ -8369,6 +8677,7 @@ mod tests {
             admit(br, || Owed {
                 review: review(),
                 events,
+                recurring: None,
             })
             .into_iter()
             .map(|a| a.standing)
@@ -8445,6 +8754,7 @@ mod tests {
                     Owed {
                         review,
                         events: Vec::new(),
+                        recurring: None,
                     },
                     &mut external,
                 )
@@ -8493,6 +8803,7 @@ mod tests {
                             priority: 500,
                         }],
                         events: Vec::new(),
+                        recurring: None,
                     },
                     &mut external,
                 )
