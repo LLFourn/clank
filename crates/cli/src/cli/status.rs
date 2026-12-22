@@ -228,13 +228,9 @@ pub(crate) struct AgentAutoRow {
     /// Its start awaiting a check-in, or why that start failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) start: Option<crate::cli::start_check::Shown>,
-    /// Its running loop, owed whenever its role's work is not, or the last
-    /// one ended.
-    #[serde(
-        rename = "loop",
-        skip_serializing_if = "crate::cli::agent_loop::Shown::is_empty"
-    )]
-    pub(crate) r#loop: crate::cli::agent_loop::Shown,
+    /// Its running loop's first line, owed whenever its role's work is not.
+    #[serde(rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub(crate) r#loop: Option<String>,
 }
 
 impl AgentAutoRow {
@@ -417,7 +413,7 @@ fn roster_auto_rows(
             repeated,
             unreadable,
             start,
-            r#loop: crate::cli::agent_loop::Shown::of(repo, label),
+            r#loop: crate::cli::agent_loop::shown(repo, label),
         });
     }
     rows
@@ -1050,18 +1046,12 @@ impl StatusSnapshot {
             {
                 let _ = writeln!(out, "waiting for you: {} → {why}", row.label);
             }
-            if let Some(instruction) = &row.r#loop.running {
+            if let Some(instruction) = &row.r#loop {
                 let _ = writeln!(
                     out,
                     "loop: {} → {instruction} (beneath its {} role)",
                     row.label,
                     crate::cli::status_tui::tier_word(row.role)
-                );
-            } else if let Some(ended) = &row.r#loop.ended {
-                let _ = writeln!(
-                    out,
-                    "loop ended: {} → \"{}\": {}",
-                    row.label, ended.instruction, ended.reason
                 );
             }
             if let Some(header) = &row.asking {
@@ -4943,13 +4933,12 @@ pub(crate) mod dirty_and_wake_tests {
         );
     }
 
-    /// A running loop is said beneath the role, and once ended, with the
-    /// reason its agent gave; `-j` carries both.
+    /// A running loop is said beneath the role, and `-j` carries it.
     #[test]
-    fn a_loop_is_reported_beneath_the_role_and_its_end_with_its_reason() {
+    fn a_running_loop_is_reported_beneath_the_role() {
         let mut snap = minimal_snapshot();
         let mut row = agent_row("claude", None);
-        row.r#loop.running = Some("watch CI".into());
+        row.r#loop = Some("watch CI".into());
         snap.agents = vec![row];
         let text = snap.to_human();
         assert!(
@@ -4957,22 +4946,38 @@ pub(crate) mod dirty_and_wake_tests {
             "{text}"
         );
         let json = serde_json::to_value(&snap.agents[0]).unwrap();
-        assert_eq!(json["loop"]["running"], "watch CI");
+        assert_eq!(json["loop"], "watch CI");
+    }
 
-        snap.agents[0].r#loop = crate::cli::agent_loop::Shown {
-            running: None,
-            ended: Some(crate::cli::agent_loop::Ended {
-                instruction: "watch CI".into(),
-                reason: "CI is green".into(),
-                at: 1,
-            }),
+    /// An ended loop leaves its agent's row with no loop at all, in the
+    /// text and in `-j`.
+    #[test]
+    fn an_ended_loop_leaves_no_trace_on_the_row() {
+        let repo = fixture_repo();
+        let label = clank_core::ids::AgentLabel::parse("claude").unwrap();
+        let set = crate::cli::teams_config::RegisteredSet {
+            master: label.clone(),
+            master_desc: crate::cli::teams_config::AgentDescription {
+                tool: clank_core::Tool::Claude,
+                launch: None,
+                initial_prompt: None,
+            },
+            members: Vec::new(),
         };
+        crate::cli::agent_loop::set(repo.path(), &label, "# Watch CI\nend when green", false)
+            .unwrap();
+        let row = roster_auto_rows(repo.path(), None, &set, &mut Vec::new()).remove(0);
+        assert_eq!(row.r#loop.as_deref(), Some("Watch CI"));
+
+        crate::cli::agent_loop::end(repo.path(), &label).unwrap();
+        let row = roster_auto_rows(repo.path(), None, &set, &mut Vec::new()).remove(0);
+        assert_eq!(row.r#loop, None);
+        let json = serde_json::to_value(&row).unwrap();
+        assert!(json.get("loop").is_none(), "{json}");
+        let mut snap = minimal_snapshot();
+        snap.agents = vec![row];
         let text = snap.to_human();
-        assert!(
-            text.contains("loop ended: claude → \"watch CI\": CI is green"),
-            "{text}"
-        );
-        assert!(!text.contains("beneath"), "{text}");
+        assert!(!text.contains("loop"), "{text}");
     }
 
     /// The status reports the count the monitor published, never a

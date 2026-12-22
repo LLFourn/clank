@@ -71,9 +71,6 @@ pub(crate) enum Kept {
     Issued,
     /// What the agent is owed, and since when ([`crate::cli::ledger`]).
     Ledger,
-    /// The loop last ended with `clank loop end`, for status to describe
-    /// ([`crate::cli::agent_loop`]). Whether a loop runs is `LOOP.md`'s.
-    LoopEnded,
 }
 
 impl Kept {
@@ -81,7 +78,6 @@ impl Kept {
         match self {
             Kept::Issued => "issued",
             Kept::Ledger => "ledger",
-            Kept::LoopEnded => "loop_ended",
         }
     }
 }
@@ -505,6 +501,36 @@ pub(crate) mod tests {
         let state = State::load(dir.path()).unwrap();
         assert_eq!(state.binding().unwrap(), None);
         assert_eq!(crate::agent_store::binding_in(dir.path()).unwrap(), None);
+    }
+
+    /// An earlier build kept `loop_ended` for each ended loop, and nothing
+    /// reads it now.
+    #[test]
+    fn a_state_holding_an_ended_loop_record_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            path(dir.path()),
+            r#"{
+  "version": 1,
+  "binding": {"id": "session-one", "tool": "claude", "updated_at": "2026-11-17T00:00:00Z"},
+  "issued": 4,
+  "loop_ended": {"instruction": "watch CI", "reason": "CI is green", "at": 1766000000}
+}
+"#,
+        )
+        .unwrap();
+        let state = State::load(dir.path()).unwrap();
+        assert_eq!(
+            state.binding().unwrap().map(|b| b.id),
+            Some(SessionId::parse("session-one").unwrap())
+        );
+        assert_eq!(state.kept::<u64>(Kept::Issued).unwrap(), Some(4));
+        assert_eq!(
+            crate::agent_store::binding_in(dir.path())
+                .unwrap()
+                .map(|b| b.id),
+            Some(SessionId::parse("session-one").unwrap())
+        );
     }
 
     #[test]

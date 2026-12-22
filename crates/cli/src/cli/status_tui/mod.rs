@@ -2676,9 +2676,6 @@ pub(crate) struct Position {
     /// The first line of the loop it runs beneath its role.
     #[serde(rename = "loop", skip_serializing_if = "Option::is_none")]
     pub(crate) r#loop: Option<String>,
-    /// The last loop it ended and why, while none runs.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) loop_ended: Option<crate::cli::agent_loop::Ended>,
     /// The question the agent is waiting on you to answer: what it asks.
     pub(crate) asking: Option<String>,
     pub(crate) last: Option<String>,
@@ -2858,8 +2855,7 @@ pub(crate) fn web_facts(
             auto: a.auto_mode,
             auto_explicit: a.auto_mode_explicit,
             owes: owed.remove(&a.label),
-            r#loop: a.r#loop.running.clone(),
-            loop_ended: a.r#loop.ended.clone(),
+            r#loop: a.r#loop.clone(),
             asking: a.asking.clone(),
             last: last_act(snap, &a.label, a.role),
             transcript: with_transcript.contains(&a.label),
@@ -8206,7 +8202,7 @@ pub(crate) mod tests {
     }
 
     /// The remote page is told an agent's loop beside its tier and the
-    /// work its role owes.
+    /// work its role owes, and nothing of a loop once it ends.
     #[test]
     fn web_facts_carry_a_running_loop_beside_the_roles_work() {
         let mut s = fixtures::with_agents(
@@ -8220,23 +8216,19 @@ pub(crate) mod tests {
             &[("claude", crate::cli::teams_config::RosterRole::Master)],
         );
         assert!(web_facts(&s, &Default::default()).agents[0].owes.is_some());
-        s.agents[0].r#loop.running = Some("watch CI".into());
+        s.agents[0].r#loop = Some("watch CI".into());
         let v = serde_json::to_value(web_facts(&s, &Default::default())).unwrap();
         assert_eq!(v["agents"][0]["loop"], "watch CI");
         assert!(v["agents"][0]["owes"].is_object(), "{v}");
         assert_eq!(v["agents"][0]["role"], "master");
 
-        s.agents[0].r#loop = crate::cli::agent_loop::Shown {
-            running: None,
-            ended: Some(crate::cli::agent_loop::Ended {
-                instruction: "watch CI".into(),
-                reason: "CI is green".into(),
-                at: 1,
-            }),
-        };
+        s.agents[0].r#loop = None;
         let v = serde_json::to_value(web_facts(&s, &Default::default())).unwrap();
-        assert_eq!(v["agents"][0]["loop_ended"]["reason"], "CI is green");
-        assert_eq!(v["agents"][0]["loop"], serde_json::Value::Null);
+        let agent = v["agents"][0].as_object().unwrap();
+        assert!(
+            !agent.keys().any(|k| k.contains("loop")),
+            "an ended loop leaves nothing: {v}"
+        );
     }
 
     /// The remote page is told how many drafts there are, and nothing

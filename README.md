@@ -1458,8 +1458,8 @@ file ends it; `.clank/agents/` is never committed.
   the instruction when it may be ended. A running loop is replaced only
   with `--replace`.
 - `clank loop show` prints it; `clank loop end -m "<which condition was
-  met>"` removes it and keeps the reason for `clank status` until another
-  loop starts.
+  met>"` removes it and prints the reason. Nothing of an ended loop is
+  kept or shown.
 - The role's work, messages, events, a block's answer, run-ended notices
   and check-ins are delivered first; the loop waits behind them.
 - Declared waiting holds the loop, and only the loop, until the waiting
@@ -1474,8 +1474,8 @@ file ends it; `.clank/agents/` is never committed.
   keeps the file. A person's command waiting for the idle prompt goes
   first.
 - `clank status`, the TUI and the remote show the loop's first line beside
-  the agent's tier and the work its role owes, and a loop ended with its
-  reason. The remote cannot set or end a loop yet.
+  the agent's tier and the work its role owes, while it runs. The remote
+  cannot set or end a loop yet.
 
 ### An agent's launch
 

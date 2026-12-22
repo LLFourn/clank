@@ -191,7 +191,7 @@ async fn a_loop_is_delivered_while_the_role_owes_nothing() {
         assert!(!text.contains("times unchanged"), "{text}");
     }
 
-    crate::cli::agent_loop::end(repo.path(), &author, "deploys are green", 7).unwrap();
+    crate::cli::agent_loop::end(repo.path(), &author).unwrap();
     let (ended, _) = stop_once(repo.path(), &author, &mut turns, 100).await;
     assert_eq!(ended.verdict, crate::cli::turn_wire::WireVerdict::Park);
 }
