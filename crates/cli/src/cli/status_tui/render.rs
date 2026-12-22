@@ -746,12 +746,10 @@ pub(super) fn scrollable_header(
                 ),
                 plain(format!(" {}", a.label)),
             ];
-            match &a.r#loop.running {
-                Some(instruction) => {
-                    spans.push(colored("1;35", format!("  {}", super::role_word(a))));
-                    spans.push(italic(format!(" ⟳ {instruction}")));
-                }
-                None => spans.push(dim(format!("  {}", tier_label(a.role)))),
+            spans.push(dim(format!("  {}", tier_label(a.role))));
+            if let Some(instruction) = &a.r#loop.running {
+                spans.push(colored("1;35", "  loop".to_string()));
+                spans.push(italic(format!(" ⟳ {instruction}")));
             }
             if let Some(ended) = &a.r#loop.ended {
                 spans.push(colored("35", format!("  loop ended: {}", ended.reason)));
@@ -823,9 +821,7 @@ pub(super) fn scrollable_header(
                     use crate::cli::agent_state::{UNBOUND, UNKNOWN};
                     let none = if a.unbound() { UNBOUND } else { UNKNOWN };
                     spans.push(dim(format!("  {none}")));
-                } else if let Some((verb, since)) =
-                    verb_for(&a.label).filter(|_| a.r#loop.running.is_none())
-                {
+                } else if let Some((verb, since)) = verb_for(&a.label) {
                     spans.push(dim(format!("  {}", spinner_glyph(frame))));
                     spans.push(italic(format!(" {verb}…")));
                     spans.extend(since.map(|at| dim(format!(" {}", elapsed_text(at)))));
@@ -14944,11 +14940,11 @@ mod tests {
         );
     }
 
-    /// An agent running a loop is called `loop` where its tier would be,
-    /// with the instruction's first line beside it, and the role's work no
-    /// longer spins on its row.
+    /// An agent running a loop keeps its tier, with `loop` and the
+    /// instruction's first line beside it, and the role's work still spins
+    /// on its row.
     #[test]
-    fn an_agent_running_a_loop_is_shown_as_the_loop_not_its_role() {
+    fn an_agent_running_a_loop_is_shown_beside_its_role() {
         let mut s = two_agent_snap();
         s.active_plan = Some(plan_state("foo", WaitingOn::MasterToContinue));
         let view = PanelView::just(Mode::LogScroll);
@@ -14959,9 +14955,11 @@ mod tests {
         s.agents[0].r#loop.running = Some("watch CI until green".into());
         let raw = render_at(&s, 40, 120, 0, 0, &view).0;
         let row = visible(line_with(&raw, "claude"));
-        assert!(row.contains("claude  loop ⟳ watch CI until green"), "{row}");
-        assert!(!row.contains("master"), "{row}");
-        assert!(!row.contains("working…"), "{row}");
+        assert!(
+            row.contains("claude  master  loop ⟳ watch CI until green"),
+            "{row}"
+        );
+        assert!(row.contains("working…"), "the role's work goes on: {row}");
         assert!(
             line_with(&raw, "claude").contains("\x1b[1;35m  loop"),
             "the loop stands out: {raw:?}"
@@ -14980,6 +14978,6 @@ mod tests {
             row.contains("claude  master  loop ended: CI is green"),
             "{row}"
         );
-        assert!(row.contains("working…"), "the role is back: {row}");
+        assert!(row.contains("working…"), "{row}");
     }
 }

@@ -2642,15 +2642,6 @@ pub(crate) fn tier_word(role: crate::cli::teams_config::RosterRole) -> &'static 
     render::tier_label(role)
 }
 
-/// What an agent row calls the agent: `loop` while it runs one, which
-/// stands in for its role, and otherwise its tier.
-pub(crate) fn role_word(agent: &crate::cli::status::AgentAutoRow) -> &'static str {
-    match agent.r#loop.running {
-        Some(_) => "loop",
-        None => tier_word(agent.role),
-    }
-}
-
 /// What the gate is waiting on this agent for, with the TUI's verb
 /// and since when. The clock is what the page's `auto` compares to
 /// find whoever has been kept waiting longest.
@@ -2682,7 +2673,7 @@ pub(crate) struct Position {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) auto_explicit: Option<clank_core::vocab::AutoMode>,
     pub(crate) owes: Option<Owed>,
-    /// The first line of the loop it runs in place of its role.
+    /// The first line of the loop it runs beneath its role.
     #[serde(rename = "loop", skip_serializing_if = "Option::is_none")]
     pub(crate) r#loop: Option<String>,
     /// The last loop it ended and why, while none runs.
@@ -2866,7 +2857,7 @@ pub(crate) fn web_facts(
             role: tier_word(a.role).to_string(),
             auto: a.auto_mode,
             auto_explicit: a.auto_mode_explicit,
-            owes: owed.remove(&a.label).filter(|_| a.r#loop.running.is_none()),
+            owes: owed.remove(&a.label),
             r#loop: a.r#loop.running.clone(),
             loop_ended: a.r#loop.ended.clone(),
             asking: a.asking.clone(),
@@ -8214,11 +8205,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// The remote page is told an agent's loop in place of the work its
-    /// role owes, and keeps its tier, which the page's roster controls act
-    /// on.
+    /// The remote page is told an agent's loop beside its tier and the
+    /// work its role owes.
     #[test]
-    fn web_facts_carry_a_running_loop_in_place_of_the_roles_work() {
+    fn web_facts_carry_a_running_loop_beside_the_roles_work() {
         let mut s = fixtures::with_agents(
             fixtures::snap(
                 Some(fixtures::plan_state(
@@ -8233,7 +8223,7 @@ pub(crate) mod tests {
         s.agents[0].r#loop.running = Some("watch CI".into());
         let v = serde_json::to_value(web_facts(&s, &Default::default())).unwrap();
         assert_eq!(v["agents"][0]["loop"], "watch CI");
-        assert_eq!(v["agents"][0]["owes"], serde_json::Value::Null);
+        assert!(v["agents"][0]["owes"].is_object(), "{v}");
         assert_eq!(v["agents"][0]["role"], "master");
 
         s.agents[0].r#loop = crate::cli::agent_loop::Shown {
@@ -8247,10 +8237,6 @@ pub(crate) mod tests {
         let v = serde_json::to_value(web_facts(&s, &Default::default())).unwrap();
         assert_eq!(v["agents"][0]["loop_ended"]["reason"], "CI is green");
         assert_eq!(v["agents"][0]["loop"], serde_json::Value::Null);
-        assert!(
-            v["agents"][0]["owes"].is_object(),
-            "the role's work is back"
-        );
     }
 
     /// The remote page is told how many drafts there are, and nothing

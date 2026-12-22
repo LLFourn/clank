@@ -228,8 +228,8 @@ pub(crate) struct AgentAutoRow {
     /// Its start awaiting a check-in, or why that start failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) start: Option<crate::cli::start_check::Shown>,
-    /// Its running loop, which stands in for its role, or the last one
-    /// ended.
+    /// Its running loop, owed whenever its role's work is not, or the last
+    /// one ended.
     #[serde(
         rename = "loop",
         skip_serializing_if = "crate::cli::agent_loop::Shown::is_empty"
@@ -1053,7 +1053,7 @@ impl StatusSnapshot {
             if let Some(instruction) = &row.r#loop.running {
                 let _ = writeln!(
                     out,
-                    "loop: {} → {instruction} (in place of its {} role)",
+                    "loop: {} → {instruction} (beneath its {} role)",
                     row.label,
                     crate::cli::status_tui::tier_word(row.role)
                 );
@@ -4943,17 +4943,17 @@ pub(crate) mod dirty_and_wake_tests {
         );
     }
 
-    /// A running loop is said in place of the role, and once ended, with
-    /// the reason its agent gave; `-j` carries both.
+    /// A running loop is said beneath the role, and once ended, with the
+    /// reason its agent gave; `-j` carries both.
     #[test]
-    fn a_loop_is_reported_in_place_of_the_role_and_its_end_with_its_reason() {
+    fn a_loop_is_reported_beneath_the_role_and_its_end_with_its_reason() {
         let mut snap = minimal_snapshot();
         let mut row = agent_row("claude", None);
         row.r#loop.running = Some("watch CI".into());
         snap.agents = vec![row];
         let text = snap.to_human();
         assert!(
-            text.contains("loop: claude → watch CI (in place of its master role)"),
+            text.contains("loop: claude → watch CI (beneath its master role)"),
             "{text}"
         );
         let json = serde_json::to_value(&snap.agents[0]).unwrap();
@@ -4972,7 +4972,7 @@ pub(crate) mod dirty_and_wake_tests {
             text.contains("loop ended: claude → \"watch CI\": CI is green"),
             "{text}"
         );
-        assert!(!text.contains("in place of"), "{text}");
+        assert!(!text.contains("beneath"), "{text}");
     }
 
     /// The status reports the count the monitor published, never a

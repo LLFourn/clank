@@ -529,11 +529,10 @@ fn body_and_ack(content: Option<&str>, ack: &str) -> String {
 pub(crate) fn render_wait_items_ref(items: &[&WaitItem], label: &AgentLabel, role: Role) -> String {
     use clank_core::wait::WaitKind as K;
     let mut out = String::new();
-    let looping = items.iter().any(|i| i.wake_kind() == Some(K::Loop));
     out.push_str(&format!(
         "Clank: work for `{label}` ({role})\n",
         label = label.as_str(),
-        role = if looping { "loop" } else { role.as_str() },
+        role = role.as_str(),
     ));
     for item in items {
         let plan = item.plan.as_deref().unwrap_or("?");
@@ -580,7 +579,7 @@ pub(crate) fn render_wait_items_ref(items: &[&WaitItem], label: &AgentLabel, rol
             K::Loop => {
                 let instruction = item.instruction.as_deref().unwrap_or("").trim();
                 out.push_str(&format!(
-                    "  - loop (in place of your role){}\n",
+                    "  - loop (nothing else is owed){}\n",
                     body_and_ack(Some(instruction), "")
                 ));
             }

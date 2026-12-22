@@ -241,14 +241,13 @@ pub enum Command {
     /// instead; `--event` adds ad-hoc wake sources (github repos,
     /// commands) alongside the agent config's `wait_events`.
     Wait(crate::cli::WaitCommandArgs),
-    /// Give an agent a loop in place of its role
+    /// Give an agent a loop beneath its role
     ///
-    /// A loop is `.clank/agents/<agent>/LOOP.md`: while it exists the
-    /// agent's role wakes nothing, and every time the agent ends a turn
-    /// with nothing else owed it is woken with the file's current text.
-    /// Messages, events, answers and check-ins come first; attending or
-    /// a wait on your own events holds it; auto mode off suspends it.
-    /// Never committed.
+    /// A loop is `.clank/agents/<agent>/LOOP.md`: while it exists, every
+    /// time the agent ends a turn with nothing else owed it is woken with
+    /// the file's current text. Its role's work, messages, events, answers
+    /// and check-ins come first; attending or a wait on your own events
+    /// holds it; auto mode off suspends it. Never committed.
     Loop(crate::cli::LoopArgs),
     /// Manage the plan queue
     ///

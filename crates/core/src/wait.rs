@@ -327,8 +327,8 @@ pub enum WaitItem {
         carries: AnswerRef,
     },
     /// The agent's running loop: `.clank/agents/<label>/LOOP.md`, read
-    /// afresh for every wake. While it exists it stands in for the role's
-    /// work, and it is presented only at a yield that owes nothing else.
+    /// afresh for every wake. It is presented only at a yield that owes
+    /// nothing else, the role's work included.
     Loop {
         instruction: String,
     },

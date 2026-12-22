@@ -1322,27 +1322,17 @@ pub(crate) fn observe_events(
 pub(crate) struct WaitInputs {
     role: Role,
     pub(crate) work_policy: clank_core::wait::WorkPolicy,
-    running: Running,
-}
-
-/// What the agent's loop makes of the role's work at one fold.
-enum Running {
-    /// No loop: the role's work is owed.
-    Role,
-    /// A loop stands in for the role and is owed at a yield.
-    Loop(String),
-    /// A loop stands in for the role, held by a wait the agent declared on
-    /// its own events or deadline: such a wait is not a yield.
-    Held,
+    /// The agent's loop instruction, owed beneath its role's work; `None`
+    /// with no loop or while a declared wait holds it.
+    looping: Option<String>,
 }
 
 impl WaitInputs {
-    /// These inputs for a wait the agent ran on its own events or time,
-    /// which its loop must not end.
+    /// These inputs for a wait the agent ran on its own events or time:
+    /// such a wait is no yield, so it holds the loop while its role's work
+    /// is owed as ever.
     pub(crate) fn declared(mut self) -> Self {
-        if matches!(self.running, Running::Loop(_)) {
-            self.running = Running::Held;
-        }
+        self.looping = None;
         self
     }
 }
@@ -1361,10 +1351,7 @@ pub(crate) fn derive_wait_inputs(repo: &Path, author: &AgentLabel) -> anyhow::Re
     // command, so it hard-errors when no team is configured
     // (`teams-based-agent-registration` render-vs-workflow boundary).
     let tiers = crate::agent_store::load_reviewer_tiers(repo)?;
-    let running = match crate::cli::agent_loop::read(repo, author)? {
-        Some(instruction) => Running::Loop(instruction),
-        None => Running::Role,
-    };
+    let looping = crate::cli::agent_loop::read(repo, author)?;
     Ok(WaitInputs {
         role,
         work_policy: clank_core::wait::WorkPolicy {
@@ -1374,7 +1361,7 @@ pub(crate) fn derive_wait_inputs(repo: &Path, author: &AgentLabel) -> anyhow::Re
             plan_reviewers: tiers.plan,
             final_reviewers: tiers.final_,
         },
-        running,
+        looping,
     })
 }
 
@@ -3317,7 +3304,7 @@ struct Owed {
     review: Vec<WaitItem>,
     /// Debt that accrued regardless of the question a block is asking.
     events: Vec<WaitItem>,
-    /// The agent's loop, in place of `review`.
+    /// The agent's loop, owed only when nothing else is.
     recurring: Option<WaitItem>,
 }
 
@@ -3330,20 +3317,10 @@ fn items_for(
     sidecars: &crate::cli::github::log::Sidecars,
 ) -> Owed {
     let events = message_items(repo, author, sidecars);
-    let recurring = match &inputs.running {
-        Running::Role => None,
-        Running::Loop(instruction) => Some(WaitItem::Loop {
-            instruction: instruction.clone(),
-        }),
-        Running::Held => None,
-    };
-    if !matches!(inputs.running, Running::Role) {
-        return Owed {
-            review: Vec::new(),
-            events,
-            recurring,
-        };
-    }
+    let recurring = inputs
+        .looping
+        .clone()
+        .map(|instruction| WaitItem::Loop { instruction });
     let mut review = status.work_for(author, inputs.role);
     if inputs.role == Role::Master && review.is_empty() {
         use crate::cli::queue::Cycle;
