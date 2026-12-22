@@ -6,9 +6,39 @@ use crate::cli::turn_custody::Turns;
 use crate::cli::turn_wire::{Report, TurnResult};
 
 const SESSION: &str = "session-looping";
+const REVIEWER_SESSION: &str = "session-reviewing";
+
+fn add_agent(
+    repo: &std::path::Path,
+    label: &str,
+    session: &str,
+    role: crate::cli::teams_config::RosterRole,
+) -> AgentLabel {
+    let author = AgentLabel::parse(label).unwrap();
+    crate::cli::agent::add_repo_roster_agent(
+        repo,
+        &author,
+        crate::cli::teams_config::AgentDescription {
+            tool: clank_core::Tool::Claude,
+            launch: None,
+            initial_prompt: None,
+        },
+        role,
+    )
+    .unwrap();
+    crate::agent_store::bind_session_to_agent(
+        repo,
+        &author,
+        clank_core::Tool::Claude,
+        &clank_core::SessionId::parse(session).unwrap(),
+    )
+    .unwrap();
+    crate::agent_store::set_auto_mode(repo, &author, clank_core::AutoMode::On).unwrap();
+    author
+}
 
 /// A repo whose master `claude` is bound to [`SESSION`] with auto on and
-/// one plan queued, which is the master's role work while no loop runs.
+/// owes nothing.
 async fn looping_repo() -> (TempRepo, AgentLabel) {
     let repo = TempRepo::new();
     let init = std::process::Command::new("git")
@@ -17,46 +47,108 @@ async fn looping_repo() -> (TempRepo, AgentLabel) {
         .status()
         .unwrap();
     assert!(init.success());
-    let author = AgentLabel::parse("claude").unwrap();
-    crate::cli::agent::add_repo_roster_agent(
+    let author = add_agent(
         repo.path(),
-        &author,
-        crate::cli::teams_config::AgentDescription {
-            tool: clank_core::Tool::Claude,
-            launch: None,
-            initial_prompt: None,
-        },
+        "claude",
+        SESSION,
         crate::cli::teams_config::RosterRole::Commit,
-    )
-    .unwrap();
+    );
     crate::cli::agent::set_repo_master(repo.path(), &author).unwrap();
-    crate::agent_store::bind_session_to_agent(
-        repo.path(),
-        &author,
-        clank_core::Tool::Claude,
-        &clank_core::SessionId::parse(SESSION).unwrap(),
-    )
-    .unwrap();
-    crate::agent_store::set_auto_mode(repo.path(), &author, clank_core::AutoMode::On).unwrap();
-    let queue = repo.path().join(".clank/queue");
-    std::fs::create_dir_all(&queue).unwrap();
-    std::fs::write(queue.join("500-next.md"), "# next\nDo the next thing.\n").unwrap();
     (repo, author)
 }
 
-fn stop_report() -> Report {
+/// A plan queued, which an idle master is owed as a promotion.
+fn queue_a_plan(repo: &std::path::Path) {
+    let queue = repo.join(".clank/queue");
+    std::fs::create_dir_all(&queue).unwrap();
+    std::fs::write(queue.join("500-next.md"), "# next\nDo the next thing.\n").unwrap();
+}
+
+/// [`looping_repo`] with a commit reviewer `rev` bound to
+/// [`REVIEWER_SESSION`] with auto on, and plan `foo` introduced, which
+/// `rev` owes a review.
+async fn reviewing_repo() -> (TempRepo, AgentLabel) {
+    let (repo, _) = looping_repo().await;
+    let rev = add_agent(
+        repo.path(),
+        "rev",
+        REVIEWER_SESSION,
+        crate::cli::teams_config::RosterRole::Commit,
+    );
+    std::fs::write(
+        repo.path().join(".clank/.gitignore"),
+        "/cache/\n/agents/\n/shelved/\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(repo.path().join(".clank/plans")).unwrap();
+    std::fs::write(repo.path().join(".clank/plans/foo.md"), "# foo\n\nbody\n").unwrap();
+    for args in [
+        vec!["add", "-A"],
+        vec![
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "[foo] intro",
+        ],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(repo.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+    (repo, rev)
+}
+
+fn session_of(author: &AgentLabel) -> &'static str {
+    match author.as_str() {
+        "rev" => REVIEWER_SESSION,
+        _ => SESSION,
+    }
+}
+
+fn stop_report(author: &AgentLabel) -> Report {
     Report::TurnEnd {
         stop: clank_core::turn_policy::TurnEndReport {
             tasks: clank_core::turn_policy::TaskSnapshot::Unavailable,
             hook_started: None,
             tool: clank_core::Tool::Claude,
-            session: clank_core::SessionId::parse(SESSION).unwrap(),
+            session: clank_core::SessionId::parse(session_of(author)).unwrap(),
             place: Default::default(),
             capped: false,
         },
         deadline: u64::MAX,
         questions: Vec::new(),
     }
+}
+
+/// One Stop of `author`'s as the monitor answers it from `repo` now, and
+/// what it gathered to answer it.
+async fn stop_once(
+    repo: &std::path::Path,
+    author: &AgentLabel,
+    turns: &mut Turns,
+    conn: u64,
+) -> (
+    crate::cli::turn_wire::Frame,
+    crate::cli::turn_custody::Gathered,
+) {
+    let state = folded(repo).await.unwrap();
+    let g = Sources::hosting(Default::default()).gather(
+        repo,
+        Some(&state),
+        author,
+        &mut Reading::afresh(),
+    );
+    let frame = turns
+        .answer(author, conn, &stop_report(author), true, &g)
+        .unwrap();
+    (frame, g)
 }
 
 /// One Stop of `author`'s as the monitor answers it from `repo` now,
@@ -67,16 +159,7 @@ async fn yield_once(
     turns: &mut Turns,
     conn: u64,
 ) -> String {
-    let state = folded(repo).await.unwrap();
-    let g = Sources::hosting(Default::default()).gather(
-        repo,
-        Some(&state),
-        author,
-        &mut Reading::afresh(),
-    );
-    let frame = turns
-        .answer(author, conn, &stop_report(), true, &g)
-        .unwrap();
+    let (frame, g) = stop_once(repo, author, turns, conn).await;
     let presentation = frame.presentation().expect("handed work").clone();
     turns
         .result(author, conn, TurnResult::Delivered { presentation }, &g)
@@ -84,28 +167,24 @@ async fn yield_once(
     frame.rendered.unwrap_or_default()
 }
 
-/// LOOP.md replaces the master's role work: each Stop is handed its
-/// current text, an edit changes the next one, running past the repeat
-/// threshold never escalates, and removing it brings the role back.
+/// With nothing else owed, each Stop is handed LOOP.md's current text
+/// under the agent's own role, an edit changes the next one, running past
+/// the repeat threshold never escalates, and once it ends nothing is owed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_loop_replaces_the_role_until_it_ends() {
+async fn a_loop_is_delivered_while_the_role_owes_nothing() {
     let (repo, author) = looping_repo().await;
     let mut turns = Turns::new(repo.path().to_path_buf());
-    let role = yield_once(repo.path(), &author, &mut turns, 1).await;
-    assert!(role.contains("promote: next"), "{role}");
-
     crate::cli::agent_loop::set(repo.path(), &author, "watch CI\nend when green", false).unwrap();
-    let looped = yield_once(repo.path(), &author, &mut turns, 2).await;
+    let looped = yield_once(repo.path(), &author, &mut turns, 1).await;
     assert!(
-        looped.starts_with("Clank: work for `claude` (loop)"),
+        looped.starts_with("Clank: work for `claude` (master)"),
         "{looped}"
     );
     assert!(looped.contains("watch CI"), "{looped}");
     assert!(looped.contains("end when green"), "{looped}");
-    assert!(!looped.contains("promote"), "{looped}");
 
     crate::cli::agent_loop::set(repo.path(), &author, "watch deploys", true).unwrap();
-    for conn in 3..3 + 2 * clank_core::turn_policy::ESCALATE_AT as u64 {
+    for conn in 2..2 + 2 * clank_core::turn_policy::ESCALATE_AT as u64 {
         let text = yield_once(repo.path(), &author, &mut turns, conn).await;
         assert!(text.contains("watch deploys"), "{text}");
         assert!(!text.contains("watch CI"), "{text}");
@@ -113,9 +192,71 @@ async fn a_loop_replaces_the_role_until_it_ends() {
     }
 
     crate::cli::agent_loop::end(repo.path(), &author, "deploys are green", 7).unwrap();
-    let back = yield_once(repo.path(), &author, &mut turns, 100).await;
-    assert!(back.contains("promote: next"), "{back}");
-    assert!(!back.contains("watch deploys"), "{back}");
+    let (ended, _) = stop_once(repo.path(), &author, &mut turns, 100).await;
+    assert_eq!(ended.verdict, crate::cli::turn_wire::WireVerdict::Park);
+}
+
+/// A master running a loop is still handed a queued plan to promote, and
+/// the loop waits behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_master_with_a_loop_is_still_handed_promotions() {
+    let (repo, author) = looping_repo().await;
+    crate::cli::agent_loop::set(repo.path(), &author, "watch CI", false).unwrap();
+    queue_a_plan(repo.path());
+    let mut turns = Turns::new(repo.path().to_path_buf());
+    let text = yield_once(repo.path(), &author, &mut turns, 1).await;
+    assert!(text.contains("promote: next"), "{text}");
+    assert!(!text.contains("watch CI"), "{text}");
+}
+
+/// A reviewer running a loop is woken for the review it owes, which is
+/// what the gate waits on; the loop waits behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reviewer_with_a_loop_is_woken_for_its_review() {
+    let (repo, rev) = reviewing_repo().await;
+    crate::cli::agent_loop::set(repo.path(), &rev, "watch CI", false).unwrap();
+    let mut turns = Turns::new(repo.path().to_path_buf());
+    let text = yield_once(repo.path(), &rev, &mut turns, 1).await;
+    assert!(
+        text.starts_with("Clank: work for `rev` (reviewer)"),
+        "{text}"
+    );
+    assert!(text.contains("reviewer: review foo"), "{text}");
+    assert!(!text.contains("watch CI"), "{text}");
+}
+
+/// Attendance holds a loop but not the role's work: a reviewer attending
+/// is handed the review it has not yet been shown, and once shown, its
+/// next Stop parks with the review quieted and the loop held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attendance_holds_the_loop_but_not_the_roles_work() {
+    let (repo, rev) = reviewing_repo().await;
+    crate::cli::agent_loop::set(repo.path(), &rev, "watch CI", false).unwrap();
+    let mut turns = Turns::new(repo.path().to_path_buf());
+    let state = folded(repo.path()).await.unwrap();
+    let attend = crate::cli::monitor::Control::Attend {
+        author: rev.to_string(),
+        session: clank_core::SessionId::parse(REVIEWER_SESSION).unwrap(),
+        name: "bj0onbq1u".into(),
+        desc: None,
+        expect_ms: 60 * 60 * 1000,
+    };
+    super::custody::turn_control(repo.path(), &mut turns, &attend, |who| {
+        Sources::hosting(Default::default()).gather(
+            repo.path(),
+            Some(&state),
+            who,
+            &mut Reading::afresh(),
+        )
+    })
+    .map_err(|n| format!("{n:?}"))
+    .unwrap();
+
+    let text = yield_once(repo.path(), &rev, &mut turns, 1).await;
+    assert!(text.contains("reviewer: review foo"), "{text}");
+    assert!(!text.contains("watch CI"), "{text}");
+    let (again, _) = stop_once(repo.path(), &rev, &mut turns, 2).await;
+    assert_eq!(again.verdict, crate::cli::turn_wire::WireVerdict::Park);
 }
 
 /// A message waiting for a loop agent is handed over alone; the loop
@@ -131,39 +272,56 @@ async fn a_message_is_delivered_before_the_loop() {
     assert!(!text.contains("watch CI"), "{text}");
 }
 
-/// A wait on the agent's own events or deadline is declared waiting: its
-/// fold hands over neither the loop nor the role work the loop replaces,
-/// while the carrier's fold hands over the loop.
+/// `author`'s fold in `repo` as a wait folds it: declared when the wait is
+/// on the agent's own events or deadline, otherwise as the carrier's.
+async fn owed(repo: &std::path::Path, author: &AgentLabel, declared: bool) -> Vec<WaitItem> {
+    let state = folded(repo).await.unwrap();
+    let reviews = crate::fs_plan_state_lookup::FsPlanStateLookup::new(repo, state.head.as_ref());
+    let inputs = crate::cli::wait::derive_wait_inputs(repo, author).unwrap();
+    let inputs = if declared { inputs.declared() } else { inputs };
+    let status = state
+        .fold
+        .derive_status(&reviews, &inputs.work_policy, None);
+    crate::cli::wait::owed_for(
+        repo,
+        author,
+        &inputs,
+        &status,
+        &state.fold,
+        &mut Vec::new(),
+        &crate::cli::github::log::Sidecars::never_waiting(),
+    )
+}
+
+/// A wait on the agent's own events or deadline is declared waiting: with
+/// nothing else owed its fold hands over nothing, while the carrier's fold
+/// hands over the loop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_declared_wait_holds_the_loop_and_the_carrier_hands_it_over() {
     let (repo, author) = looping_repo().await;
     crate::cli::agent_loop::set(repo.path(), &author, "watch CI", false).unwrap();
-    let state = folded(repo.path()).await.unwrap();
-    let reviews =
-        crate::fs_plan_state_lookup::FsPlanStateLookup::new(repo.path(), state.head.as_ref());
-    let owed = |declared: bool| {
-        let inputs = crate::cli::wait::derive_wait_inputs(repo.path(), &author).unwrap();
-        let inputs = if declared { inputs.declared() } else { inputs };
-        let status = state
-            .fold
-            .derive_status(&reviews, &inputs.work_policy, None);
-        crate::cli::wait::owed_for(
-            repo.path(),
-            &author,
-            &inputs,
-            &status,
-            &state.fold,
-            &mut Vec::new(),
-            &crate::cli::github::log::Sidecars::never_waiting(),
-        )
-    };
-    assert_eq!(owed(true), Vec::new());
+    assert_eq!(owed(repo.path(), &author, true).await, Vec::new());
     assert_eq!(
-        owed(false),
+        owed(repo.path(), &author, false).await,
         vec![WaitItem::Loop {
             instruction: "watch CI".into()
         }]
     );
+}
+
+/// A declared wait of a reviewer running a loop returns the review it
+/// owes, and so does the carrier's fold, neither with the loop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declared_wait_returns_the_roles_work_beneath_a_loop() {
+    let (repo, rev) = reviewing_repo().await;
+    crate::cli::agent_loop::set(repo.path(), &rev, "watch CI", false).unwrap();
+    for declared in [true, false] {
+        let items = owed(repo.path(), &rev, declared).await;
+        assert!(
+            matches!(items.as_slice(), [WaitItem::Reviewer { plan, .. }] if plan.as_str() == "foo"),
+            "declared {declared}: {items:?}"
+        );
+    }
 }
 
 type Declared = (std::path::PathBuf, crate::cli::monitor::Control);
@@ -288,7 +446,9 @@ async fn an_explicit_wait_holds_the_loop_at_a_concurrent_stop_until_it_ends() {
         &author,
         &mut Reading::afresh(),
     );
-    let held = turns.answer(&author, 1, &stop_report(), true, &g).unwrap();
+    let held = turns
+        .answer(&author, 1, &stop_report(&author), true, &g)
+        .unwrap();
     assert_eq!(
         held.verdict,
         crate::cli::turn_wire::WireVerdict::Park,
@@ -392,7 +552,9 @@ async fn an_observer_of_another_repo_holds_the_loop_in_its_own() {
         &author,
         &mut Reading::afresh(),
     );
-    let held = turns.answer(&author, 1, &stop_report(), true, &g).unwrap();
+    let held = turns
+        .answer(&author, 1, &stop_report(&author), true, &g)
+        .unwrap();
     assert_eq!(held.verdict, crate::cli::turn_wire::WireVerdict::Park);
 
     let withdrawn = take(home.path(), &author, &mut turns, &mut controls).await;

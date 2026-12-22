@@ -195,25 +195,30 @@ const clickUnavailableChat = async (page) => {
     ok('no page errors (asking)', errors.length === 0, errors.join('; '));
   }
 
-  // ---- an agent running a loop is called the loop, with its instruction,
-  // and a loop it ended says why
+  // ---- an agent running a loop keeps its role, with the loop beside it;
+  // its role's work leads the header, and a loop it ended says why
   {
     const { page, errors } = await open();
     const frame = (extra) => facts([{ ...agent('claude', 'master', null, 'reviewed abc'), ...extra }]);
     await page.evaluate((d) => window.__send('status', d), frame({ loop: 'watch CI <b>' }));
-    ok('a running loop is what the header says',
+    ok('a running loop with nothing owed is what the header says',
        (await page.textContent('#doing')).includes('loop watch CI <b>'), await page.textContent('#doing'));
     await page.click('#who');
     const opt = await page.textContent('.picker .opt[data-key="pin:claude"]');
-    ok('the picker calls the agent the loop', opt.includes('loop') && !opt.includes('master'), opt);
+    ok('the picker shows the role and the loop', opt.includes('master · loop'), opt);
     await page.keyboard.press('Escape');
+    await page.evaluate((d) => window.__send('status', d),
+      frame({ loop: 'watch CI', owes: { verb: 'promote', object: 'next', since: null } }));
+    ok('work the role owes leads the header over the loop',
+       (await page.textContent('#doing')).includes('promote next') && !(await page.textContent('#doing')).includes('watch CI'),
+       await page.textContent('#doing'));
     await page.evaluate((d) => window.__send('status', d),
       frame({ loop_ended: { instruction: 'watch CI', reason: 'CI is green', at: 1 } }));
     ok('an ended loop says why',
        (await page.textContent('#doing')).includes('loop ended CI is green'), await page.textContent('#doing'));
     await page.click('#who');
-    ok('the picker is back to the role',
-       (await page.textContent('.picker .opt[data-key="pin:claude"]')).includes('master'));
+    const back = await page.textContent('.picker .opt[data-key="pin:claude"]');
+    ok('the picker is back to the role alone', back.includes('master') && !back.includes('· loop'), back);
     await page.keyboard.press('Escape');
     ok('no page errors (loop)', errors.length === 0, errors.join('; '));
   }

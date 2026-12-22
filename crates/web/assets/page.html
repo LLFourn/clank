@@ -976,17 +976,19 @@
   // Two regions, always: the sentence gives way, the clock does not.
   // One shrinking span would take the clock over the edge with it.
   const said = (html) => `<span class="said">${html}</span>`;
-  // A loop stands in for the role, so it is what the agent is called.
-  const roleWord = (a) => (a.loop ? 'loop' : a.role);
+  const roleWord = (a) => (a.loop ? `${a.role} · loop` : a.role);
+  // A loop is the agent's work only while its role owes nothing.
   function clause(a) {
     if (!a) return '';
     if (a.asking) return said(`asking you <span class="obj">“${esc(a.asking)}”</span>`);
+    if (a.owes) {
+      const o = a.owes;
+      return said(`<span class="dot"></span>${esc(o.verb)} <span class="obj">${esc(o.object)}</span>`)
+        + (o.since != null ? `<span class="clock">${coarse(now() - o.since)}</span>` : '');
+    }
     if (a.loop) return said(`loop <span class="obj">${esc(a.loop)}</span>`);
-    if (!a.owes && a.loop_ended) return said(`loop ended <span class="obj">${esc(a.loop_ended.reason)}</span>`);
-    if (!a.owes) return said(esc(a.last || 'idle'));
-    const o = a.owes;
-    return said(`<span class="dot"></span>${esc(o.verb)} <span class="obj">${esc(o.object)}</span>`)
-      + (o.since != null ? `<span class="clock">${coarse(now() - o.since)}</span>` : '');
+    if (a.loop_ended) return said(`loop ended <span class="obj">${esc(a.loop_ended.reason)}</span>`);
+    return said(esc(a.last || 'idle'));
   }
   // What the middle of the page says when there is no agent to draw:
   // that nothing has arrived, or that nothing is there — never the

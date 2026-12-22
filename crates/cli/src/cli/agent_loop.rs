@@ -200,8 +200,8 @@ pub async fn run(args: super::LoopArgs) -> anyhow::Result<()> {
                 eprintln!("note: could not remove `{}`: {e}", draft.display());
             }
             println!(
-                "`{label}` now runs a loop: {}\nIt replaces the role's work until it is ended \
-                 (`clank loop end --agent {label} -m \"<why>\"`).",
+                "`{label}` now runs a loop: {}\nIt is woken with it whenever its role owes \
+                 nothing else, until it is ended (`clank loop end --agent {label} -m \"<why>\"`).",
                 first_line(&text)
             );
         }
@@ -229,10 +229,7 @@ pub async fn run(args: super::LoopArgs) -> anyhow::Result<()> {
                 "say why the loop ends: -m \"<condition met>\""
             );
             let ended = end(&repo, &label, reason, crate::cli::github::log::now_epoch())?;
-            println!(
-                "`{label}`'s loop ended: {}\nIts role's work resumes.",
-                first_line(&ended)
-            );
+            println!("`{label}`'s loop ended: {}", first_line(&ended));
         }
     }
     Ok(())

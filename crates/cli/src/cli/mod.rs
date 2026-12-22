@@ -1835,7 +1835,7 @@ pub struct QueueAddArgs {
     pub message: Option<String>,
 }
 
-/// `clank loop`: an agent's standing instruction in place of its role.
+/// `clank loop`: an agent's standing instruction beneath its role.
 #[derive(Args, Debug)]
 pub struct LoopArgs {
     #[command(subcommand)]
@@ -1855,8 +1855,8 @@ pub enum LoopCmd {
     Show(LoopShowArgs),
     /// End an agent's loop, saying which condition was met
     ///
-    /// Removes LOOP.md; the agent's role resumes. The reason is kept for
-    /// `clank status` until another loop starts.
+    /// Removes LOOP.md. The reason is kept for `clank status` until
+    /// another loop starts.
     End(LoopEndArgs),
 }
 
