@@ -1851,12 +1851,11 @@ pub enum LoopCmd {
     /// Writes `.clank/agents/<agent>/LOOP.md`. Say in it when the loop may
     /// be ended. Refuses to replace a running loop without `--replace`.
     Set(LoopSetArgs),
-    /// Print an agent's loop instruction, or how its last loop ended
+    /// Print an agent's loop instruction
     Show(LoopShowArgs),
     /// End an agent's loop, saying which condition was met
     ///
-    /// Removes LOOP.md. The reason is kept for `clank status` until
-    /// another loop starts.
+    /// Removes LOOP.md and prints the reason. Nothing of the loop is kept.
     End(LoopEndArgs),
 }
 

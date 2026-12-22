@@ -196,7 +196,7 @@ const clickUnavailableChat = async (page) => {
   }
 
   // ---- an agent running a loop keeps its role, with the loop beside it;
-  // its role's work leads the header, and a loop it ended says why
+  // its role's work leads the header, and an ended loop leaves no trace
   {
     const { page, errors } = await open();
     const frame = (extra) => facts([{ ...agent('claude', 'master', null, 'reviewed abc'), ...extra }]);
@@ -212,10 +212,9 @@ const clickUnavailableChat = async (page) => {
     ok('work the role owes leads the header over the loop',
        (await page.textContent('#doing')).includes('promote next') && !(await page.textContent('#doing')).includes('watch CI'),
        await page.textContent('#doing'));
-    await page.evaluate((d) => window.__send('status', d),
-      frame({ loop_ended: { instruction: 'watch CI', reason: 'CI is green', at: 1 } }));
-    ok('an ended loop says why',
-       (await page.textContent('#doing')).includes('loop ended CI is green'), await page.textContent('#doing'));
+    await page.evaluate((d) => window.__send('status', d), frame({}));
+    ok('an ended loop leaves the header to the role',
+       !(await page.textContent('#doing')).includes('loop'), await page.textContent('#doing'));
     await page.click('#who');
     const back = await page.textContent('.picker .opt[data-key="pin:claude"]');
     ok('the picker is back to the role alone', back.includes('master') && !back.includes('· loop'), back);

@@ -747,12 +747,9 @@ pub(super) fn scrollable_header(
                 plain(format!(" {}", a.label)),
             ];
             spans.push(dim(format!("  {}", tier_label(a.role))));
-            if let Some(instruction) = &a.r#loop.running {
+            if let Some(instruction) = &a.r#loop {
                 spans.push(colored("1;35", "  loop".to_string()));
                 spans.push(italic(format!(" ⟳ {instruction}")));
-            }
-            if let Some(ended) = &a.r#loop.ended {
-                spans.push(colored("35", format!("  loop ended: {}", ended.reason)));
             }
             if a.unreadable.is_some() {
                 spans.push(colored("0;31", "  config unreadable".to_string()));
@@ -14942,7 +14939,7 @@ mod tests {
 
     /// An agent running a loop keeps its tier, with `loop` and the
     /// instruction's first line beside it, and the role's work still spins
-    /// on its row.
+    /// on its row; once the loop ends the row shows none.
     #[test]
     fn an_agent_running_a_loop_is_shown_beside_its_role() {
         let mut s = two_agent_snap();
@@ -14952,7 +14949,7 @@ mod tests {
         assert!(before.contains("master"), "{before}");
         assert!(before.contains("working…"), "{before}");
 
-        s.agents[0].r#loop.running = Some("watch CI until green".into());
+        s.agents[0].r#loop = Some("watch CI until green".into());
         let raw = render_at(&s, 40, 120, 0, 0, &view).0;
         let row = visible(line_with(&raw, "claude"));
         assert!(
@@ -14965,19 +14962,9 @@ mod tests {
             "the loop stands out: {raw:?}"
         );
 
-        s.agents[0].r#loop = crate::cli::agent_loop::Shown {
-            running: None,
-            ended: Some(crate::cli::agent_loop::Ended {
-                instruction: "watch CI until green".into(),
-                reason: "CI is green".into(),
-                at: 1,
-            }),
-        };
+        s.agents[0].r#loop = None;
         let row = visible(line_with(&render_at(&s, 40, 120, 0, 0, &view).0, "claude"));
-        assert!(
-            row.contains("claude  master  loop ended: CI is green"),
-            "{row}"
-        );
+        assert!(!row.contains("loop"), "an ended loop leaves nothing: {row}");
         assert!(row.contains("working…"), "{row}");
     }
 }

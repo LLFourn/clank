@@ -5,9 +5,9 @@ fn label() -> AgentLabel {
 }
 
 /// A running loop is kept unless `--replace` says otherwise; ending one
-/// removes the file and keeps its reason until the next loop starts.
+/// removes the file and leaves nothing for status to show.
 #[test]
-fn set_keeps_a_running_loop_and_end_keeps_its_reason_until_the_next() {
+fn set_keeps_a_running_loop_and_end_leaves_nothing() {
     let repo = tempfile::tempdir().unwrap();
     let who = label();
     set(repo.path(), &who, "# Watch CI\nremove when green", false).unwrap();
@@ -17,10 +17,7 @@ fn set_keeps_a_running_loop_and_end_keeps_its_reason_until_the_next() {
         read(repo.path(), &who).unwrap().as_deref(),
         Some("# Watch CI\nremove when green")
     );
-    assert_eq!(
-        Shown::of(repo.path(), &who).running.as_deref(),
-        Some("Watch CI")
-    );
+    assert_eq!(shown(repo.path(), &who).as_deref(), Some("Watch CI"));
 
     set(repo.path(), &who, "watch deploys", true).unwrap();
     assert_eq!(
@@ -28,38 +25,33 @@ fn set_keeps_a_running_loop_and_end_keeps_its_reason_until_the_next() {
         Some("watch deploys")
     );
 
-    end(repo.path(), &who, "deploys green", 9).unwrap();
+    assert_eq!(end(repo.path(), &who).unwrap(), "watch deploys");
     assert_eq!(read(repo.path(), &who).unwrap(), None);
-    assert_eq!(
-        Shown::of(repo.path(), &who),
-        Shown {
-            running: None,
-            ended: Some(Ended {
-                instruction: "watch deploys".into(),
-                reason: "deploys green".into(),
-                at: 9,
-            }),
-        }
-    );
-
-    set(repo.path(), &who, "again", false).unwrap();
-    std::fs::remove_file(path(repo.path(), &who)).unwrap();
-    assert_eq!(
-        Shown::of(repo.path(), &who),
-        Shown::default(),
-        "a later loop deleted by hand does not bring back the earlier one's end"
-    );
+    assert_eq!(shown(repo.path(), &who), None);
+    assert!(!crate::agent_store::state::path(&agent_dir(repo.path(), &who)).exists());
 }
 
-/// A file deleted by hand ends the loop with no reason recorded.
+/// A file deleted by hand ends the loop, and there is then none to end.
 #[test]
-fn a_hand_deleted_loop_is_ended_with_no_reason() {
+fn a_hand_deleted_loop_is_ended() {
     let repo = tempfile::tempdir().unwrap();
     let who = label();
     set(repo.path(), &who, "watch CI", false).unwrap();
     std::fs::remove_file(path(repo.path(), &who)).unwrap();
-    assert_eq!(Shown::of(repo.path(), &who), Shown::default());
-    assert!(end(repo.path(), &who, "why", 1).is_err());
+    assert_eq!(shown(repo.path(), &who), None);
+    assert!(end(repo.path(), &who).is_err());
+}
+
+/// `clank loop end` confirms with the reason given, never the
+/// instruction, and refuses a blank one.
+#[test]
+fn the_end_confirmation_names_the_reason() {
+    let who = label();
+    assert_eq!(
+        ended_message(&who, "  CI is green\n").unwrap(),
+        "`claude`'s loop ended: CI is green"
+    );
+    assert!(ended_message(&who, " \n").is_err());
 }
 
 /// A drafts name is read from `.clank/drafts/<name>.md`; `-m` is used as
@@ -104,8 +96,7 @@ fn of_two_racing_sets_only_one_finds_no_loop_running() {
 }
 
 /// A replacement landing while an end is starting is the loop the end
-/// removes and records: never the replacement left running under the old
-/// loop's ended record.
+/// removes: never the replacement left running.
 #[test]
 fn an_end_racing_a_replacement_ends_the_loop_it_read() {
     let repo = tempfile::tempdir().unwrap();
@@ -115,11 +106,6 @@ fn an_end_racing_a_replacement_ends_the_loop_it_read() {
     crate::agent_store::state::tests::interleave(move || {
         set(&root, &other, "B", true).unwrap();
     });
-    let ended = end(repo.path(), &who, "done", 3).unwrap();
-    assert_eq!(ended, "B");
+    assert_eq!(end(repo.path(), &who).unwrap(), "B");
     assert_eq!(read(repo.path(), &who).unwrap(), None);
-    assert_eq!(
-        Shown::of(repo.path(), &who).ended.map(|e| e.instruction),
-        Some("B".to_string())
-    );
 }

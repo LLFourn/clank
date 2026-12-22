@@ -1,15 +1,12 @@
 //! An agent's loop: `.clank/agents/<label>/LOOP.md`. The file existing is
 //! the loop running, and its text is the instruction the agent is woken
 //! with at every yield that owes nothing else. Nothing else records that a
-//! loop runs; the last `clank loop end` is kept only so status can say why
-//! a loop stopped.
+//! loop runs or that one ran.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use clank_core::ids::AgentLabel;
-
-use crate::agent_store::state::Kept;
 
 pub(crate) const FILE: &str = "LOOP.md";
 
@@ -41,54 +38,17 @@ pub(crate) fn first_line(instruction: &str) -> String {
     crate::cli::wait::one_line(line, 120)
 }
 
-/// A loop `clank loop end` stopped, and the condition its agent said was
-/// met.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Ended {
-    pub(crate) instruction: String,
-    pub(crate) reason: String,
-    /// Unix seconds.
-    pub(crate) at: u64,
-}
-
-/// What status shows of an agent's loop.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
-pub(crate) struct Shown {
-    /// The running loop's first line.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) running: Option<String>,
-    /// The last loop ended, while none runs.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) ended: Option<Ended>,
-}
-
-impl Shown {
-    pub(crate) fn of(repo: &Path, label: &AgentLabel) -> Self {
-        if let Ok(Some(instruction)) = read(repo, label) {
-            return Shown {
-                running: Some(first_line(&instruction)),
-                ended: None,
-            };
-        }
-        let ended = crate::agent_store::state::State::load(&agent_dir(repo, label))
-            .ok()
-            .and_then(|s| s.kept::<Ended>(Kept::LoopEnded).ok().flatten());
-        Shown {
-            running: None,
-            ended,
-        }
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.running.is_none() && self.ended.is_none()
-    }
+/// The first line of `label`'s running loop, for status; `None` when it
+/// runs none.
+pub(crate) fn shown(repo: &Path, label: &AgentLabel) -> Option<String> {
+    read(repo, label).ok().flatten().map(|i| first_line(&i))
 }
 
 /// Start `label`'s loop with `instruction`. A running loop is replaced
 /// only when `replace` says so.
 ///
 /// Every change of an agent's loop holds the agent's lock from its check
-/// to its history, so two of them cannot both find no loop running, and an
+/// to its write, so two of them cannot both find no loop running, and an
 /// end removes exactly the loop it read. Readers take no lock: the file is
 /// renamed into place whole.
 pub(crate) fn set(
@@ -104,7 +64,7 @@ pub(crate) fn set(
         "a loop needs an instruction"
     );
     let dir = agent_dir(repo, label);
-    crate::agent_store::state::transact(&dir, &permit, |txn| {
+    crate::agent_store::state::transact(&dir, &permit, |_| {
         let path = dir.join(FILE);
         if !replace && path.exists() {
             anyhow::bail!(
@@ -122,34 +82,33 @@ pub(crate) fn set(
         tmp.persist(&path)
             .map_err(|e| e.error)
             .with_context(|| format!("writing `{}`", path.display()))?;
-        txn.keep::<Ended>(Kept::LoopEnded, None)
+        Ok(())
     })
 }
 
-/// End `label`'s loop, keeping `reason` for status. The instruction it
-/// ran.
-pub(crate) fn end(
-    repo: &Path,
-    label: &AgentLabel,
-    reason: &str,
-    now: u64,
-) -> anyhow::Result<String> {
+/// End `label`'s loop. The instruction it ran.
+pub(crate) fn end(repo: &Path, label: &AgentLabel) -> anyhow::Result<String> {
     let permit = crate::upgrade::writing()?;
     let dir = agent_dir(repo, label);
-    crate::agent_store::state::transact(&dir, &permit, |txn| {
+    crate::agent_store::state::transact(&dir, &permit, |_| {
         let Some(instruction) = read(repo, label)? else {
             anyhow::bail!("`{label}` runs no loop");
         };
         let path = dir.join(FILE);
         std::fs::remove_file(&path).with_context(|| format!("removing `{}`", path.display()))?;
-        let ended = Ended {
-            instruction: first_line(&instruction),
-            reason: reason.to_string(),
-            at: now,
-        };
-        txn.keep(Kept::LoopEnded, Some(&ended))?;
         Ok(instruction)
     })
+}
+
+/// What `clank loop end` confirms, naming the reason its agent gave; an
+/// error when it gave none.
+fn ended_message(label: &AgentLabel, reason: &str) -> anyhow::Result<String> {
+    let reason = reason.trim();
+    anyhow::ensure!(
+        !reason.is_empty(),
+        "say why the loop ends: -m \"<condition met>\""
+    );
+    Ok(format!("`{label}`'s loop ended: {reason}"))
 }
 
 fn target(repo: &Path, agent: Option<&str>) -> anyhow::Result<AgentLabel> {
@@ -209,27 +168,14 @@ pub async fn run(args: super::LoopArgs) -> anyhow::Result<()> {
             let label = target(&repo, a.agent.as_deref())?;
             match read(&repo, &label)? {
                 Some(text) => print!("{text}"),
-                None => {
-                    let shown = Shown::of(&repo, &label);
-                    match shown.ended {
-                        Some(e) => println!(
-                            "`{label}` runs no loop. The last one, \"{}\", ended: {}",
-                            e.instruction, e.reason
-                        ),
-                        None => println!("`{label}` runs no loop."),
-                    }
-                }
+                None => println!("`{label}` runs no loop."),
             }
         }
         LoopCmd::End(a) => {
             let label = target(&repo, a.agent.as_deref())?;
-            let reason = a.message.trim();
-            anyhow::ensure!(
-                !reason.is_empty(),
-                "say why the loop ends: -m \"<condition met>\""
-            );
-            let ended = end(&repo, &label, reason, crate::cli::github::log::now_epoch())?;
-            println!("`{label}`'s loop ended: {}", first_line(&ended));
+            let confirmation = ended_message(&label, &a.message)?;
+            end(&repo, &label)?;
+            println!("{confirmation}");
         }
     }
     Ok(())

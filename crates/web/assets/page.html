@@ -987,7 +987,6 @@
         + (o.since != null ? `<span class="clock">${coarse(now() - o.since)}</span>` : '');
     }
     if (a.loop) return said(`loop <span class="obj">${esc(a.loop)}</span>`);
-    if (a.loop_ended) return said(`loop ended <span class="obj">${esc(a.loop_ended.reason)}</span>`);
     return said(esc(a.last || 'idle'));
   }
   // What the middle of the page says when there is no agent to draw:
@@ -2573,7 +2572,7 @@
     } catch (err) { teamWhy(`Could not list library agents: ${err.message || String(err)}`); }
   }
   function paintTeam(agents) {
-    const sig = JSON.stringify(agents.map((a) => [a.label, a.role, a.loop, a.loop_ended, a.tool, a.invocation, a.session, a.auto, a.auto_explicit, paneState(a.label)]));
+    const sig = JSON.stringify(agents.map((a) => [a.label, a.role, a.loop, a.tool, a.invocation, a.session, a.auto, a.auto_explicit, paneState(a.label)]));
     if (sig === teamDrawn) return;
     teamDrawn = sig;
     const rows = $('team-rows');
